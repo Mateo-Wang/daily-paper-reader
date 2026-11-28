@@ -91,7 +91,6 @@ class CodexClient:
             command = [self.executable, "exec", "--ignore-user-config", "--ephemeral",
                        "--skip-git-repo-check", "--sandbox", "read-only",
                        "-c", 'features.shell_tool=false', "-c", 'features.unified_exec=false',
-                       "-c", 'features.view_image=false',
                        "-C", str(work), "--output-schema", str(schema_path),
                        "--output-last-message", str(output_path), "--color", "never"]
             if web_search:
@@ -100,6 +99,8 @@ class CodexClient:
                 command += ["--model", self.model]
             command += ["-"]
             # stdin avoids shell interpolation and command-line length limits for full papers.
+            kind = "online research" if web_search else "structured analysis"
+            print(f"[CODEX] {kind} started", flush=True)
             try:
                 result = subprocess.run(command, input=prompt, capture_output=True, text=True,
                                         timeout=self.timeout, env=self.environment())
@@ -118,8 +119,21 @@ class CodexClient:
                         self.last_trace.append({"event": event.get("type"), "item": item})
                 atomic_json(trace_path, self.last_trace)
             if result.returncode or not output_path.exists():
-                # Deliberately do not log the prompt or credentials.
-                message = (result.stderr or result.stdout)[-2000:]
+                # JSONL carries turn.failed/error events; stderr often contains unrelated
+                # cache warnings and must not hide the actual service failure.
+                errors = []
+                for line in result.stdout.splitlines():
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if event.get("type") in ("error", "turn.failed"):
+                        detail = event.get("error") or event.get("message") or event
+                        errors.append(json.dumps(detail, ensure_ascii=False) if not isinstance(detail, str) else detail)
+                atomic_json(self.cache_dir / f"{digest}.failure.json",
+                            {"returncode": result.returncode, "errors": errors,
+                             "stderr_tail": result.stderr[-2000:], "web_search": web_search})
+                message = "\n".join(dict.fromkeys(errors)) or (result.stderr or result.stdout)[-2000:]
                 raise CodexError(f"Codex 调用失败（exit={result.returncode}）：{message}")
             if web_search and not any(e.get("event") == "item.completed" and
                     e.get("item", {}).get("action", {}).get("type") == "search" for e in self.last_trace):
@@ -130,4 +144,5 @@ class CodexClient:
             except (ValueError, jsonschema.ValidationError) as exc:
                 raise CodexError("Codex 输出未通过 JSON Schema 校验，未写入论文库。") from exc
         atomic_json(cache, value)
+        print(f"[CODEX] {kind} completed", flush=True)
         return value

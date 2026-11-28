@@ -103,6 +103,22 @@ def test_codex_uses_subscription_env_and_cached_structured_output(monkeypatch, t
     assert "--ignore-user-config" in executions[0] and "read-only" in executions[0]
 
 
+def test_codex_reports_json_failure_instead_of_stderr_warning(monkeypatch, tmp_path):
+    monkeypatch.setattr("codex_client.shutil.which", lambda x: "/bin/codex")
+
+    def fake_run(command, **kwargs):
+        if command[1] == "login":
+            return SimpleNamespace(returncode=0, stdout="Logged in using ChatGPT", stderr="")
+        return SimpleNamespace(returncode=1,
+            stdout='{"type":"turn.failed","error":{"message":"service temporarily unavailable"}}\n',
+            stderr="cache schema warning")
+
+    monkeypatch.setattr("codex_client.subprocess.run", fake_run)
+    with pytest.raises(CodexError, match="service temporarily unavailable"):
+        CodexClient(tmp_path).structured("test", {}, daily.BRIEF_SCHEMA)
+    assert list(tmp_path.glob("*.failure.json"))
+
+
 def test_run_daily_cap_accumulation_and_frontend_metadata(monkeypatch, tmp_path):
     renderer = daily.load_renderer(ROOT)
     monkeypatch.setattr(daily, "load_renderer", lambda root: renderer)
