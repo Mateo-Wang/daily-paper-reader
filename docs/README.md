@@ -18,17 +18,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-10-06 ~ 2026-10-15</span>
+      <span class="dpr-home-dashboard-kicker">2026-11-28</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 39 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 1 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>27</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>12</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>1</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-10-15 07:49:56 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-11-28 13:41:07 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -39,9 +39,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>2026-10-06~10-15日报从39篇中精读27篇、速读12篇，重点聚焦自动驾驶的轨迹预测与决策关键不确定性。</p>
-<p>最值得看的是两篇9.0分精读：Context-aware Attention-based Gaussian Mixture Models用于车辆轨迹预测，以及Simulation-in-the-Loop快慢推理应对决策关键不确定性。</p>
-<p>普通读者可先读这两篇精读，再按兴趣浏览WayFinder、EVO-WAM、MotorMind等8.0分速读。</p>
+<p>今日累计收录1篇论文，已基于全文分析。该工作提出失败驱动的数据飞轮：通过失败地图定位薄弱场景，在3D重建环境中插入行人、车辆与标志生成训练数据，并用于视觉—语言—动作模型的后训练。方法还采用配对控制，以减少模型形成“逢险就停”的保守策略；仿真与小规模实车实验显示安全指标有所改善。需要注意的是，现有收益主要来自遮挡发生前的预减速，行人出现后的即时反应仍较弱，且跨场景、跨平台的泛化能力尚未得到验证。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -50,12 +48,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">27 篇</strong>
+    <strong class="dpr-home-dashboard-count">1 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Context-aware Attention-based Gaussian Mixture Models for Vehicular Trajectory Prediction">Context-aware Attention-based Gaussian Mixture Models for Vehicular Trajectory Prediction</span></li><li><span class="dpr-home-dashboard-paper-title" title="Not All Uncertainty Matters: Simulation-in-the-Loop Fast-Slow Reasoning for Decision-Critical Autonomous Driving System">Not All Uncertainty Matters: Simulation-in-the-Loop Fast-Slow Reasoning for Decision-Critical Autonomous Driving System</span></li><li><span class="dpr-home-dashboard-paper-title" title="Do Better Visual Representations Always Lead to Better End-to-End Autonomous Driving?">Do Better Visual Representations Always Lead to Better End-to-End Autonomous Driving?</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Failure-Driven Data Flywheel for Post-Training Vision-Language-Action Models">A Failure-Driven Data Flywheel for Post-Training Vision-Language-Action Models</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">driving <strong>23</strong></span><span class="dpr-home-dashboard-tag">robotics <strong>4</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">driving <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -63,12 +61,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">12 篇</strong>
+    <strong class="dpr-home-dashboard-count">0 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="WayFinder: Hierarchical Visual-Language-Action for Zero-Shot Waypoint Generation and Low-Level Kinematic Control">WayFinder: Hierarchical Visual-Language-Action for Zero-Shot Waypoint Generation and Low-Level Kinematic Control</span></li><li><span class="dpr-home-dashboard-paper-title" title="EVO-WAM: Evolving World Action Models through Video-Action Verification">EVO-WAM: Evolving World Action Models through Video-Action Verification</span></li><li><span class="dpr-home-dashboard-paper-title" title="MotorMind: Scaffolding General Vision Language Models for Zero-Shot Robot Manipulation">MotorMind: Scaffolding General Vision Language Models for Zero-Shot Robot Manipulation</span></li></ul>
+<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">robotics <strong>11</strong></span><span class="dpr-home-dashboard-tag">driving <strong>1</strong></span></div>
+
 </section>
 </div>
 

@@ -19,6 +19,9 @@
 <!-- dpr-frontier-sidebar:end -->
 
 * Daily Papers
+  * 2026-11-28 <!--dpr-date:20261128-->
+    * 精读区
+      * <a class="dpr-sidebar-item-link dpr-sidebar-item-structured" href="#/202611/28/2611.34698v1-a-failure-driven-data-flywheel-for-post-training-vision-language-action-models" data-sidebar-item="{&quot;title&quot;: &quot;A Failure-Driven Data Flywheel for Post-Training Vision-Language-Action Models&quot;, &quot;link&quot;: &quot;https://arxiv.org/abs/2611.34698v1-a-failure-driven-data-flywheel-for-post-training-vision-language-action-models&quot;, &quot;score&quot;: &quot;9.9&quot;, &quot;tags&quot;: [{&quot;kind&quot;: &quot;query&quot;, &quot;label&quot;: &quot;driving&quot;}], &quot;evidence&quot;: &quot;围绕自动驾驶VLA构建失败驱动的数据生成与后训练闭环，并在仿真、封闭测试和真实车辆关键安全场景中评估。&quot;}">A Failure-Driven Data Flywheel for Post-Training Vision-Language-Action Models</a>
   * 2026-10-06 ~ 2026-10-15 <!--dpr-date:20261006-20261015-->
     * 精读区
       * <a class="dpr-sidebar-item-link dpr-sidebar-item-structured" href="#/20261006-20261015/2610.09174v1-context-aware-attention-based-gaussian-mixture-models-for-vehicular-trajectory-prediction" data-sidebar-item="{&quot;title&quot;: &quot;Context-aware Attention-based Gaussian Mixture Models for Vehicular Trajectory Prediction&quot;, &quot;link&quot;: &quot;https://arxiv.org/abs/2610.09174v1-context-aware-attention-based-gaussian-mixture-models-for-vehicular-trajectory-prediction&quot;, &quot;score&quot;: &quot;9.0&quot;, &quot;tags&quot;: [{&quot;kind&quot;: &quot;query&quot;, &quot;label&quot;: &quot;driving&quot;}], &quot;evidence&quot;: &quot;面向车辆轨迹预测的上下文感知注意力高斯混合模型&quot;}">Context-aware Attention-based Gaussian Mixture Models for Vehicular Trajectory Prediction</a>
