@@ -81,6 +81,8 @@ def test_adjacent_method_selected_for_specific_mechanism_without_keyword_gate():
            "experiment_idea": "固定单帧图像，替换遮挡前历史并测恢复成功率", "evidence_caveat": "尚无物理实验"}
     client = SimpleNamespace(structured=lambda *args: {"papers": [row]})
     assert research.select_research(client, [candidate], profile)[0]["recommendation"] == "strong"
+    row["tags"] = ["query:memory_adaptation_agents", "inference_execution"]
+    assert research.select_research(client, [candidate], profile)[0]["llm_tags"] == ["query:memory_adaptation_agents"]
     row["transferable_mechanism"] = ""
     with pytest.raises(CodexError, match="机制"):
         research.select_research(client, [candidate], profile)

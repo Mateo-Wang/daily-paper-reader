@@ -357,6 +357,13 @@ def select_research(client: CodexClient, papers: list[dict], profile: dict) -> l
         if len(returned) != len(by_id) or set(returned) != set(by_id):
             raise CodexError("研究价值筛选漏项、重复或含未知ID。")
         for row in output["papers"]:
+            # A contribution dimension is metadata, not a topic. Some models repeat the
+            # correctly supplied changed_dimension in tags; preserve the decision while
+            # removing only that unambiguous duplicate, never guessing arbitrary aliases.
+            dimensions = {"input_representation", "training_objective", "inference_execution", "feedback_evaluation"}
+            tags = [tag.removeprefix("query:") for tag in row["tags"]]
+            row["tags"] = list(dict.fromkeys(tag for tag in tags
+                if not (tag == row["changed_dimension"] and tag in dimensions)))
             if not 0 <= row["score"] <= 10 or not set(row["tags"]) <= axes:
                 raise CodexError("研究价值筛选的分数或标签无效。")
             recommended = row["recommendation"] in ("strong", "worth_reading")
