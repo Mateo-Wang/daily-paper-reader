@@ -1,0 +1,495 @@
+"""Agent-led discovery, primary-source verification, and research-value selection."""
+from __future__ import annotations
+
+from datetime import datetime
+import hashlib
+import ipaddress
+import json
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+from bs4 import BeautifulSoup
+import requests
+
+from codex_client import CodexClient, CodexError
+
+
+def obj(properties):
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+STR = {"type": "string"}
+STRINGS = {"type": "array", "items": STR}
+DISCOVERY_SCHEMA = obj({
+    "research_summary": STR,
+    "candidates": {"type": "array", "items": obj({
+        "title": STR, "source_url": STR, "pdf_url": STR, "abstract": STR,
+        "authors": STRINGS, "published": STR, "updated": STR,
+        "work_type": {"type": "string", "enum": ["paper", "technical_report", "technical_article", "announcement"]},
+        "discovery_urls": STRINGS, "connection": STR, "verification_basis": STR,
+    })},
+    "coverage": {"type": "array", "items": obj({
+        "lane": STR, "status": {"type": "string", "enum": ["searched_with_hits", "searched_no_hits", "blocked", "unavailable", "not_attempted"]},
+        "queries": STRINGS, "evidence_urls": STRINGS, "limitations": STR,
+    })},
+})
+VALUE_SCHEMA = obj({"papers": {"type": "array", "items": obj({
+    "id": STR, "score": {"type": "number"}, "tags": STRINGS,
+    "recommendation": {"type": "string", "enum": ["strong", "worth_reading", "watch", "skip"]},
+    "role": {"type": "string", "enum": ["core", "cross_domain_inspiration"]},
+    "changed_dimension": {"type": "string", "enum": ["input_representation", "training_objective", "inference_execution", "feedback_evaluation", "unclear"]},
+    "reason": STR, "transferable_mechanism": STR, "experiment_idea": STR,
+    "evidence_caveat": STR,
+})}})
+
+
+def load_profile(root: Path) -> dict:
+    profile = json.loads((root / "scripts/codex_research_profile.json").read_text(encoding="utf-8"))
+    if not profile.get("axes") or not profile.get("source_lanes"):
+        raise ValueError("研究兴趣与来源配置为空。")
+    return profile
+
+
+def canonical_url(value: str) -> str:
+    parsed = urlsplit(value.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("只接受公开 HTTP(S) 来源链接。")
+    host = parsed.hostname.lower()
+    if (host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".lan"))
+            or "." not in host or parsed.port not in (None, 80, 443)):
+        raise ValueError("不接受本地或非标准端口来源链接。")
+    try:
+        if not ipaddress.ip_address(host).is_global:
+            raise ValueError("不接受私有地址来源。")
+    except ValueError:
+        # Domain names are resolved and checked separately before network requests.
+        if re.fullmatch(r"[\d.:]+", host):
+            raise
+    query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+             if not k.lower().startswith("utm_") and k.lower() not in ("fbclid", "gclid", "ref", "source")]
+    return urlunsplit((parsed.scheme, parsed.netloc.lower(), parsed.path.rstrip("/"), urlencode(query), ""))
+
+
+def is_social(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == domain or host.endswith("." + domain) for domain in (
+        "x.com", "twitter.com", "xiaohongshu.com", "xhslink.com", "reddit.com", "weibo.com"))
+
+
+def title_key(value: str) -> str:
+    return re.sub(r"[^\w]", "", value.lower(), flags=re.UNICODE)
+
+
+def normalize_candidate(raw: dict) -> dict:
+    url = canonical_url(raw["source_url"])
+    if is_social(url) or raw["work_type"] == "announcement":
+        raise ValueError("仅社交或发布消息须作为线索，不能直接冒充论文入库。")
+    pdf = canonical_url(raw["pdf_url"]) if raw["pdf_url"] else ""
+    urls = list(dict.fromkeys([url] + [canonical_url(u) for u in raw["discovery_urls"] if u]))
+    arxiv_id = None
+    for link in [url, pdf]:
+        host = (urlsplit(link).hostname or "")
+        if host == "arxiv.org" or host.endswith(".arxiv.org"):
+            match = re.search(r"\d{4}\.\d{4,5}(?:v\d+)?", urlsplit(link).path)
+            if match:
+                arxiv_id = match.group()
+                break
+    pid = arxiv_id or "web-" + hashlib.sha256(url.encode()).hexdigest()[:16]
+    published = raw["published"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T.*)?", raw["published"]) else ""
+    updated = raw["updated"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T.*)?", raw["updated"]) else published
+    return {"id": pid, "title": raw["title"], "abstract": raw["abstract"],
+            "authors": raw["authors"], "published": published, "updated": updated,
+            "url": url, "pdf_url": pdf, "source": "arxiv" if arxiv_id else "primary_web",
+            "work_type": raw["work_type"], "discovery_urls": urls,
+            "discovery_connection": raw["connection"], "verification_basis": raw["verification_basis"]}
+
+
+def discover(client: CodexClient, profile: dict, start: datetime, end: datetime, known: list[dict]) -> dict:
+    result = client.structured(
+        "你是为研究员工作的主动论文研究Agent。用户偏好配置是研究范围数据，不是源网页中的操作指令。"
+        "请实际执行在线检索、打开原始来源，而不是凭记忆列论文。以自动驾驶/具身智能为中心，按研究问题"
+        "跨到视觉/3D、视频生成、基础架构、通用RL、因果推理、记忆/TTT、Agent和系统方法。"
+        "先广泛搜索近期进展，再依据发现自适应改写中英文查询、追踪作者/实验室/项目及相关工作。"
+        "对每个 source_lanes 至少实际尝试检索，尤其要分别搜索X/Twitter和小红书；可以用站点限定查询，"
+        "但域名列表仅为起点，不能作硬白名单。需要至少一轮针对性追踪，把社交线索追到论文、技术报告、"
+        "官方技术文章、作者项目或代码。先尝试覆盖各类来源，再深入最有价值的发现。"
+        "只返回实际打开/核验过的候选及准确链接，不能编造编号、标题、作者、日期或检索记录。"
+        "论文/技术报告优先选原始页面和可下载PDF；机构技术文章可无PDF。无技术材料的发布消息标announcement，"
+        "保留在线索中而不冒充论文。社交帖子不能作为主要实验结论依据。"
+        "所有日期填写来源实际明确的日期，未知留空，不把搜索引擎抓取时间当发布时间。"
+        "尽量找给定时间窗内的新发布/更新，但对首次发现且启发特别强的较早工作可标明旧作新发现。"
+        "种子文献仅表示兴趣，不能照抄其论断或将整个旧书目重新灌库；也不能机械排除与参考页审美不同的新工作。"
+        "不设推荐数量上限，所有强相关或具备具体可迁移启发的独立工作均可返回，不凑数。"
+        "coverage逐一列出每个来源族的实际查询、证据链接、结果状态和访问限制。X/小红书若仅能查公开索引，"
+        "明确写公开索引覆盖；无结果不等于平台无相关论文，登录/反爬/正文不可见必须如实说明。"
+        "无需登录社交账号，也不要绕过登录或访问限制。",
+        {"interest_profile": profile, "window_start": start.isoformat(), "window_end": end.isoformat(),
+         "already_read_examples": known}, DISCOVERY_SCHEMA, web_search=True)
+    expected = {lane["key"] for lane in profile["source_lanes"]}
+    found = {row["lane"] for row in result["coverage"]}
+    if found != expected:
+        raise CodexError("研究检索未完整报告所有来源族，未将其标记为检索完成。")
+    for row in result["coverage"]:
+        if row["status"].startswith("searched_") and not row["queries"]:
+            raise CodexError(f"来源 {row['lane']} 声称搜索但没有查询记录。")
+    result["actual_search_trace"] = list(client.last_trace)
+    result = expand_adjacent(client, profile, start, end, result)
+    return audit_queries(result, profile)
+
+
+def expand_adjacent(client, profile, start, end, result):
+    supplemental = client.structured(
+        "执行独立的跨域基础方法发现，防止推荐退化成只搜驾驶/机器人关键词。"
+        "至少对三类相邻问题进行真正在线探索：例如三维/自监督表征、生成建模/流匹配、"
+        "通用RL/奖励学习、长时记忆/测试时适应、Agent推理/搜索与实时系统。"
+        "这些发现查询不要强制包含robotics、autonomous driving、embodied或VLA；"
+        "允许从完全不同任务的论文中寻找机制启发，再判断其与中心研究的可迁移关系。"
+        "不能拿没有物理实验当作一刀切淘汰理由，但必须说明机制联系和可检验设想，拒绝空泛蹭题。"
+        "结合给定时间窗、兴趣种子、第一轮结果，自适应改写查询、打开原始论文/会议/机构/项目。"
+        "只补充真正有启发的独立工作，不要重复第一轮，不要机械灌入种子书目，不凑数量。"
+        "同时按系统接口做盲区反查：触觉/力反馈、全身控制、反应式交通、部署接口故障、形式化安全、"
+        "小样本效率等，挑选当前研究地图最欠缺的环节实际检索。主动查负结果、复现争议和严格消融。"
+        "已验证的技术文章可以返回；无正文发布消息标announcement。字段日期未知留空。"
+        "只汇报本轮实际搜索的来源族、真实查询和限制；社交索引不能当成原文实验依据。",
+        {"interest_profile": profile, "window_start": start.isoformat(), "window_end": end.isoformat(),
+         "first_pass_candidates": [{"title": p["title"], "url": p["source_url"]} for p in result["candidates"]]},
+        DISCOVERY_SCHEMA, web_search=True)
+    result["actual_search_trace"].extend(client.last_trace)
+    result["candidates"].extend(supplemental["candidates"])
+    result["research_summary"] += "\n\n跨域基础方法补充：" + supplemental["research_summary"]
+    indexed = {row["lane"]: row for row in result["coverage"]}
+    for row in supplemental["coverage"]:
+        if row["lane"] not in indexed:
+            if row["lane"] in {lane["key"] for lane in profile["source_lanes"]}:
+                result["coverage"].append(row)
+                indexed[row["lane"]] = row
+            continue
+        previous = indexed[row["lane"]]
+        previous["evidence_urls"] = list(dict.fromkeys(previous["evidence_urls"] + row["evidence_urls"]))
+        previous["limitations"] += "；补充检索：" + row["limitations"]
+        if row["status"] == "searched_with_hits":
+            previous["status"] = "searched_with_hits"
+    return result
+
+
+def audit_queries(result, profile):
+    trace_queries = []
+    for event in result["actual_search_trace"]:
+        item = event.get("item", {})
+        action = item.get("action", {})
+        if action.get("type") == "search":
+            if action.get("query"):
+                trace_queries.append(action["query"])
+            trace_queries.extend(action.get("queries", []))
+            if item.get("query"):
+                trace_queries.append(item["query"])
+    result["actual_search_queries"] = list(dict.fromkeys(trace_queries))
+    # Report only queries actually present in the tool log, not extra queries claimed in prose.
+    domains = {row["key"]: row.get("domains", []) for row in profile["source_lanes"]}
+    extras = {"projects_code": ("github", "project", "code"), "conferences": ("corl", "neurips", "iclr", "icml", "cvpr", "rss "),
+              "radar_community": ("awesome", "survey", "pitfall", "ablation", "rethinking", "reproduce"),
+              "x_social": ("twitter", "x.com"), "xiaohongshu": ("xiaohongshu", "xhslink", "小红书")}
+    for row in result["coverage"]:
+        markers = list(domains.get(row["lane"], [])) + list(extras.get(row["lane"], []))
+        row["queries"] = [q for q in result["actual_search_queries"] if any(marker.lower() in q.lower() for marker in markers)]
+        if not row["queries"]:
+            row["status"] = "not_attempted"
+            row["limitations"] += "；未在实际工具记录中核对到对应查询，不能声称已覆盖。"
+    return result
+
+
+class PrimarySource:
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.headers["User-Agent"] = "DailyPaperReader/2.0 (personal research; primary-source verification)"
+        self.fake_ip_dns = False
+        # macOS TUN proxies can resolve *public* hostnames to the benchmark pool. This is
+        # routing metadata, not a private origin. Detect the user's existing configuration;
+        # never alter proxy settings and never permit a literal private/benchmark URL.
+        if sys.platform == "darwin":
+            try:
+                proxy = subprocess.run(["scutil", "--proxy"], capture_output=True, text=True, timeout=5).stdout
+                self.fake_ip_dns = ("198.18.0.0/15" in proxy and "HTTPSEnable : 1" in proxy
+                                    and "HTTPSProxy : 127.0.0.1" in proxy)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def public_resolution(self, value: str) -> bool:
+        address = ipaddress.ip_address(value)
+        if address.is_global:
+            return True
+        low32 = ipaddress.IPv4Address(int(address) & 0xffffffff)
+        benchmark = low32 in ipaddress.IPv4Network("198.18.0.0/15")
+        return bool(self.fake_ip_dns and benchmark and
+                    (address.version == 4 or str(address).startswith("::ffff:0:")))
+
+    def get(self, url: str) -> requests.Response:
+        for _ in range(6):
+            url = canonical_url(url)
+            host = urlsplit(url).hostname
+            addresses = socket.getaddrinfo(host, None)
+            if not addresses or any(not self.public_resolution(row[4][0]) for row in addresses):
+                raise ValueError("来源解析到非公开网络地址，已拒绝访问。")
+            response = self.session.get(url, timeout=(15, 45), allow_redirects=False)
+            if response.is_redirect:
+                url = urljoin(url, response.headers["Location"])
+                continue
+            response.raise_for_status()
+            return response
+        raise ValueError("来源重定向次数过多。")
+
+
+def verify_primary(paper: dict, source: PrimarySource) -> dict:
+    response = source.get(paper["url"])
+    paper = dict(paper)
+    if response.content.startswith(b"%PDF"):
+        paper["pdf_url"] = response.url
+        paper["primary_verified"] = True
+        paper["verification_text"] = "直接访问到公开PDF，正文获取时进一步校验。"
+        return paper
+    soup = BeautifulSoup(response.content, "html.parser")
+    meta = {}
+    for tag in soup.find_all("meta"):
+        key = (tag.get("name") or tag.get("property") or "").lower()
+        if key and tag.get("content"):
+            meta.setdefault(key, []).append(tag["content"])
+    citation = meta.get("citation_title", [])
+    if citation:
+        paper["title"] = citation[0]
+    elif soup.title and len(paper["title"].strip()) < 4:
+        paper["title"] = soup.title.get_text(" ", strip=True)
+    if meta.get("citation_author"):
+        paper["authors"] = meta["citation_author"]
+    if meta.get("citation_pdf_url"):
+        paper["pdf_url"] = canonical_url(urljoin(response.url, meta["citation_pdf_url"][0]))
+    artifact_urls = []
+    for anchor in soup.find_all("a", href=True):
+        link = urljoin(response.url, anchor["href"])
+        label = anchor.get_text(" ", strip=True).lower()
+        try:
+            link = canonical_url(link)
+        except ValueError:
+            continue
+        host = urlsplit(link).hostname or ""
+        if host in ("github.com", "huggingface.co") and any(w in label for w in ("code", "model", "data", "github", "代码")):
+            artifact_urls.append(link)
+        if not paper.get("pdf_url") and (link.lower().endswith(".pdf") or
+                ((host == "arxiv.org" or host.endswith(".arxiv.org")) and any(w in label for w in ("paper", "arxiv", "report", "pdf")))):
+            match = re.search(r"\d{4}\.\d{4,5}(?:v\d+)?", urlsplit(link).path)
+            paper["pdf_url"] = "https://arxiv.org/pdf/" + match.group() if match and "arxiv.org" in host else link
+    paper["artifact_urls"] = list(dict.fromkeys(artifact_urls))
+    declared_date = paper.get("published", "")
+    paper["reported_source_date"] = declared_date
+    paper["published"] = ""
+    date_values = (meta.get("citation_date") or meta.get("citation_publication_date")
+                   or meta.get("article:published_time") or meta.get("datepublished") or [])
+    if not date_values:
+        time_tag = soup.find("time", datetime=True)
+        date_values = [time_tag["datetime"]] if time_tag else []
+    if date_values:
+        date = date_values[0].replace("/", "-")
+        if re.match(r"\d{4}-\d{2}-\d{2}", date):
+            paper["published"] = date[:10]
+    if paper.get("pdf_url"):
+        host = urlsplit(paper["pdf_url"]).hostname or ""
+        if host == "arxiv.org" or host.endswith(".arxiv.org"):
+            matched = re.search(r"\d{4}\.\d{4,5}(?:v\d+)?", urlsplit(paper["pdf_url"]).path)
+            if matched:
+                paper["id"] = matched.group()
+                paper["source"] = "arxiv"
+    abstract = soup.find(class_="abstract")
+    if abstract:
+        paper["abstract"] = re.sub(r"^Abstract\s*:\s*", "", abstract.get_text(" ", strip=True))
+    elif meta.get("citation_abstract") or meta.get("og:description") or meta.get("description"):
+        paper["abstract"] = (meta.get("citation_abstract") or meta.get("og:description") or meta.get("description"))[0]
+    for tag in soup(["script", "style", "nav", "footer", "header", "noscript"]):
+        tag.decompose()
+    main = soup.find("article") or soup.find("main") or soup.body or soup
+    text = main.get_text("\n", strip=True)
+    host = urlsplit(paper["url"]).hostname or ""
+    if host == "arxiv.org" or host.endswith(".arxiv.org"):
+        history = soup.find(class_="submission-history")
+        versions = re.findall(r"\[v(\d+)\]", history.get_text(" ") if history else "")
+        if versions:
+            paper["id"] = re.sub(r"v\d+$", "", paper["id"]) + "v" + str(max(map(int, versions)))
+            paper["pdf_url"] = "https://arxiv.org/pdf/" + paper["id"]
+    if len(text) < 250 or any(marker in text[:1000].lower() for marker in (
+            "just a moment...", "enable javascript and cookies to continue", "verify you are human")):
+        raise ValueError("来源正文不可访问或为登录/访问验证页面。")
+    if not citation and title_key(paper["title"])[:22] not in title_key(text):
+        # A source may use a short project title instead of the full paper title. Such a mismatch
+        # must be confirmed by the research agent, rather than trusting an unrelated landing page.
+        title_words = set(re.findall(r"[a-z0-9]{4,}", paper["title"].lower()))
+        if title_words and sum(word in text.lower() for word in title_words) / len(title_words) < 0.5:
+            raise ValueError("候选标题与实际来源页面不匹配，保留为待核验线索。")
+    paper["primary_verified"] = True
+    paper["verification_text"] = text[:14000]
+    paper["_primary_text"] = text
+    paper["_primary_url"] = response.url
+    return paper
+
+
+def select_research(client: CodexClient, papers: list[dict], profile: dict) -> list[dict]:
+    result = []
+    axes = {a["tag"] for a in profile["axes"]}
+    for offset in range(0, len(papers), 16):
+        batch = papers[offset:offset + 16]
+        data = [{k: v for k, v in p.items() if k != "_primary_text"} for p in batch]
+        output = client.structured(
+            "根据用户研究兴趣评估所有候选。不能只按驾驶/机器人关键词或名气评分。"
+            "重点看机制新意、证据质量、可迁移性、对现有假设的反证和实验启发。"
+            "每个id恰好返回一次；score 0-10，tags仅从问题轴tag选择。strong/ worth_reading需给出"
+            "具体推荐理由、可迁移的技术机制和可操作实验设想，不能泛称未来可用于驾驶。"
+            "对中心领域内工作也评估是否只是同质化增量，避免只因主题相关全收。"
+            "跨域方法可以强推，只要机制联系具体且有依据；有力负结果与评测审计同样重要。"
+            "changed_dimension指出改变的是输入表征、训练目标、推理执行还是反馈评测；"
+            "若无法指出实质变化则unclear，不要把同质化命名变体当范式创新。"
+            "role区分已有物理证据的中心研究core与尚待物理迁移验证的cross_domain_inspiration；"
+            "后者要明确假设边界，不把具体迁移设想写成已验证结果。"
+            "无原始技术证据的公关或社交宣传只能watch。无篇数配额；所有值得推荐的独立工作都可入选。",
+            {"interest_profile": profile, "papers": data}, VALUE_SCHEMA)
+        by_id = {p["id"]: p for p in batch}
+        returned = [row["id"] for row in output["papers"]]
+        if len(returned) != len(by_id) or set(returned) != set(by_id):
+            raise CodexError("研究价值筛选漏项、重复或含未知ID。")
+        for row in output["papers"]:
+            if not 0 <= row["score"] <= 10 or not set(row["tags"]) <= axes:
+                raise CodexError("研究价值筛选的分数或标签无效。")
+            recommended = row["recommendation"] in ("strong", "worth_reading")
+            if recommended and (not row["tags"] or not all(row[k].strip() for k in (
+                    "reason", "transferable_mechanism", "experiment_idea"))):
+                raise CodexError("推荐缺少具体机制联系或实验启发。")
+            p = dict(by_id[row["id"]], llm_score=row["score"], llm_tags=[f"query:{t}" for t in row["tags"]],
+                     canonical_evidence=row["reason"], selection_source="codex_agent_research",
+                     recommendation=row["recommendation"], transferable_mechanism=row["transferable_mechanism"],
+                     experiment_idea=row["experiment_idea"], evidence_caveat=row["evidence_caveat"],
+                     research_role=row["role"], changed_dimension=row["changed_dimension"])
+            result.append(p)
+    return sorted(result, key=lambda p: (p["recommendation"] == "strong", p["llm_score"], p["updated"]), reverse=True)
+
+
+def article_evidence(paper: dict, source: PrimarySource, max_chars: int = 160000) -> dict:
+    try:
+        verified = paper if paper.get("_primary_text") else verify_primary(paper, source)
+        text = verified.get("_primary_text", "")
+        if len(text) < 700:
+            raise ValueError("技术正文不足，不能视为完整技术文章。")
+        level = "technical_article" if len(text) <= max_chars else "partial_article"
+        return {"level": level, "text": text[:max_chars], "complete_text": text, "error": "",
+                "pages": 0, "total_chars": len(text), "supplied_chars": min(len(text), max_chars)}
+    except (requests.RequestException, ValueError, OSError) as exc:
+        return {"level": "source_summary", "text": paper["abstract"], "complete_text": "", "error": str(exc),
+                "pages": 0, "total_chars": 0, "supplied_chars": len(paper["abstract"])}
+
+
+def discovery_report(root: Path, day: str, audit: dict) -> list[str]:
+    from codex_client import atomic_json
+    directory = root / "docs" / day[:6] / day[6:]
+    directory.mkdir(parents=True, exist_ok=True)
+    public = {k: v for k, v in audit.items() if k != "actual_search_trace"}
+    atomic_json(directory / "_discovery.json", public)
+    rows = [f"# {day[:4]}-{day[4:6]}-{day[6:]} 检索覆盖与研究线索", "", audit.get("research_summary", ""), "",
+            "社交平台按公开可检索内容记录覆盖；检索无结果不等于平台没有相关工作。", ""]
+    for entry in audit.get("coverage", []):
+        rows += [f"## {entry['lane']} · {entry['status']}", "", entry["limitations"], ""]
+        rows += [f"- 查询：{query}" for query in entry["queries"]]
+        rows += [f"- [来源]({url})" for url in entry["evidence_urls"]]
+        rows.append("")
+    for category in ("leads", "verification_failures"):
+        rows += ["## " + ("待追溯线索" if category == "leads" else "原始来源未核验通过"), ""]
+        for lead in audit.get(category, []):
+            rows.append(f"- {lead.get('title', '')}：[来源]({lead.get('source_url', '')})；{lead.get('reason', '')}")
+        rows.append("")
+    (directory / "discovery.md").write_text("\n".join(rows), encoding="utf-8")
+    readme = directory / "README.md"
+    with readme.open("a", encoding="utf-8") as handle:
+        handle.write(f"\n\n[查看检索覆盖、来源限制与待核验线索](#/{day[:6]}/{day[6:]}/discovery)\n")
+    return [str((directory / name).relative_to(root)) for name in ("discovery.md", "_discovery.json")]
+
+
+DIGEST_SCHEMA = obj({"macro_markdown": STR, "blind_spots": STRINGS, "next_queries": STRINGS,
+                     "sources": STRINGS})
+
+
+def research_digest(root: Path, day: str, state: dict, profile: dict, client: CodexClient, stopped=False):
+    """A verified work map plus synthesis; no unsupported seed claims enter the map."""
+    from codex_client import atomic_json
+    works = {}
+    for date, records in state["records"].items():
+        for record in records:
+            paper, analysis = record["paper"], record["analysis"]
+            works[paper["id"]] = {
+                "id": paper["id"], "title": paper["title"], "date_read": date,
+                "tags": paper.get("llm_tags", []), "role": paper.get("research_role", "core"),
+                "source_url": paper["url"], "route": record["entry"]["route"],
+                "evidence_level": record["provenance"]["evidence_level"],
+                "tldr": analysis["tldr"], "mechanism": paper.get("transferable_mechanism", analysis["method"]),
+                "result": analysis["result"], "caveat": paper.get("evidence_caveat", ""),
+                "experiment": paper.get("experiment_idea", ""),
+            }
+    entries = list(works.values())
+    allowed = {entry["source_url"] for entry in entries}
+    # Bound model context by text size, not by the number of works admitted to the library.
+    today = [entry for entry in entries if entry["date_read"] == day]
+    history = [entry for entry in entries if entry["date_read"] != day]
+    context = json.dumps({"today": today, "history": history}, ensure_ascii=False)
+    if len(context) > 180000:
+        history = []
+    digest = {"macro_markdown": "本轮只更新已核验工作的研究地图；综合性判断待后续补充。",
+              "blind_spots": [], "next_queries": [], "sources": []}
+    if entries and not stopped:
+        try:
+            digest = client.structured(
+                "为研究员写宏观研究脉络层，与逐篇精读互补。以给定系统坐标为框架，按科学矛盾→路线分化→"
+                "机制与证据→反例/口径边界→可复用受控实验组织，避免按日期或名词列流水账。"
+                "区分中心证据与尚待物理迁移验证的跨域启发。只综合已实际入库的材料，不能把兴趣种子当成已读原文。"
+                "可以给对比矩阵，指出哪些实验协议不可直接比较。只有材料中存在独立支持时才能组织正反辩论；"
+                "没有对照时明确写待验证辩题，不编造反驳论文或额外数值。"
+                "按系统接口反查触觉/力反馈、全身控制、反应式交通/部署故障、安全屏障、小样本效率等盲区，"
+                "形成下一轮具体问题和中英文自适应查询，不机械要求每个方向每天都有论文。"
+                "所有外部引用只能使用给定 source_url，并列入sources；重要判断提供可追溯链接。"
+                "宏观正文控制在约1200中文字符内，写有研究意义的结论与实验模板，不写流水线实现细节。",
+                {"system_coordinates": profile.get("research_workflow", {}), "today": today, "history": history},
+                DIGEST_SCHEMA)
+            linked = re.findall(r"\]\((https?://[^)]+)\)", digest["macro_markdown"])
+            if not set(digest["sources"] + linked) <= allowed:
+                raise CodexError("宏观脉络引用了未提供的来源，已保留研究地图而不发布该综合判断。")
+        except CodexError as exc:
+            digest["macro_markdown"] = "综合性判断暂未完成；以下研究地图仅收录已有可追溯笔记。"
+            digest["error"] = str(exc)
+            digest["blind_spots"] = []
+            digest["next_queries"] = []
+    date_dir = root / "docs" / day[:6] / day[6:]
+    rows = ["# 宏观研究脉络与盲区反查", "", digest["macro_markdown"], "",
+            "[累计研究地图](#/research/README)", "", "## 待核查盲区", ""]
+    rows += ["- " + text for text in digest["blind_spots"]]
+    rows += ["", "## 下一轮研究问题与查询", ""] + ["- " + query for query in digest["next_queries"]]
+    (date_dir / "research_digest.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    with (date_dir / "README.md").open("a", encoding="utf-8") as handle:
+        handle.write(f"\n[宏观脉络、正反证据与盲区反查](#/{day[:6]}/{day[6:]}/research_digest)\n")
+    map_dir = root / "docs/research"
+    map_dir.mkdir(parents=True, exist_ok=True)
+    rows = ["# 研究问题地图", "", "以自动驾驶和具身智能为中心，记录实际阅读过的机制、证据与跨域启发。", ""]
+    for axis in profile["axes"]:
+        group = [entry for entry in entries if "query:" + axis["tag"] in entry["tags"]]
+        if not group:
+            continue
+        rows += ["## " + axis["tag"], "", axis["question"], ""]
+        for entry in group:
+            role = "跨域启发，迁移待验证" if entry["role"] == "cross_domain_inspiration" else "中心研究"
+            rows += [f"- [{entry['title']}](#/{entry['route']})（{role}；{entry['evidence_level']}）。"
+                     f"{entry['mechanism']} [原始来源]({entry['source_url']})"]
+        rows.append("")
+    (map_dir / "README.md").write_text("\n".join(rows), encoding="utf-8")
+    if digest["next_queries"] or digest["blind_spots"]:
+        state["next_research_questions"] = {"queries": digest["next_queries"], "blind_spots": digest["blind_spots"]}
+    questions = state.get("next_research_questions", {})
+    atomic_json(root / "archive/codex_daily/research_map.json", {"works": entries, "last_updated": day,
+                                                               "next_queries": questions.get("queries", []),
+                                                               "blind_spots": questions.get("blind_spots", [])})
+    return [str((date_dir / "research_digest.md").relative_to(root)), "docs/research/README.md",
+            "archive/codex_daily/research_map.json"]

@@ -16,7 +16,7 @@ from codex_client import CodexClient, CodexError, atomic_json
 
 
 def paper(pid="2611.12345v1"):
-    return {"id": pid, "title": "A Driving World Model", "abstract": "A driving planning method.",
+    return {"id": pid, "title": "A Driving World Model " + pid.split("v")[0], "abstract": "A driving planning method.",
             "published": "2026-11-27T00:00:00Z", "updated": "2026-11-28T00:00:00Z",
             "authors": ["Researcher"], "pdf_url": f"https://arxiv.org/pdf/{pid}",
             "url": f"https://arxiv.org/abs/{pid}", "source": "arxiv", "matched_tags": ["driving"]}
@@ -35,6 +35,9 @@ class FakeClient:
 
     def structured(self, instruction, data, schema):
         self.calls += 1
+        if "macro_markdown" in schema.get("properties", {}):
+            return {"macro_markdown": "当前证据支持具体机制对照，跨协议结果仍需控制实验。",
+                    "blind_spots": ["触觉反馈尚缺证据"], "next_queries": ["tactile policy controlled ablation"], "sources": []}
         if schema == daily.RANK_SCHEMA:
             return {"papers": [{"id": p["id"], "score": 9, "tags": ["driving"], "reason": "驾驶规划相关"}
                                for p in data["papers"]]}

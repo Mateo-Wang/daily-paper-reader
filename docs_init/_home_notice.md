@@ -11,3 +11,16 @@
   </div>
 </section>
 <!-- dpr-frontier-home -->
+
+<section class="dpr-home-notice-card dpr-home-panel" aria-label="更新公告">
+  <div class="dpr-home-panel-header">
+    <h3 class="dpr-home-notice-title">更新公告</h3>
+  </div>
+  <div class="dpr-home-notice-entry">
+    <span class="dpr-home-notice-date">11-28</span>
+    <div>
+      <span class="dpr-home-notice-entry-title">多源 Agent 调研与研究脉络</span>
+      <span class="dpr-home-notice-entry-summary">按研究问题扩展检索，新增宏观脉络与盲区反查，取消每日入库篇数上限。社交公开线索回溯原始材料核验。</span>
+    </div>
+  </div>
+</section>
