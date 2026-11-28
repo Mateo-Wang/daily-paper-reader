@@ -31,17 +31,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-28</span>
+      <span class="dpr-home-dashboard-kicker">2026-11-29</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 2 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 45 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>2</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>44</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-28 14:42:38 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-11-28 17:53:14 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -52,7 +52,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日共收录2篇全文分析论文，均聚焦视觉—语言—动作（VLA）模型在具身任务中的可靠性提升。第一项工作构建失败驱动的数据飞轮，以失败地图闭环生成含行人、车辆和标志的3D场景，并通过配对控制缓解“逢险就停”；仿真及小规模实车实验显示安全指标改善，但主要收益来自遮挡前预减速，对行人出现后的响应仍较弱，跨场景与跨平台泛化尚未得到证实。Cairn 则保持VLA冻结，以所持物体的SE(3)全程轨迹作为测试时先验，通过意图筛选、候选轨迹修正和阻尼高斯—牛顿校正引导动作流去噪；作者报告LIBERO-Shift成功率从24.5%提升至95.1%，但实机验证仅覆盖三项立方体任务。两项研究分别体现了后训练数据闭环与测试时几何约束的潜力，同时其真实环境中的任务多样性和泛化边界仍是值得重点检验的问题；本批次没有仅摘要或部分全文证据。</p>
+<p>本日已完成 45 项研究阅读，仍有 6 项待续。分析调用中断，已保留完成的论文与断点；本简报为运行统计，不添加研究结论。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -61,12 +61,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">2 篇</strong>
+    <strong class="dpr-home-dashboard-count">44 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Failure-Driven Data Flywheel for Post-Training Vision-Language-Action Models">A Failure-Driven Data Flywheel for Post-Training Vision-Language-Action Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Cairn: Object-Centric 3D Trajectory Priors for Steering Frozen VLAs">Cairn: Object-Centric 3D Trajectory Priors for Steering Frozen VLAs</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Roboclock: A Unified Benchmark for Time-Aware Robotic Intelligence">Roboclock: A Unified Benchmark for Time-Aware Robotic Intelligence</span></li><li><span class="dpr-home-dashboard-paper-title" title="Embodied AI Fails the Mirror Test: How a Simple Mirror Breaks Robot Policies">Embodied AI Fails the Mirror Test: How a Simple Mirror Breaks Robot Policies</span></li><li><span class="dpr-home-dashboard-paper-title" title="M$^{2}$AdaptVLA: Multimodal Memory-Augmented Vision-Language-Action Model with Predictive Test-Time Adaptation">M$^{2}$AdaptVLA: Multimodal Memory-Augmented Vision-Language-Action Model with Predictive Test-Time Adaptation</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">action_realtime <strong>1</strong></span><span class="dpr-home-dashboard-tag">driving <strong>1</strong></span><span class="dpr-home-dashboard-tag">evaluation_science <strong>1</strong></span><span class="dpr-home-dashboard-tag">reasoning_causality <strong>1</strong></span><span class="dpr-home-dashboard-tag">representation_geometry <strong>1</strong></span><span class="dpr-home-dashboard-tag">robotics <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">evaluation_science <strong>42</strong></span><span class="dpr-home-dashboard-tag">robotics <strong>31</strong></span><span class="dpr-home-dashboard-tag">action_realtime <strong>20</strong></span><span class="dpr-home-dashboard-tag">reasoning_causality <strong>19</strong></span><span class="dpr-home-dashboard-tag">rl_data_rewards <strong>19</strong></span><span class="dpr-home-dashboard-tag">memory_adaptation_agents <strong>17</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -74,12 +74,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">0 篇</strong>
+    <strong class="dpr-home-dashboard-count">1 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Do We Still Need Reinforcement Learning When We Can Read the World Model?">Do We Still Need Reinforcement Learning When We Can Read the World Model?</span></li></ul>
   </div>
-
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">evaluation_science <strong>1</strong></span><span class="dpr-home-dashboard-tag">generative_dynamics <strong>1</strong></span><span class="dpr-home-dashboard-tag">reasoning_causality <strong>1</strong></span><span class="dpr-home-dashboard-tag">rl_data_rewards <strong>1</strong></span></div>
 </section>
 </div>
 
