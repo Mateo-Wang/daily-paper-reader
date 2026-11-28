@@ -1,0 +1,1480 @@
+
+[PDF page 1]
+Cairn: Object-Centric 3D Trajectory Priors for Steering Frozen VLAs
+Agelos Kratimenos1
+Kostas Daniilidis1,2
+Evangelos Chatzipantazis1
+1University of Pennsylvania
+2Robotics Institute, Athena RC
+(a) Cairn: 3D route of the held object
+A
+ξ⋆
+opposite side
+(b) π0.5 alone ✗
+hits pillar
+box dropped
+(c) π0.5 ❄steered by Cairn ✓
+Figure 1. A 3D object route steers a frozen VLA. (a) Cairn’s selected SE(3) route ξ⋆(dots: waypoints) carries the box from grasp pose A
+past the pillar; each track follows one box point as the box turns upright (inset: the other side). (b) π0.5 alone hits the pillar and drops the
+box. (c) Steered toward ξ⋆, frozen π0.5 (❄) places it. Across 1,941 held-out scenes, success rises from 24.5% to 95.1%.
+Abstract
+Vision-language-action models (VLAs) are capable low-level
+controllers, but they tie where objects go to the layouts they
+were trained on: when objects are moved or obstacles block
+the way, they carry them to the wrong place or into colli-
+sions. Fine-tuning on new layouts needs robot data for each
+one and erodes skills the model already has. We introduce
+Cairn, which keeps the VLA frozen and steers it at test time
+along learned 3D trajectories of the object in its gripper.
+A small prior reads point clouds of the scene and the held
+object, along with its pose when grasped and the instruction,
+and samples SE(3) trajectories up to its release that lead it
+around obstacles and turn it to fit through gaps. The prior
+and the VLA form the two levels of a hierarchical planner in
+which feedback runs both ways: the VLA’s intended motion
+chooses and reshapes the trajectories, and the chosen one
+guides the VLA’s denoising. Its predicted actions, mapped to
+the held object’s poses through the grasp, are pulled toward
+the next waypoint, while the VLA’s weights stay untouched.
+Across 1,941 held-out LIBERO scenes with displaced objects
+and obstacles, Cairn raises the success rate of a frozen π0.5
+from 24.5% to 95.1%, above that of a π0.5 fine-tuned on our
+training layouts, without hurting standard LIBERO. On the
+third-party LIBERO-PRO benchmark, it raises success from
+27.3% to 38.0%, and from 54.4% to 81.1% on the episodes it
+steers. On a real Franka, with a prior trained purely in sim-
+ulation, it guides the frozen DROID π0.5 around an obstacle
+and to a placement at the limit of the arm’s reach, where
+it otherwise fails. All code, models and data will be made
+public.
+1. Introduction
+Moving into a new home calls on two abilities: lifting and
+setting down a bookshelf are skills one brings along, while
+where it should stand and how to get it there, around the sofa
+and tilted through the doorway, depend on the new home.
+Vision-language-action models (VLAs) [3, 4, 6, 39, 59] have
+the first: trained by imitation on large robot datasets, they
+grasp and place many objects from images and an instruction.
+They largely lack the second. Deciding one short action
+chunk at a time, mostly from 2D images, a VLA absorbs
+where objects belong and how to reach them from its training
+layouts; moving objects collapses its success [19, 20, 73, 93],
+and obstacles cause collisions [51, 67]. An obstacle calls for
+a detour chosen before it is reached, and a long object may
+need to turn to fit through a gap. Both depend on the scene’s
+3D geometry and the object’s shape. The motor skill is in
+1
+arXiv:2611.34914v1  [cs.RO]  25 Nov 2026
+
+
+[PDF page 2]
+place; the route is missing.
+Fine-tuning a VLA can teach it those layouts, but it needs
+robot demonstrations of every new scene and can make it for-
+get skills it already has [95]. Guidance instead changes what
+a generative model produces without changing the model:
+each denoising step is nudged along the gradient of an ob-
+jective. It has spread from image generation [15] to inverse
+problems [13, 66], trajectory planning [35] and robot poli-
+cies [17, 51, 75]. Since current VLAs generate actions with
+flow-matching experts [3, 4, 59], the same recipe applies to
+them with no robot data or training: OmniGuide [67] steers
+frozen π0.5 and GR00T by back-propagating 3D energies
+through the robot’s kinematics. Its targets are local: a colli-
+sion field does not know the goal, an attractor pulls straight
+through obstacles and can get stuck in local minima, and
+both act on the gripper, not the object it holds. The open
+question is not how to steer a frozen VLA, but where to.
+A route that helps a frozen VLA must meet several re-
+quirements, and existing planners each meet only some of
+them. It must be metric and three-dimensional, unlike im-
+age paths, which lack depth [25, 45]. It must describe the
+held object and how it turns, not only the gripper positions
+of 3D path predictors [33, 34]. Models of 6-DoF object
+motion [64, 84, 87] plan the object, but learn from human
+data, without its shape or the robot’s reach. It must cover the
+whole carry and find the goal from the instruction, whereas
+motion planners [40, 70] must be given the goal. It must
+reach the VLA without retraining it, whereas hierarchical
+VLAs [7, 34, 45] train their low-level policy to follow plans.
+Above all, the route and the VLA must agree. Together they
+form a hierarchy, a planner of the route above a planner of
+actions, and in hierarchies the high level usually commands
+while the low level is trained to obey. A frozen VLA has its
+own preferred motion, and a route chosen without it has to be
+forced on it. A high level that offers a distribution of routes
+can instead couple with the VLA at test time, with feedback
+in both directions: the VLA’s intended motion chooses and
+reshapes the route, and the route steers the VLA.
+We present Cairn, a framework that steers frozen VLAs
+with 3D trajectories of the held object that account for the
+scene, its obstacles and the object’s own shape. The name
+comes from the stacked stones that mark a hiking trail: a
+cairn shows the way but carries no one along it. In the same
+way, Cairn marks the route of the held object and leaves
+the moving to the VLA. To meet the requirements above, it
+builds a two-level planner from a small 3D specialist, which
+plans the route, and the frozen 2D generalist, which plans
+the actions (Fig. 2). The specialist is a motion prior built like
+3D point-cloud policies [23, 24], but it predicts where the
+held object travels rather than how the robot moves. From
+point clouds of the scene and the held object, along with its
+pose at the grasp and the instruction, it samples with rectified
+flow [52] a route to the release as SE(3) waypoints. It is
+trained without robot actions, on simulated demonstrations
+generated with moved objects, obstacles and several routes
+per scene. At test time the prior and the VLA steer each other.
+The VLA’s intended motion weights and refines the sampled
+routes that clear the scene. In turn, at every denoising step,
+the object motion that the VLA’s action chunk would produce
+is pulled toward the next waypoint of the chosen route. The
+VLA’s weights are never changed.
+We evaluate Cairn in simulation and on a real robot. On
+LIBERO-Shift, 1,941 held-out LIBERO scenes with moved
+objects and obstacles, it raises the success of the frozen
+π0.5 from 24.5% to 95.1%, more than fine-tuning π0.5 on the
+same layouts, which also degrades π0.5 on standard LIBERO,
+where Cairn leaves performance unchanged. On LIBERO-
+PRO [93], a third-party benchmark of moved objects, it
+raises π0.5’s success on the episodes it steers from 54.4% to
+81.1%. The coupling between the two levels helps where
+success has room: under LIBERO-PRO’s layout shift it adds
+2.3 points over a route fixed at the grasp, and where the
+VLA’s intent changes the route it makes motion smoother
+and safer. On a real Franka, with a prior trained only in
+simulation, Cairn steers the frozen DROID π0.5 around an
+obstacle and to a placement at the limit of the arm’s reach,
+where π0.5 alone fails. Our contributions are:
+• Cairn, to our knowledge the first framework that steers
+a frozen VLA with learned SE(3) routes of the object it
+holds, from grasp to release, conditioned on the scene, the
+object’s shape and the instruction.
+• A hierarchical planner whose two levels, a learned route
+prior and a frozen VLA, inform each other at test time in
+both directions, without retraining either.
+• A generator of varied LIBERO demonstrations, with
+moved objects, obstacles that force detours and turns, and
+several routes per scene, and LIBERO-Shift, a held-out
+benchmark built with it.
+• Extensive experiments in simulation and on a real robot
+showing that Cairn makes frozen VLAs robust to moved
+objects and obstacles, outperforms fine-tuning without its
+forgetting, and carries over to a third-party benchmark.
+2. Related work
+Vision-language-action models.
+VLAs adapt pre-trained
+vision-language models to map images and an instruction to
+robot actions [3, 4, 6, 39, 59]. The π family generates action
+chunks with a flow-matching expert [3, 4]. Near-saturated
+LIBERO scores [48] hide a reliance on the training layouts:
+moving objects or changing initial states collapses success
+[19, 20, 73, 93]. Fine-tuning on more varied data, e.g. gener-
+ated procedurally [22, 56, 80], needs robot actions for every
+new layout and can cause forgetting [95]. Hierarchical VLAs
+train a low-level policy to follow a 2D or 3D end-effector
+path [25, 33, 34, 42, 45, 49] or a latent plan [7, 10, 59, 90]
+from a high-level model. The planner can learn from non-
+2
+
+
+[PDF page 3]
+robot data, but the coupling is fixed in training and relearned
+for every embodiment, executors may ignore the plan [77],
+and the plan gives the gripper’s position, not the held object’s
+pose. Feedback runs only from the plan down, whereas hi-
+erarchical planners also revise the high level with low-level
+outcomes: route progress [62], predicted control costs [57],
+or low-level proposals during joint diffusion sampling [28].
+DreamTrajectory [82] fine-tunes π0.5 to predict a short end-
+effector trajectory and keeps the chunks that realise it, so
+it cannot add scene geometry the policy lacks. We instead
+couple a frozen generalist VLA at test time, in both direc-
+tions, with a learned prior over the held object’s SE(3) route,
+trained without robot actions.
+Test-time steering.
+Diffusion and flow samplers can be
+biased without retraining by guidance [15] and its variants
+on the clean-sample estimate [13, 21, 66, 83], inpainting
+[55] or products of models [18, 29, 50]. Most methods that
+steer robot policies add the gradient of an energy to the de-
+noising update and differ in where the target comes from:
+human goal points and sketches [75], goal images scored by
+a learned dynamics model [17], VLM-selected keyframes
+[27] or VLM-written stage rewards [51], a learned critic [81],
+collision costs [26, 44], or, to hide latency, the previous ac-
+tion chunk [5]. Gradient-free methods rank sampled actions
+with a value function or a verifier [14, 41, 46, 53, 58, 65],
+act on the initial noise [72], or compose policies [8]. Pre-
+trained generative models have also been coupled at test
+time, by soft terms on their clean estimates [1], coupling
+costs [54], guidance through a shared embedding [78] or a
+known measurement [12, 43], Gibbs sampling over projec-
+tions of a shared state [74], or joint sampling of a planner
+with a model-based optimiser [36]. OmniGuide [67] back-
+propagates 3D energies through differentiable kinematics
+into the denoising of frozen π0.5 and GR00T: a collision re-
+peller, an attractor at a VLM-pointed target, and end-effector
+waypoints from a human video or a motion plan. Its authors
+note that such fields cannot reliably avoid local minima. Like
+OmniGuide, we steer through the robot’s kinematics, but to-
+ward a global route of the held object, including its rotation,
+from a learned prior that is itself steered by the VLA’s intent,
+with no VLM or human video at test time.
+Motion priors for manipulation.
+3D policies [23, 24,
+37, 86] predict actions from calibrated point clouds; they
+are sample-efficient and precise but trained per benchmark.
+Our planner adopts their architecture to predict the held
+object’s route instead of actions. Object-centric methods
+turn predicted object motion into robot motion: point flow
+[2, 79, 85, 91], SE(3) object poses from demonstrations
+[30] or generated videos [61, 89] mapped to the gripper by
+a rigid grasp, or poses that condition a trained action head
+[68]. Models of 6-DoF object motion, learned from human
+egocentric and hand-object data, generate a trajectory from
+language and the scene [16, 84, 87] or complete an observed
+one toward a given goal pose [64, 88]. They describe the
+held object by its pose, category or bounding box rather than
+its shape, avoid collisions at most with its centre [64], do
+not check that a robot can execute the motion, and when
+executed are retargeted open loop in place of the controller
+[87]. Motion planners compute collision-free robot paths to
+a given goal by sampling or optimisation [40, 70] or from
+learned diffusion priors [9, 11, 35]. VLMs can supply the
+goal as value maps, keypoint constraints or 3D traces [31,
+32, 92] for a planner to execute. Our prior learns from robot-
+executed routes, sees the held object’s shape, infers the goal
+from language, and steers a policy rather than replacing it.
+3. Method
+We consider rigid pick-and-place: given an instruction, the
+robot grasps an object and carries it to a placement. The
+frozen VLA stays the controller; what it lacks in a new
+layout is where the object should go. A learned motion prior
+proposes routes of the held object (Sec. 3.1). It is trained
+on generated demonstrations (Sec. 3.2), and at test time the
+prior and the VLA steer each other (Sec. 3.3, Fig. 2).
+3.1. Object-centric SE(3) planning
+The prior is a distribution over routes of the held object from
+grasp to placement. Given RGB point clouds of the scene
+S and of the held object G, the object’s pose at the grasp
+A = (pA, RA), and the instruction ℓ, it samples
+ξ = (w1, . . . , wK) ∼pθ(· | c),
+c = (S, G, A, ℓ), (1)
+with wk = (pk, Rk) ∈SE(3) and w1 = A. The last pose
+is the placement, so the goal is inferred with the route. The
+prior must (i) describe the held object’s motion, including its
+rotation; (ii) keep the object clear of the scene; (iii) infer the
+goal from the instruction and the scene; and (iv) represent
+several valid routes rather than their average.
+Each waypoint gives the object’s position and orientation,
+because orientation decides how the object fits the scene: the
+box turns upright past the pillar in Fig. 1(a,c), and the carton
+rotates into the tray in Fig. 4(b). Positions are centred on
+the grasp position pA, in the scene and object clouds as well
+as the route, with world-aligned axes. Each waypoint is en-
+coded as yk = [Npos(pk −pA); ρ(Rk)] ∈R9, where Npos
+is a fixed normalisation and ρ the continuous 6D rotation
+representation [94], and the route as Y = [y1, . . . , yK]⊤.
+We denote world-frame route decoding by decA, which re-
+verses position normalisation and centring and reconstructs
+rotations, giving ξ = decA(Y). Waypoints are spaced by an
+arc length that combines translation and rotation, so a pure
+turn also receives waypoints and the route describes progress
+rather than speed.
+The prior builds on 3DFA [24] but reads 3D geometry
+directly and gives the held object a branch of its own. The
+object’s cloud is removed from the scene and encoded sepa-
+3
+
+
+[PDF page 4]
+(a) Object-centric SE(3) motion prior pθ(ξ | S, G, A, ℓ)
+ξ⋆
+w20 attends to its 16
+nearest scene tokens
+5 cm
+S: scene points,
+PTv3 →2,048
+scene tokens
+ℓ: “pick up the long
+cookie box and place it
+in the basket”
+CLIP →text tokens
+G: the held
+object’s own
+points →object
+tokens
+so the route
+fits its shape
+A = w1: 6-DoF pose
+ξ⋆: each track follows one point of the box
+(b) The prior and the frozen π0.5 steer each other
+pθ
+prior
+π0.5 ❄
+frozen
+∆ˆx = κJ⊤(︁
+JJ⊤+ εI
+)︁−1(︁
+y −A(ˆx)
+)︁
+the route ξ⋆steers π0.5’s denoising
+π0.5’s intent Φ(aπ) steers the routes ξi
+Φ: ˆa ↦→(Ph, Rh)
+Prior’s turn: pull ξi toward Φ(aπ):
+ξi ←ξi + ∆u fθ + ∆ˆξi
+π0.5’s turn: pull Φ(ˆa) toward wk
+as ←as + ∆s v + ∆ˆa
+ξ⋆
+intent
+y −A(ξi)
+previous ξ⋆
+routes ξi
+ξ⋆
+wk
+object
+unsteered
+intent
+Φ(aπ)
+steered Φ(ˆa)
+denoising
+Figure 2. Overview. (a) From scene points S, object points G at grasp pose A and instruction ℓ, the prior samples routes of SE(3) waypoints
+attending to nearby scene tokens (Sec. 3.1). Each track of the plan ξ⋆follows one object point. (b) The prior and frozen π0.5 steer each other
+(Sec. 3.3): π0.5’s unsteered intent Φ(aπ) pulls the routes ξi and moves ξ⋆to its group, and at each denoising step Φ(ˆa) is pulled toward wk.
+rately by a point MLP, posed at the grasp, so the prior sees
+the shape of what it carries. The scene is encoded from its
+cloud by a Point Transformer V3 [76], where 3DFA lifts fea-
+tures from camera images. Scene and object tokens attend to
+each other and to CLIP features of the instruction [63], and
+keep their 3D positions for spatial attention. The start pose
+enters as a token that embeds A itself, where 3DFA uses a
+learned query. At flow time, it modulates 3DFA’s flow head
+in place of the gripper’s state. The encoder runs once per
+input and is reused at every sampling step.
+Which nearby geometry matters changes as each way-
+point moves during sampling. We augment the inherited
+global attention with a local update that gives each waypoint
+explicit access to the relative scene geometry around it. Way-
+point k, with feature hk after global attention and current
+centred position epk at flow time u, attends to its nearest
+scene tokens Nk at positions sj. The neighbourhood is re-
+computed at every sampling step while the scene features
+stay cached. The query qk is a projection of hk, and the
+keys kj and values vj are projections of the scene tokens.
+Each offset is embedded as ekj = MLP((sj −epk)/r0) and
+added to both keys and values:
+αkj = softmax
+j∈Nk
+q⊤
+k (kj + ekj)/
+√
+d,
+hk ←hk + g ⊙O
+ P
+j∈Nk αkj(vj + ekj)
+
+.
+(2)
+Offsets in the keys decide which neighbours receive attention,
+and offsets in the values carry the relative geometry into the
+waypoint’s feature. An output projection O and a gate g,
+conditioned on the flow time and the start pose, shape the
+update. Separate position and rotation branches then predict
+each waypoint’s velocity fθ.
+We train the velocity field with rectified flow [47, 52].
+For a training route Y with condition c, noise ϵ ∼N(0, I)
+and flow time u ∈[0, 1], every waypoint after the first is
+interpolated as Yu = (1 −u)ϵ + uY, while the first stays at
+the start pose. The field learns the velocity Y −ϵ on these
+waypoints. An error in the 6D coordinates is not an error
+in orientation, so a geodesic term on the rotations bRk of the
+clean-route estimate bYu = Yu + (1 −u)fθ(Yu, u, c) adds
+orientation supervision near u = 1, where that estimate is
+reliable:
+L = E
+fθ(Yu, u, c) −(Y −ϵ)
+2
++ λR E
+h
+1u>uR
+1
+K−1
+P
+k≥2 dSO(3)( bRk, Rk)
+i
+,
+(3)
+where dSO(3) is the angle of the relative rotation. At test
+time, M routes are sampled by integrating dYu/du =
+fθ(Yu, u, c) from Gaussian noise with a few Euler steps,
+resetting the first waypoint after each step.
+3.2. Generated training data
+The prior can learn goal-following, obstacle-aware routes
+only if its data contains them. LIBERO’s [48] do not: the
+roughly 50 human demonstrations of a task share one layout
+and no obstacles, and their routes differ by only 2–4 cm on
+average, so they teach one route per task.
+We therefore generate demonstrations that vary these fac-
+tors (Fig. 3). As in MimicGen [22, 56], each demonstration
+re-anchors a human one to a new layout: the grasp follows
+the object, the placement is solved for the new receptacle,
+and the human carry is stretched between them. The recep-
+tacle is moved, and the start and clutter are re-sampled, so
+the goal must come from the scene and the instruction (iii).
+Obstacles from six families are placed on the nominal path,
+and each layout is generated without and with them. For
+gate, pole and bar, a long object passes only by turning (i, ii).
+Each scene also receives alternative routes left of, right of or
+over each obstacle, or bowing in open scenes (iv).
+A detour bends the human carry around or over the ob-
+stacle, or changes when the object turns, and MPLib [69]
+checks it for the arm with the object attached. Every demon-
+stration is then executed in simulation [71, 96] and kept only
+if it passes hard checks: success after release, a single rigid
+grasp, no contact, and joint and speed limits. Its route is the
+4
+
+
+[PDF page 5]
+ℓ: “put the chocolate pudding to the right of the plate”
+grasp
+carry
+place
+grasp
+moved
+carry stretched
+pose solved
+detour
+nominal
+MPLib: arm + object
+collision-free ✓
+kept
+alt.
+(a) human demo (LIBERO)
+(b) new layout
+1 2
+(c) + obstacle
+3
+(d) executed ✓kept
+4
+sample
+layout
+1
+re-anchor
+the pieces
+2
+detour +
+MPLib check
+3
+simulate +
+hard checks
+4
+keep ✓
+71 %
+of runs
+✗fail: reject, resample
+Figure 3. Automatic route generation. (a) A LIBERO demonstra-
+tion, split into grasp, carry and place. A loop (1–4) (b) re-anchors
+the pieces in a new layout, (c) bends the carry around an obstacle
+(MPLib check), and (d) keeps executions that pass all checks.
+held object’s executed trajectory, so it is feasible for the arm.
+No rule is task-specific. A task’s generated routes differ by
+23–31 cm, against 2–4 cm in LIBERO.
+From LIBERO’s 4,605 human demonstrations, the gener-
+ator produces 16,049, plus 79,470 alternative routes. Each
+record pairs the inputs c = (S, G, A, ℓ) with one route of
+the held object, and the records are split by layout into train-
+ing and validation, so a layout’s variants without and with
+obstacles fall in the same set.
+3.3. Hierarchical planning with a frozen VLA
+Cairn and π0.5 guide each other through the motion of the
+held object: the VLA’s intent shapes the route, and the route
+guides the VLA’s actions. The VLA’s conditional distri-
+bution pϕ(a | o) [3] takes images, proprioception and an
+instruction as input. Its H-action flow state Xs evolves from
+noise at s = 0 to the clean chunk X = X1 at s = 1, and
+decodes to actions a = decπ(X). A differentiable map turns
+a decoded chunk into held-object poses,
+Φ(a)h = T ee
+h (a) GA.
+(4)
+Here h indexes actions, T ee
+h is the predicted end-effector
+pose after action h, and GA = (T ee
+A )−1A is the rigid grasp
+transform measured once at the grasp.
+Their distributions pY
+θ and pX
+ϕ define the joint model
+q(Y, X) ∝pY
+θ (Y | c) pX
+ϕ (X | o) e−E(Y,X).
+(5)
+The energy compares the route from Cairn, ξ = decA(Y),
+with the one from π0.5, ξπ = Φ(decπ(X)). It motivates
+guiding each model by the other’s output, held fixed.
+At the grasp, we record c once. An unguided sample
+aπ ∼pϕ(a | o) describes how the VLA would continue
+from the current state. It guides planning and is not executed.
+Its predicted object positions guide Cairn through
+EC(P) = 1
+2∥BP −Φpos(aπ)∥2,
+(6)
+where P contains the clean route positions from Cairn and
+Φpos(aπ) the intent’s positions from π0.5, both centred at pA.
+The matrix B interpolates route segments matched by trans-
+lational arc length, so the agreement leaves execution speed
+to the VLA. We draw M routes, apply diagonally precondi-
+tioned corrections to their clean estimates, and re-noise them
+with the same noise estimate. Routes that bring the held
+object too close to the scene are rejected, and the medoid of
+the accepted routes becomes the plan. The supplement gives
+both steps.
+A second VLA solve then follows the selected route. At
+each flow step, the VLA velocity field vϕ gives the clean
+estimate bXs = Xs + (1 −s)vϕ(Xs, s, o), whose decoded
+actions ˆas = decπ( bXs) give the predicted object poses
+Φ(ˆas). We match the next waypoint to one of these poses
+by position and orientation error, holding the match fixed
+for the correction. This selects a predicted arrival without
+prescribing when the VLA must reach the waypoint.
+Let r be the predicted position minus the waypoint and
+Epos =
+1
+2∥r∥2 the position energy. Its gradient is J⊤r,
+where J = ∂r/∂vec( bXs) ∈R3×6H contains the deriva-
+tives of action decoding and Φ. Under the local model
+r( bXs + ∆) = r( bXs) + J vec(∆), for a correction ∆to
+the clean estimate, a gradient step moves the object by
+−ηJJ⊤r, so one gain reduces errors unevenly across di-
+rections. We instead seek a small action correction that
+cancels a controlled fraction κ of the residual. Minimising
+1
+2∥J vec(∆) + κr∥2 + ε
+2∥∆∥2
+F over ∆yields the damped
+Gauss–Newton step
+vec(∆pos
+s
+) = −κJ⊤(JJ⊤+ εI3)−1r.
+(7)
+The residual is three-dimensional, so one 3 × 3 solve cor-
+rects all contributing action coordinates, avoiding repeated
+sequential guidance updates. Rotation uses a soft-matched
+geodesic energy, spreading its correction over plausible ar-
+rivals. A phase-dependent gripper energy encourages closing
+during the carry and opening at release, and the supple-
+ment gives both energies. Combining the three corrections,
+∆s = ∆pos
+s
++ ∆rot
+s
++ ∆grip
+s
+, the guided step to the next flow
+time s′ is
+Xs′ = Xs + (s′ −s) vϕ(Xs, s, o) + ∆s.
+(8)
+The correction retains derivatives through decoding and
+Φ, including the position Jacobian J above.
+Transport
+through the VLA clean estimate would additionally involve
+J π
+s = I + (1 −s)∂vϕ/∂Xs. We approximate J π
+s by the
+identity and apply the correction directly to Xs. This avoids
+a backward pass through the VLA and the need to recompute
+its intermediate activations at each flow step. FlowChef [60]
+uses a related direct clean-estimate correction.
+π0.5 executes a short prefix of each chunk and observes
+again. Cairn refines the route less often on a separate worker,
+and the VLA follows its route until a replacement arrives.
+5
+
+
+[PDF page 6]
+(a)
+“put the wine bottle on the rack”
+(b)
+“pick up the long milk
+carton and put it in the tray”
+(c)
+“pick up the black bowl from table
+center and place it on the plate”
+(d)
+“pick up the book and place it in the
+front compartment of the caddy”
+(e)
+two samples
+“pick up the butter and
+put it in the basket”
+Figure 4. Routes proposed by the prior on held-out scenes. Each panel draws one sampled route as 3D tracks of points on the held object,
+with copies of the object along the route, and (e) draws two samples that pass the pole on opposite sides. Routes were picked for legibility
+among the 16 samples, and each is clear and ends in the instructed receptacle.
+4. Experiments
+We ask four questions. Does the prior propose good routes
+in unseen layouts (Sec. 4.1)? Does steering with it make a
+frozen VLA succeed, compared with other steering and with
+fine-tuning (Sec. 4.2)? Does it hold beyond our benchmark
+(Sec. 4.3)? Which of its parts matter (Sec. 4.4)?
+To test on unseen layouts, we run the generator of Sec. 3.2
+again and draw 1,941 scenes, LIBERO-Shift, that share no
+layout or initial state with the training and validation data.
+They cover 27 tasks from the four LIBERO suites π0.5 was
+trained on, and about half contain an obstacle. Each scene is
+run with three seeds, 5,823 episodes in all, and the ablations
+use one. Episodes start with the object lifted in the gripper.
+An episode succeeds once the held object rests in or on the
+instructed receptacle and the gripper has released it, and
+fails if the robot or the object touches an obstacle first. All
+methods run on the same episodes, and those that follow our
+prior use the same prior and seeds.
+The prior (4.35M parameters) draws 16 routes of 20 way-
+points in 10 Euler steps, and a route is clear if the held object
+stays at least 1.5 cm from the scene. The VLA’s intent pulls
+these routes at the grasp and then reweights them, and the
+plan switches to another route once it is 3 times as probable.
+Once the routes separate, the plan is re-sampled every 4
+chunks from half noise. Steering corrects each VLA action
+chunk (H=10 steps, 5 executed) with Eq. (7), using κ=0.7
+and ε=10−4 m2. Other settings are in the supplement.
+4.1. Routes on held-out scenes
+Fig. 4 shows routes the prior proposes for held-out scenes: it
+tilts, turns or lifts the held object as the receptacle requires,
+and passes an obstacle on either side. Tab. 1 scores the routes
+drawn at the grasp in every LIBERO-Shift episode against
+the requirements of Sec. 3.1: a clear route (ii), a goal in the
+instructed receptacle (iii), and several distinct routes (iv).
+The object’s rotation (i) is tested in closed loop (Sec. 4.4).
+The prior has a clear route in all but one of the 5,823 episodes
+and reaches the receptacle in 97.3%. RRT-Connect [40,
+Table 1. Routes on LIBERO-Shift at the grasp state. ≥1 valid:
+episodes with a route keeping the held object 1.5 cm from the scene.
+Goal reached: the selected route ends in the instructed receptacle
+(turn: gate, pole or bar). Routes: distinct routes among 16 samples.
+Time: per grasp, one B200 GPU (RRT: one CPU core).
+Route source
+≥1 valid
+Goal reached
+Routes
+Time
+all
+turn
+Cairn prior
+100.0%
+97.3%
+97.1%
+3.4
+0.37 s
+RRT [40]
+88.4%
+90.3%
+91.6%
+1.0
+45.5 s
+3D HAMSTER [34]
+37.5%
+37.7%
+48.5%
+1.0
+3.7 s
+LIBERO data only
+85.6%
+16.3%
+12.0%
+1.0
+0.36 s
+3DFA network [24]
+99.9%
+95.5%
+94.2%
+3.5
+0.29 s
+single-route data
+98.6%
+98.6%
+99.3%
+1.0
+0.39 s
+69], given the prior’s goal and the same selection, finds
+a clear route in 88.4% and is slow: 45.5 s per grasp on
+a CPU core, against 0.37 s for the prior on a GPU. The
+released 3D HAMSTER planner [34] reaches the receptacle
+in 37.7% of episodes, and its path is clear in 37.5%. Of
+the prior’s ingredients, the data matters most: trained on
+LIBERO’s demonstrations alone, the same network reaches
+the receptacle in 16.3%. Trained without alternative routes,
+it reaches the receptacle slightly more often (98.6%) but
+proposes a single route, with none clear in 1.4%. With
+3DFA’s network [24], it misses 1.6× as many goals, and
+twice as many where the object must turn.
+4.2. Closed-loop steering
+Each baseline changes one thing relative to Cairn: what π0.5
+is steered toward, or its weights. OmniGuide [67] steers
+the denoising of π0.5 with local energies on the gripper’s
+predicted positions: a repeller from the scene’s point cloud
+and, optionally, an attractor to a target point chosen by a
+VLM, which we replace with the receptacle’s true centre.
+3D HAMSTER [34] is a hierarchical VLA whose planner
+predicts a 3D gripper path (positions only, no orientation)
+from an image and the instruction. We steer π0.5 along this
+path with Cairn’s steering step, so only the route differs.
+6
+
+
+[PDF page 7]
+Table 2. Steering a frozen VLA on LIBERO-Shift. Success:
+released in the instructed receptacle with no robot or object contact
+with an obstacle; detour: wall, pillar or block; turn: gate, pole or
+bar. No contact: obstacle-scene episodes. LIBERO: the standard
+benchmark. Time: per action chunk on one B200.
+Success
+No contact LIBERO
+Time
+all
+detour
+turn
+frozen π0.5
+π0.5 alone
+24.5% 17.3% 13.4%
+60.8%
+96.5%
+128 ms
+OmniGuide [67]
+24.8% 18.0% 12.7%
+63.6%
+–
+243 ms
+OmniGuide + target 50.9% 43.2% 30.4%
+70.1%
+–
+183 ms
+3D HAMSTER [34] 29.2%
+8.8%
+5.2%
+24.6%
+–
+159 ms
+Cairn
+95.1% 92.4% 88.8%
+92.9%
+97.0%
+190 ms
+π0.5 fine-tuned
+π0.5 alone
+91.3% 85.8% 78.2%
+85.3%
+70.5%
+127 ms
+Cairn
+96.1% 93.8% 89.9%
+93.8%
+70.9%
+187 ms
+Finally, we fine-tune π0.5 on the prior’s training scenes to-
+gether with LIBERO’s own demonstrations, which gives
+it the same layouts with actions. Baselines are tuned with
+equal budgets on a development set.
+What π0.5 lacks is the route, not the skill: it solves
+96.5% of standard LIBERO, yet succeeds in only 24.5%
+of LIBERO-Shift (Tab. 2). It carries the object to the wrong
+place in open scenes (its failures end a median 45 cm from
+the receptacle) and straight into obstacles in 39% of obstacle
+episodes. Cairn supplies the missing route and raises success
+to 95.1%. It helps most where the object must turn: from
+13.4 to 88.8%.
+Other targets do not replace the route. Local fields leave
+π0.5’s route as it was: OmniGuide’s repeller pushes the
+gripper away from nearby geometry but does not move the
+goal, and it scores the gripper rather than the held object,
+so it does not turn the object (24.8% overall, 12.7% where
+the object must turn). An attractor to the receptacle, even at
+its true centre, reaches only 50.9%, because a straight pull
+stalls behind obstacles, the local minima its authors note [67].
+Along 3D HAMSTER’s path, the same steering adds little
+overall (29.2 vs. 24.5%) and hurts around obstacles (8.8
+vs. 17.3% in detour scenes). Without orientation, its paths
+cannot turn a long object through a gate (5.2 vs. 13.4%).
+Changing the weights is not a substitute for a route, but
+it composes with one. Fine-tuning on the prior’s scenes
+teaches π0.5 the new layouts: 91.3% success. But it needs
+robot actions for every layout, still does worse than Cairn
+around obstacles (85.8 and 78.2 vs. 92.4 and 88.8% in detour
+and turn scenes), and loses much of what π0.5 knew: success
+on standard LIBERO drops from 96.5 to 70.5%, while Cairn
+keeps 97.0%. Steering the fine-tuned model along Cairn’s
+route gives the highest success (96.1%).
+4.3. Beyond the benchmark
+Third-party layout shift.
+LIBERO-PRO [93] perturbs
+LIBERO’s own tasks. Its position axis swaps the initial
+Table 3. Beyond the benchmark: success of frozen π0.5, alone
+and steered. LIBERO-PRO: position axis, on all episodes, on the
+27 of its 40 tasks within our scope, and on those where π0.5 lifts
+the instructed object, which Cairn steers. Real robot: a Franka FR3
+places a cube in a bowl, behind a box, and on a cabinet top, with
+the cube released on the target and the box untouched.
+π0.5 alone
+π0.5 + Cairn
+LIBERO-PRO, position axis
+all episodes
+27.3%
+38.0%
+single-carry tasks
+32.2%
+48.0%
++ correct grasp
+54.4%
+81.1%
+Real robot, π0.5-DROID
+bowl
+10/10
+10/10
+bowl behind a box
+0/10
+9/10
+cabinet top
+0/10
+8/10
+positions of objects, a shift that neither our generator nor the
+prior’s training scenes were built for. Episodes start before
+the grasp and use LIBERO’s own success check and step
+limit. We run its 40 tasks, 50 episodes each. π0.5 succeeds
+in 27.3% of episodes, and Cairn raises this to 38.0% (Tab. 3).
+The gain is bounded by what steering can change. Steering
+starts after the grasp, so episodes in which π0.5 picks the
+wrong object, or none, stay failures, and 13 of the 40 tasks
+are not single carries (two objects, drawers, the stove) and
+run unsteered. Where Cairn applies, after a correct grasp on
+a single-carry task, success rises from 54.4% to 81.1%.
+Real robot.
+Our platform (Fig. 5) is a DROID setup [38]
+with a Franka FR3 arm, driven by the released π0.5-
+DROID [3], which stays frozen. We fine-tune the prior
+on demonstrations that our generator produces in a replica of
+the lab, a scan of the real scene with rendered receptacles and
+obstacles, without real demonstrations. When the object is
+grasped, the scene and object clouds come from the cameras’
+depth, and the object’s pose from the arm’s kinematics and
+the grasp measured once, as the supplement details. The
+prior samples 32 routes, and Cairn steers toward the medoid
+of those that clear the scene and that the arm can reach, if
+any. We run 10 trials per task, with and without Cairn, on
+three tasks with a cube (Tab. 3): placing it in a bowl, in the
+same bowl with a box in the way, and on top of a cabinet. A
+trial succeeds when the cube is released in the bowl or on the
+cabinet’s top board and the box has not been touched. With
+a free path, π0.5 alone succeeds in 10/10 trials and Cairn
+leaves this unchanged. With the box in the way it succeeds
+in 0/10: it runs the cube into the box or pushes the box aside
+on its way to the bowl (Fig. 5). The cabinet’s top board lies
+near the limit of the arm’s reach, and π0.5 alone fails to bring
+the arm out that far (0/10): it stops at the edge of the board,
+still holding the cube. With Cairn it succeeds in 9/10 and
+8/10: the route passes over the box, and at the cabinet it rises
+above the top board and leads the arm out to the target. The
+failures are a box graze and a release at the board’s edge.
+7
+
+
+[PDF page 8]
+π0.5 alone
+π0.5 + Cairn
+“put the cube in the bowl”, box in the way
+✗
+✓
+“put the cube on top of the cabinet”
+✗
+✓
+Figure 5. Real robot: 3D tracks of points on the cube, up to the
+frame shown. π0.5 alone runs the cube into the box and stops at the
+cabinet’s edge; with Cairn it clears the box and reaches the top.
+4.4. Ablations
+Fig. 6 changes one part of Cairn at a time. Following the
+route fixed at the grasp, without the coupling, costs 2.3 points
+on LIBERO-PRO (43 vs. 26 episodes solved by only one)
+and ties on LIBERO-Shift (95.6 vs. 95.7%). Where π0.5’s
+intent makes Cairn follow a different route, in about a fifth
+of LIBERO-Shift scenes, the hand moves with 12% less jerk,
+the early corrections are 16% smaller, and the arm and the
+object keep 0.8 cm more clearance. LIBERO-Shift leaves
+little room for success to change. Most of Cairn’s failures
+there are not the route’s to fix, such as the arm touching an
+obstacle while the object follows the route. Similarly, on
+LIBERO-PRO, where success has room, our changes to the
+3DFA network (the Point Transformer V3 scene encoder, the
+held object’s own branch and the local attention) are worth
+4.4 points (62 vs. 27 episodes solved by only one).
+The normalised step of Eq. (7) covers a fixed fraction of
+the distance to the waypoint in one solve. A gradient step
+of fixed strength costs 2.1 and 2.0 points, and on LIBERO-
+Shift the carried object touches obstacles almost four times
+as often (38 vs. 10 episodes). Repeating it three times per
+denoising step, to approach the normalised step by itera-
+tion, recovers most of the loss on LIBERO-PRO but not
+on LIBERO-Shift (−1.8), and takes 18% longer per chunk.
+RTC, on the route fixed at the grasp, pulls the correction back
+through π0.5’s network and ties each waypoint to a time step
+of the chunk. It is 35% slower than Cairn and loses 15.7
+points on LIBERO-Shift: through the network the correction
+−20
+−10
+0
+Cairn 81.1% / 95.7%
+−2.3% / −0.1%
+−2.1% / −2.0%
+−0.4% / −1.8%
+−0.9% / −15.7%
+−0.3% / −13.8%
+−1.4% / −0.2%
+−10.5% / −19.3%
+−2.0% / −3.4%
+−4.4% / −1.1%
+guidance
+fixed route
+fixed-strength step
+fixed step, repeated 3×
+step via π0.5, fixed route
+target
+no rotation term
+gripper instead of object
+dense targets
+no gripper term
+prior
+3DFA network
+LIBERO-PRO
+LIBERO-Shift
+change in success from Cairn (%)
+Figure 6. Ablations: change in success from Cairn on LIBERO-
+PRO (filled: the 799 steered episodes) and LIBERO-Shift (open:
+one seed per scene). Step via π0.5: RTC [5], on the fixed route.
+shrinks, and the time steps impose the route’s pace on π0.5.
+The prior is a high-level planner, and it helps most when
+used as one. Placing targets densely along the route, as low-
+level control would, costs the most on both benchmarks (10.5
+and 19.3 points). A route has no schedule, so every extra
+target is a demand on π0.5’s pace, and on LIBERO-Shift the
+object is still being carried at the time limit in 365 of the
+457 failures. Pace is π0.5’s job, and sparse waypoints leave
+it to π0.5. Rotation and the object frame matter where the
+object turns. On LIBERO-Shift, success drops by 13.8 points
+without the rotation term, and steering the gripper instead of
+the object costs 3.1 points in the turn scenes, shown in the
+supplement. On LIBERO-PRO, whose swaps need no turns,
+both stay within 1.4 points. Without the gripper term π0.5
+lets go early, and success drops by 2.0 and 3.4 points.
+5. Conclusion and future work
+We presented Cairn, which steers a frozen VLA with a
+learned prior over the 3D route of the object in its grip-
+per. The prior and the VLA form the two levels of one
+planner. The prior proposes SE(3) routes from the scene,
+the held object and the instruction, and the VLA’s intent
+selects and refines them. The chosen route then pulls the
+VLA’s denoising toward its next waypoint, while the VLA
+still grasps and sets its own pace. Because the route belongs
+to the object, the prior needs no robot actions and turns long
+objects through gaps, and it transfers from simulation to a
+real robot. Because the VLA is never retrained, it keeps its
+skills. In the future, the prior could also learn from videos of
+people moving objects, toward a foundation model of object
+motion paired with generalist VLAs.
+8
+
+
+[PDF page 9]
+References
+[1] Hadi Alzayer, Yunzhi Zhang, Chen Geng, Jia-Bin Huang,
+and Jiajun Wu. Coupled Diffusion Sampling for Training-
+Free Multi-View Image Editing. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+43686–43696, 2026. 3
+[2] Homanga Bharadhwaj, Roozbeh Mottaghi, Abhinav Gupta,
+and Shubham Tulsiani. Track2Act: Predicting Point Tracks
+from Internet Videos enables Generalizable Robot Manipula-
+tion. In European Conference on Computer Vision (ECCV),
+pages 306–324, 2024. 3
+[3] Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia,
+Danny Driess, Adnan Esmail, Michael Equi, Chelsea Finn,
+Niccolo Fusai, Manuel Y. Galliker, et al. π0.5: a Vision-
+Language-Action Model with Open-World Generalization. In
+Conference on Robot Learning (CoRL), pages 17–40, 2025.
+1, 2, 5, 7
+[4] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, Lachy Groom,
+Karol Hausman, Brian Ichter, et al. π0: A Vision-Language-
+Action Flow Model for General Robot Control. In Robotics:
+Science and Systems (RSS), 2025. 1, 2
+[5] Kevin Black, Manuel Y. Galliker, and Sergey Levine. Real-
+Time Execution of Action Chunking Flow Policies. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+pages 33383–33407, 2025. 3, 8
+[6] Anthony Brohan, Noah Brown, Justice Carbajal, Yevgen
+Chebotar, Xi Chen, Krzysztof Choromanski, Tianli Ding,
+Danny Driess, Avinava Dubey, Chelsea Finn, et al. RT-2:
+Vision-Language-Action Models Transfer Web Knowledge to
+Robotic Control. In Conference on Robot Learning (CoRL),
+pages 2165–2183, 2023. 1, 2
+[7] Qingwen Bu, Hongyang Li, Li Chen, Jisong Cai, Jia Zeng,
+Heming Cui, Maoqing Yao, and Yu Qiao. Towards Syner-
+gistic, Generalized, and Efficient Dual-System for Robotic
+Manipulation. arXiv preprint arXiv:2410.08001, 2024. 2
+[8] Jiahang Cao, Yize Huang, Hanzhong Guo, Qiang Zhang,
+Rui Zhang, Weijian Mai, Mu Nan, Jiaxu Wang, Hao Cheng,
+Jingkai Sun, et al.
+Compose Your Policies!
+Improving
+Diffusion-based or Flow-based Robot Policies via Test-time
+Distribution-level Composition. In International Conference
+on Learning Representations (ICLR), pages 152825–152879,
+2026. 3
+[9] Joao Carvalho, An T. Le, Mark Baierl, Dorothea Koert, and
+Jan Peters. Motion Planning Diffusion: Learning and Plan-
+ning of Robot Motions with Diffusion Models. In IEEE/RSJ
+International Conference on Intelligent Robots and Systems
+(IROS), pages 1916–1923, 2023. 3
+[10] Matteo Cercola, Katie Z. Luo, Milan Ganai, John Irvin Alora,
+Simone Formentin, and Marco Pavone. Reasoning as a Distri-
+bution: Generative Plan Latents for Vision-Language-Action
+Models. arXiv preprint arXiv:2610.28166, 2026. 2
+[11] Evangelos Chatzipantazis, Nishanth Rao, and Kostas Dani-
+ilidis. STRiDE: STate-space Riemannian Diffusion for Equiv-
+ariant Planning. In Proceedings of the 7th Annual Learn-
+ing for Dynamics & Control Conference, pages 1338–1352.
+PMLR, 2025. 3
+[12] Hyungjin Chung, Jeongsol Kim, Sehui Kim, and Jong Chul
+Ye. Parallel Diffusion Models of Operator and Image for Blind
+Inverse Problems. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 6059–6069,
+2023. 3
+[13] Hyungjin Chung, Jeongsol Kim, Michael T. McCann, Marc L.
+Klasky, and Jong Chul Ye. Diffusion Posterior Sampling for
+General Noisy Inverse Problems. In International Conference
+on Learning Representations (ICLR), 2023. 2, 3
+[14] Hanchen Cui, Sergio Arnaud, Arjun Majumdar, Daniel Dugas,
+Elie Aljalbout, Karthik Desingh, Krishna Murthy Jatavallab-
+hula, and Franziska Meier. DREAMSTEER: Latent World
+Models Can Steer VLA Policies During Deployment Without
+Any Finetuning. arXiv preprint arXiv:2607.02865, 2026. 3
+[15] Prafulla Dhariwal and Alex Nichol. Diffusion Models Beat
+GANs on Image Synthesis. In Advances in Neural Informa-
+tion Processing Systems (NeurIPS), pages 8780–8794, 2021.
+2, 3
+[16] Tongsheng Ding, Zhen Luo, Yixuan Yang, Boyu Wang,
+Luyang Xie, Jinyu Yang, and Feng Zheng. DreamTraj: Gen-
+erating 6-DoF Object Trajectories by Reading Unrendered
+Video Diffusion Latents. arXiv preprint arXiv:2608.00486,
+2026. 3
+[17] Maximilian Du and Shuran Song. DynaGuide: Steering Dif-
+fusion Polices with Active Dynamic Guidance. In Advances
+in Neural Information Processing Systems (NeurIPS), pages
+44192–44221, 2025. 2, 3
+[18] Yilun Du, Conor Durkan, Robin Strudel, Joshua B. Tenen-
+baum, Sander Dieleman, Rob Fergus, Jascha Sohl-Dickstein,
+Arnaud Doucet, and Will Grathwohl. Reduce, Reuse, Recy-
+cle: Compositional Generation with Energy-Based Diffusion
+Models and MCMC. In International Conference on Machine
+Learning (ICML), pages 8489–8510, 2023. 3
+[19] David Emukpere, Romain Deffayet, and Jean-Michel Ren-
+ders. Robust Skills, Brittle Grounding: Diagnosing Restricted
+Generalization in Vision-Language Action Policies via Multi-
+Object Picking. arXiv preprint arXiv:2602.24143, 2026. 1,
+2
+[20] Senyu Fei, Siyin Wang, Junhao Shi, Zihao Dai, Jikun Cai,
+Pengfang Qian, Li Ji, Xinzhe He, Shiduo Zhang, Zhaoye Fei,
+Jinlan Fu, Jingjing Gong, and Xipeng Qiu. LIBERO-Plus:
+A Progressive Robustness Benchmark for Visual-Language-
+Action Models. In IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 38574–38583, 2026.
+1, 2
+[21] Ruiqi Feng, Chenglei Yu, Wenhao Deng, Peiyan Hu, and
+Tailin Wu. On the Guidance of Flow Matching. In Inter-
+national Conference on Machine Learning (ICML), pages
+16993–17029, 2025. 3
+[22] Caelan Garrett, Ajay Mandlekar, Bowen Wen, and Dieter Fox.
+SkillMimicGen: Automated Demonstration Generation for
+Efficient Skill Learning and Deployment. In Conference on
+Robot Learning (CoRL), pages 2750–2790, 2024. 2, 4
+[23] Theophile Gervet, Zhou Xian, Nikolaos Gkanatsios, and Ka-
+terina Fragkiadaki. Act3D: 3D Feature Field Transformers for
+Multi-Task Robotic Manipulation. In Conference on Robot
+Learning (CoRL), pages 3949–3965, 2023. 2, 3
+9
+
+
+[PDF page 10]
+[24] Nikolaos Gkanatsios, Jiahe Xu, Matthew Bronars, Arsalan
+Mousavian, Tsung-Wei Ke, and Katerina Fragkiadaki. 3D
+FlowMatch Actor: Unified 3D Policy for Single- and Dual-
+Arm Manipulation. arXiv preprint arXiv:2508.11002, 2025.
+2, 3, 6
+[25] Jiayuan Gu, Sean Kirmani, Paul Wohlhart, Yao Lu, Montser-
+rat Gonzalez Arenas, Kanishka Rao, Wenhao Yu, Chuyuan
+Fu, Keerthana Gopalakrishnan, Zhuo Xu, et al.
+RT-
+Trajectory: Robotic Task Generalization via Hindsight Tra-
+jectory Sketches. In International Conference on Learning
+Representations (ICLR), pages 44918–44941, 2024. 2
+[26] Weihang Guo and Lydia E. Kavraki. Zero-Shot Reactive
+Obstacle Avoidance for Generative Robot Policies. arXiv
+preprint arXiv:2609.35231, 2026. 3
+[27] Ce Hao, Kelvin Lin, Zhiwei Xue, Siyuan Luo, and Harold
+Soh. DISCO: Language-Guided Manipulation with Diffusion
+Policies and Constrained Inpainting. IEEE Robotics and
+Automation Letters, 10(10):9726–9733, 2025. 3
+[28] Ce Hao, Anxing Xiao, Zhiwei Xue, and Harold Soh. CHD:
+Coupled Hierarchical Diffusion for Long-Horizon Tasks. In
+Proceedings of The 9th Conference on Robot Learning, pages
+1420–1451, 2025. 3
+[29] Geoffrey E. Hinton. Training Products of Experts by Mini-
+mizing Contrastive Divergence. Neural Computation, 14(8):
+1771–1800, 2002. 3
+[30] Cheng-Chun Hsu, Bowen Wen, Jie Xu, Yashraj Narang, Xiao-
+long Wang, Yuke Zhu, Joydeep Biswas, and Stan Birchfield.
+SPOT: SE(3) Pose Trajectory Diffusion for Object-Centric
+Manipulation. In IEEE International Conference on Robotics
+and Automation (ICRA), pages 4853–4860, 2025. 3
+[31] Wenlong Huang, Chen Wang, Ruohan Zhang, Yunzhu Li,
+Jiajun Wu, and Li Fei-Fei. VoxPoser: Composable 3D Value
+Maps for Robotic Manipulation with Language Models. In
+Conference on Robot Learning (CoRL), pages 540–562, 2023.
+3
+[32] Wenlong Huang, Chen Wang, Yunzhu Li, Ruohan Zhang, and
+Li Fei-Fei. ReKep: Spatio-Temporal Reasoning of Relational
+Keypoint Constraints for Robotic Manipulation. In Confer-
+ence on Robot Learning (CoRL), pages 4573–4602, 2024.
+3
+[33] Ziqin Huang, Yingyue Li, Chenyangguang Zhang, Ruida
+Zhang, Yuxin Chen, Gu Wang, Xingyu Liu, Masayoshi
+Tomizuka, and Xiangyang Ji. 3DWay: Generalizing Robot
+Manipulation via 3D Consistent Waypoints. In European
+Conference on Computer Vision (ECCV), pages 20–38, 2026.
+2
+[34] Dongyoon Hwang, Byungkun Lee, Dongjin Kim, Hyojin
+Jang, Hoiyeong Jin, Jueun Mun, Minho Park, Hojoon Lee,
+Hyunseung Kim, and Jaegul Choo. 3D HAMSTER: Bridging
+Planning and Control in Hierarchical Vision Language Ac-
+tion Models through 3D Trajectory Guidance. In IEEE/RSJ
+International Conference on Intelligent Robots and Systems
+(IROS), 2026. 2, 6, 7
+[35] Michael Janner, Yilun Du, Joshua B. Tenenbaum, and Sergey
+Levine. Planning with Diffusion for Flexible Behavior Syn-
+thesis. In International Conference on Machine Learning
+(ICML), pages 9902–9915, 2022. 2, 3
+[36] Wonsuhk Jung, Utkarsh A. Mishra, Nadun Ranawaka
+Arachchige, Yongxin Chen, Danfei Xu, and Shreyas Kousik.
+Joint Model-based Model-free Diffusion for Planning with
+Constraints. In Conference on Robot Learning (CoRL), pages
+4328–4350, 2025. 3
+[37] Tsung-Wei Ke, Nikolaos Gkanatsios, and Katerina Fragki-
+adaki. 3D Diffuser Actor: Policy Diffusion with 3D Scene
+Representations. In Conference on Robot Learning (CoRL),
+pages 1949–1974, 2024. 3
+[38] Alexander Khazatsky, Karl Pertsch, Suraj Nair, Ashwin Bal-
+akrishna, Sudeep Dasari, Siddharth Karamcheti, Soroush
+Nasiriany, Mohan Kumar Srirama, Lawrence Yunliang Chen,
+Kirsty Ellis, et al. DROID: A Large-Scale In-The-Wild Robot
+Manipulation Dataset. In Robotics: Science and Systems
+(RSS), 2024. 7
+[39] Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti, Ted Xiao,
+Ashwin Balakrishna, Suraj Nair, Rafael Rafailov, Ethan Fos-
+ter, Pannag Sanketi, Quan Vuong, et al. OpenVLA: An Open-
+Source Vision-Language-Action Model. In Conference on
+Robot Learning (CoRL), pages 2679–2713, 2024. 1, 2
+[40] James J. Kuffner and Steven M. LaValle.
+RRT-Connect:
+An Efficient Approach to Single-Query Path Planning. In
+IEEE International Conference on Robotics and Automation
+(ICRA), pages 995–1001, 2000. 2, 3, 6
+[41] Jacky Kwok, Christopher Agia, Rohan Sinha, Matt Foutter,
+Shulu Li, Ion Stoica, Azalia Mirhoseini, and Marco Pavone.
+RoboMonkey: Scaling Test-Time Sampling and Verification
+for Vision-Language-Action Models. In Conference on Robot
+Learning (CoRL), pages 3200–3217, 2025. 3
+[42] Jason Lee, Jiafei Duan, Haoquan Fang, Yuquan Deng, Shuo
+Liu, Boyang Li, Bohan Fang, Jieyu Zhang, Yi Ru Wang,
+Sangho Lee, et al. MolmoAct: Action Reasoning Models that
+can Reason in Space. arXiv preprint arXiv:2508.07917, 2025.
+2
+[43] Anqi Li, Weijie Gan, and Ulugbek S. Kamilov. Plug-and-
+Play Posterior Sampling for Blind Inverse Problems. In IEEE
+Statistical Signal Processing Workshop (SSP), pages 81–85,
+2025. 3
+[44] Hang Li, Qian Feng, Zhi Zheng, Jianxiang Feng, Zhaopeng
+Chen, and Alois Knoll. Language-Guided Object-Centric
+Diffusion Policy for Generalizable and Collision-Aware Ma-
+nipulation. In IEEE International Conference on Robotics
+and Automation (ICRA), pages 12834–12841, 2025. 3
+[45] Yi Li, Yuquan Deng, Jesse Zhang, Joel Jang, Marius Mem-
+mel, Caelan Reed Garrett, Fabio Ramos, Dieter Fox, Anqi Li,
+Abhishek Gupta, and Ankit Goyal. HAMSTER: Hierarchical
+Action Models For Open-World Robot Manipulation. In In-
+ternational Conference on Learning Representations (ICLR),
+pages 24040–24068, 2025. 2
+[46] Zhuo Li, Junjia Liu, Zhipeng Dong, Tao Teng, Quentin
+Rouxel, Darwin Caldwell, and Fei Chen. Towards Deploying
+VLA without Fine-Tuning: Plug-and-Play Inference-Time
+VLA Policy Steering via Embodied Evolutionary Diffusion.
+IEEE Robotics and Automation Letters, 11(5):6234–6241,
+2026. 3
+[47] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxim-
+ilian Nickel, and Matt Le. Flow Matching for Generative
+10
+
+
+[PDF page 11]
+Modeling. In International Conference on Learning Repre-
+sentations (ICLR), 2023. 4
+[48] Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu,
+Yuke Zhu, and Peter Stone. LIBERO: Benchmarking Knowl-
+edge Transfer for Lifelong Robot Learning. In Advances in
+Neural Information Processing Systems (NeurIPS), Datasets
+and Benchmarks Track, pages 44776–44791, 2023. 2, 4
+[49] Mingyu Liu, Zheng Huang, Xiaoyi Lin, Muzhi Zhu, Canyu
+Zhao, Yating Wang, Haoyi Zhu, Hao Chen, and Chunhua
+Shen. GAE: Unleashing Physical Potential of VLM with
+Generalizable Action Expert. In International Conference on
+Machine Learning (ICML), pages 76729–76751, 2026. 2
+[50] Nan Liu, Shuang Li, Yilun Du, Antonio Torralba, and
+Joshua B. Tenenbaum. Compositional Visual Generation
+with Composable Diffusion Models. In European Conference
+on Computer Vision (ECCV), pages 423–439, 2022. 3
+[51] Shuo Liu, Ishneet Sukhvinder Singh, Yiqing Xu, Jiafei Duan,
+and Ranjay Krishna. VLS: Steering Pretrained Robot Poli-
+cies via Vision-Language Models. In Conference on Robot
+Learning (CoRL), 2026. 1, 2, 3
+[52] Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow Straight
+and Fast: Learning to Generate and Transfer Data with Recti-
+fied Flow. In International Conference on Learning Repre-
+sentations (ICLR), 2023. 2, 4
+[53] Yuejiang Liu, Jubayer Ibn Hamid, Annie Xie, Yoonho Lee,
+Maximilian Du, and Chelsea Finn. Bidirectional Decoding:
+Improving Action Chunking via Guided Test-Time Sampling.
+In International Conference on Learning Representations
+(ICLR), pages 4594–4627, 2025. 3
+[54] Hao Luan, Yi Xian Goh, See-Kiong Ng, and Chun Kai Ling.
+Projected Coupled Diffusion for Test-Time Constrained Joint
+Generation. In International Conference on Learning Repre-
+sentations (ICLR), pages 130212–130261, 2026. 3
+[55] Andreas Lugmayr, Martin Danelljan, Andres Romero, Fisher
+Yu, Radu Timofte, and Luc Van Gool. RePaint: Inpainting us-
+ing Denoising Diffusion Probabilistic Models. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 11461–11471, 2022. 3
+[56] Ajay Mandlekar, Soroush Nasiriany, Bowen Wen, Iretiayo
+Akinola, Yashraj Narang, Linxi Fan, Yuke Zhu, and Dieter
+Fox. MimicGen: A Data Generation System for Scalable
+Robot Learning using Human Demonstrations. In Conference
+on Robot Learning (CoRL), pages 1820–1864, 2023. 2, 4
+[57] Suraj Nair and Chelsea Finn. Hierarchical Foresight: Self-
+Supervised Learning of Long-Horizon Tasks via Visual Sub-
+goal Generation. In International Conference on Learning
+Representations (ICLR), 2020. 3
+[58] Mitsuhiko Nakamoto, Oier Mees, Aviral Kumar, and Sergey
+Levine. Steering Your Generalists: Improving Robotic Foun-
+dation Models via Value Guidance. In Conference on Robot
+Learning (CoRL), pages 4996–5013, 2024. 3
+[59] NVIDIA, Johan Bjorck, Fernando Casta˜neda, Nikita Cher-
+niadev, Xingye Da, Runyu Ding, Linxi “Jim” Fan, Yu
+Fang, Dieter Fox, et al.
+GR00T N1: An Open Founda-
+tion Model for Generalist Humanoid Robots. arXiv preprint
+arXiv:2503.14734, 2025. 1, 2
+[60] Maitreya Patel, Song Wen, Dimitris N. Metaxas, and Yezhou
+Yang. FlowChef: Steering of Rectified Flow Models for
+Controlled Generations. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+15308–15318, 2025. 5
+[61] Shivansh Patel, Shraddhaa Mohan, Hanlin Mai, Unnat Jain,
+Svetlana Lazebnik, and Yunzhu Li. Robotic Manipulation by
+Imitating Generated Videos Without Physical Demonstrations.
+In International Conference on Learning Representations
+(ICLR), pages 71634–71658, 2026. 3
+[62] Erion Plaku, Lydia E. Kavraki, and Moshe Y. Vardi. Motion
+Planning with Dynamics by a Synergistic Combination of
+Layers of Planning. IEEE Transactions on Robotics, 26(3):
+469–482, 2010. 3
+[63] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever. Learning Transferable Visual
+Models From Natural Language Supervision. In International
+Conference on Machine Learning (ICML), pages 8748–8763,
+2021. 4
+[64] Abhishek Saroha, Huajian Zeng, Xingxing Zuo, Daniel Cre-
+mers, and Xi Wang.
+EgoFlow: Gradient-Guided Flow
+Matching for Egocentric 6DoF Object Motion Generation.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 4332–4342, 2026. 2, 3
+[65] Haoming Song, Delin Qu, Yuanqi Yao, Qizhi Chen, Jiarui Li,
+Qi Lv, Yiwen Tang, Li Kang, Heng Zhou, Xianqiang Gao,
+Yuhang Tang, Xiaofan Li, Modi Shi, Guanghui Ren, Maoqing
+Yao, Bin Zhao, Dong Wang, and Xuelong Li. FM-Steer:
+Enhance Generalist Policies with Value-Guided Cascaded
+Denoising. In IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 13407–13418, 2026.
+3
+[66] Jiaming Song, Arash Vahdat, Morteza Mardani, and Jan
+Kautz. Pseudoinverse-Guided Diffusion Models for Inverse
+Problems. In International Conference on Learning Repre-
+sentations (ICLR), 2023. 2, 3
+[67] Yunzhou Song, Long Le, Yong-Hyun Park, Jie Wang, Junyao
+Shi, Lingjie Liu, Jiatao Gu, Eric Eaton, Dinesh Jayaraman,
+and Kostas Daniilidis. OmniGuide: Universal Spatial Guid-
+ance Fields for Enhancing Generalist Robot Policies.
+In
+Conference on Robot Learning (CoRL), 2026. 1, 2, 3, 6, 7
+[68] Yue Su, Xinyu Zhan, Hongjie Fang, Yong-Lu Li, Cewu Lu,
+and Lixin Yang. Motion Before Action: Diffusing Object
+Motion as Manipulation Condition. IEEE Robotics and Au-
+tomation Letters, 10(7):7428–7435, 2025. 3
+[69] SU Lab, UC San Diego.
+MPlib: a Lightweight Motion
+Planning Package. https://github.com/haosulab/
+MPlib, 2021. 4, 6
+[70] Balakumar Sundaralingam, Siva Kumar Sastry Hari, Adam
+Fishman, Caelan Garrett, Karl Van Wyk, Valts Blukis, Alexan-
+der Millane, Helen Oleynikova, Ankur Handa, Fabio Ramos,
+Nathan Ratliff, and Dieter Fox.
+cuRobo:
+Parallelized
+Collision-Free Minimum-Jerk Robot Motion Generation.
+arXiv preprint arXiv:2310.17274, 2023. 2, 3
+[71] Emanuel Todorov, Tom Erez, and Yuval Tassa. MuJoCo:
+A physics engine for model-based control.
+In IEEE/RSJ
+International Conference on Intelligent Robots and Systems
+(IROS), pages 5026–5033, 2012. 4
+11
+
+
+[PDF page 12]
+[72] Andrew Wagenmaker, Mitsuhiko Nakamoto, Yunchu Zhang,
+Seohong Park, Waleed Yagoub, Anusha Nagabandi, Abhishek
+Gupta, and Sergey Levine. Steering Your Diffusion Policy
+with Latent Space Reinforcement Learning. In Conference
+on Robot Learning (CoRL), pages 258–282, 2025. 3
+[73] Guodong Wang, Chenkai Zhang, Qingjie Liu, Jinjin Zhang,
+Jiancheng Cai, Junjie Liu, and Xinmin Liu. LIBERO-X:
+Robustness Litmus for Vision-Language-Action Models. In
+Robotics: Science and Systems (RSS), 2026. 1, 2
+[74] Weizhou Wang, Jonathan Weare, and Aaron R. Dinner. Com-
+posing Diffusion Priors with Explicit Physical Context via
+Generative Gibbs Sampling. In Advances in Neural Informa-
+tion Processing Systems (NeurIPS), 2026. 3
+[75] Yanwei Wang, Lirui Wang, Yilun Du, Balakumar Sun-
+daralingam, Xuning Yang, Yu-Wei Chao, Claudia Perez-
+D’Arpino, Dieter Fox, and Julie Shah. Inference-Time Pol-
+icy Steering through Human Interactions. In IEEE Interna-
+tional Conference on Robotics and Automation (ICRA), pages
+15626–15633, 2025. 2, 3
+[76] Xiaoyang Wu, Li Jiang, Peng-Shuai Wang, Zhijian Liu, Xihui
+Liu, Yu Qiao, Wanli Ouyang, Tong He, and Hengshuang
+Zhao.
+Point Transformer V3: Simpler, Faster, Stronger.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 4840–4851, 2024. 4
+[77] Chuanliang Xie, Boyu Ma, Gen Li, Yizhou Liu, Houwang
+Chen, Xinyu Zhou, and Jianfei Yang.
+Fast Plans, Faith-
+ful Actions: Closing the Planning-Execution Gap in Hier-
+archical Vision-Language-Action Models. arXiv preprint
+arXiv:2609.30833, 2026. 3
+[78] Yazhou Xing, Yingqing He, Zeyue Tian, Xintao Wang,
+and Qifeng Chen.
+Seeing and Hearing:
+Open-domain
+Visual-Audio Generation with Diffusion Latent Aligners.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 7151–7161, 2024. 3
+[79] Mengda Xu, Zhenjia Xu, Yinghao Xu, Cheng Chi, Gordon
+Wetzstein, Manuela Veloso, and Shuran Song. Flow as the
+Cross-Domain Manipulation Interface. In Conference on
+Robot Learning (CoRL), pages 2475–2499, 2024. 3
+[80] Zhengrong Xue, Shuying Deng, Zhenyang Chen, Yixuan
+Wang, Zhecheng Yuan, and Huazhe Xu. DemoGen: Synthetic
+Demonstration Generation for Data-Efficient Visuomotor Pol-
+icy Learning. In Robotics: Science and Systems (RSS), 2025.
+2
+[81] Liuhaichen Yang, Zhuang Jiang, Chenchao Sheng, Ning-
+wei Bai, Qichen Yin, Hanbo Ma, Junkai Liu, Junkai Sun,
+Dongcheng Lyu, Yi Dong, and Zezhi Tang. Guided Action
+Flow: Value-Guided Sampling for Frozen Vision-Language-
+Action Policies. arXiv preprint arXiv:2607.02092, 2026. 3
+[82] Zheng Yang, Wenjie Zhang, Xiangyu Chen, Wenxuan Song,
+Xianpeng Wang, Yihang Kang, Jiawen Wen, Wen Chen, Lujia
+Wang, Renjing Xu, Haoang Li, and Xiaowen Chu. Dream-
+Trajectory: Trajectory-Guided Action Generation with World
+Model Alignment for Mobile Manipulation. arXiv preprint
+arXiv:2608.01381, 2026. 3
+[83] Haotian Ye, Haowei Lin, Jiaqi Han, Minkai Xu, Sheng Liu,
+Yitao Liang, Jianzhu Ma, James Zou, and Stefano Ermon.
+TFG: Unified Training-Free Guidance for Diffusion Mod-
+els. In Advances in Neural Information Processing Systems
+(NeurIPS), pages 22370–22417, 2024. 3
+[84] Tomoya Yoshida, Shuhei Kurita, Taichi Nishimura, and Shin-
+suke Mori. Generating 6DoF Object Manipulation Trajec-
+tories from Action Description in Egocentric Vision.
+In
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 17370–17382, 2025. 2, 3
+[85] Chengbo Yuan, Chuan Wen, Tong Zhang, and Yang Gao.
+General Flow as Foundation Affordance for Scalable Robot
+Learning. In Conference on Robot Learning (CoRL), pages
+1541–1566, 2024. 3
+[86] Yanjie Ze, Gu Zhang, Kangning Zhang, Chenyuan Hu, Muhan
+Wang, and Huazhe Xu. 3D Diffusion Policy: Generalizable
+Visuomotor Policy Learning via Simple 3D Representations.
+In Robotics: Science and Systems (RSS), 2024. 3
+[87] Huajian Zeng, Lingyun Chen, Jiaqi Yang, Yuantai Zhang, Fan
+Shi, Peidong Liu, and Xingxing Zuo. FlowHOI: Flow-based
+Semantics-Grounded Generation of Hand-Object Interactions
+for Dexterous Robot Manipulation. In Advances in Neural
+Information Processing Systems (NeurIPS), 2026. 2, 3
+[88] Huajian Zeng, Abhishek Saroha, Daniel Cremers, and Xi
+Wang. GMT: Goal-Conditioned Multimodal Transformer
+for 6-DOF Object Trajectory Synthesis in 3D Scenes. In
+International Conference on 3D Vision (3DV), 2026. 3
+[89] Gehao Zhang, Zhenyang Ni, Payal Mohapatra, Han Liu, Ruo-
+han Zhang, and Qi Zhu. EmboAlign: Aligning Video Genera-
+tion with Compositional Constraints for Zero-Shot Manipula-
+tion. arXiv preprint arXiv:2603.05757, 2026. 3
+[90] Jianke Zhang, Yanjiang Guo, Xiaoyu Chen, Yen-Jen Wang,
+Yucheng Hu, Chengming Shi, and Jianyu Chen. HiRT: En-
+hancing Robotic Control with Hierarchical Robot Transform-
+ers. In Conference on Robot Learning (CoRL), pages 933–946,
+2024. 2
+[91] Hongyan Zhi, Peihao Chen, Siyuan Zhou, Yubo Dong,
+Quanxi Wu, Lei Han, and Mingkui Tan. 3DFlowAction:
+Learning Cross-Embodiment Manipulation from 3D Flow
+World Model. arXiv preprint arXiv:2506.06199, 2025. 3
+[92] Enshen Zhou, Yibo Li, Jingkun An, Jiayuan Zhang, Shanyu
+Rong, Mengzhen Liu, Yi Han, Yuheng Ji, Huajie Tan, Jiawei
+He, et al. Towards Spatial Trace with Reasoning in Vision-
+Language Models for Robotics. In European Conference on
+Computer Vision (ECCV), pages 380–400, 2026. 3
+[93] Xueyang Zhou, Yangming Xu, Guiyao Tie, Yongchao Chen,
+Guowen Zhang, Duanfeng Chu, Pan Zhou, and Lichao Sun.
+LIBERO-PRO: Towards Robust and Fair Evaluation of Vision-
+Language-Action Models Beyond Memorization.
+arXiv
+preprint arXiv:2510.03827, 2025. 1, 2, 7
+[94] Yi Zhou, Connelly Barnes, Jingwan Lu, Jimei Yang, and Hao
+Li. On the Continuity of Rotation Representations in Neural
+Networks. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 5745–5753, 2019. 3
+[95] Jiarun Zhu, Yijun Hong, Xiaoquan Sun, Zetian Xu, Qijun He,
+Haijier Chen, Zhiyong Wang, Mingqi Yuan, Wenjun Zeng,
+and Jiayu Chen. Can Vision-Language-Action Models Learn
+from Real-World Data Continually without Forgetting? arXiv
+preprint arXiv:2605.26820, 2026. 2
+[96] Yuke Zhu, Josiah Wong, Ajay Mandlekar, Roberto Mart´ın-
+Mart´ın, Abhishek Joshi, Kevin Lin, Abhiram Maddukuri,
+12
+
+
+[PDF page 13]
+Soroush Nasiriany, and Yifeng Zhu. robosuite: A Modular
+Simulation Framework and Benchmark for Robot Learning.
+arXiv preprint arXiv:2009.12293, 2020. 4
+13
