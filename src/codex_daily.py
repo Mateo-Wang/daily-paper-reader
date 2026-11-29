@@ -52,7 +52,7 @@ RANK_SCHEMA = object_schema({"papers": {"type": "array", "items": object_schema(
 ANALYSIS_SCHEMA = object_schema({
     **{key: {"type": "string"} for key in (
         "title_zh", "abstract_zh", "tldr", "motivation", "method", "result", "conclusion",
-        "detailed_markdown")},
+        "detailed_markdown", "code_status", "code_url")},
     "affiliations": {"type": "array", "items": {"type": "string"}},
 })
 
@@ -291,6 +291,8 @@ def analyze(client: CodexClient, paper: dict, evidence: dict) -> dict:
         "title_zh 为译名，abstract_zh 为摘要翻译，tldr 约100字，motivation/method/result/conclusion 各一段。"
         "affiliations 提取正文或首页明确写出的作者所属机构列表（去重、去掉上标数字与邮箱，保留常见标准机构名；"
         "正文未写明时返回空数组 []，禁止猜测或编造）。"
+        "code_status 简洁填写代码开源状态：已开源、尚未开源（作者承诺发布）、尚未开源（论文未承诺）、论文未说明；"
+        "code_url 仅填写论文或作者官方项目/代码链接，没有可靠链接则留空。不得把‘即将开源’写成已开源。"
         "detailed_markdown 按下面章节写：1 具体痛点与系统位置；2 数据/信息流与关键计算；"
         "3 核心公式及大白话直觉；4 实验设置、结果与口径审计；5 与邻近路线的本质区别；"
         "6 消融、反例与证据充分性；7 资源、代码与复现状态；8 局限与未解问题；9 可迁移机制与受控实验设想。"
@@ -333,7 +335,9 @@ def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evi
         normalize_affiliations(analysis.get("affiliations"))
         or normalize_affiliations(paper.get("affiliations"))
     )
-    paper = dict(paper, llm_tldr_cn=analysis["tldr"], affiliations=affiliations)
+    paper = dict(paper, llm_tldr_cn=analysis["tldr"], affiliations=affiliations,
+                 code_status=str(analysis.get("code_status") or "论文未说明").strip(),
+                 code_url=str(analysis.get("code_url") or "").strip())
     paper["_glance_overview"] = "\n".join(f"**{label}**：{analysis[field]} " + chr(92) for label, field in (("TLDR", "tldr"), ("Motivation", "motivation"), ("Method", "method"),
                        ("Result", "result"), ("Conclusion", "conclusion")))
     # Short stable slugs also keep asset names below filesystem byte limits.

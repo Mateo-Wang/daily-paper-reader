@@ -1598,6 +1598,10 @@ def build_markdown_content(
     lines.append(f"authors: {yaml_escape_value(', '.join(authors) if authors else 'Unknown')}")
     if affiliations_list:
         lines.append(f"affiliations: {json.dumps(affiliations_list, ensure_ascii=False)}")
+    if paper.get("code_status"):
+        lines.append(f"code_status: {yaml_escape_value(str(paper['code_status']).strip())}")
+    if paper.get("code_url"):
+        lines.append(f"code_url: {yaml_escape_value(str(paper['code_url']).strip())}")
     lines.append(f"date: {yaml_escape_value(published or 'Unknown')}")
     if pdf_url:
         lines.append(f"pdf: {yaml_escape_value(pdf_url)}")
@@ -2648,6 +2652,9 @@ def _parse_generated_md_to_meta(
     else:
         affiliations_list = []
 
+    code_status_value = str(fm_meta.get("code_status") or fm_meta.get("Code_Status") or "").strip()
+    code_url_value = str(fm_meta.get("code_url") or fm_meta.get("Code_Url") or "").strip()
+
     # 日期、PDF、分数、Evidence、TLDR：front matter 优先，次选旧式 meta
     def _fallback_meta(*names: str) -> str:
         for name in names:
@@ -2683,6 +2690,8 @@ def _parse_generated_md_to_meta(
         "title_en": title_en,
         "authors": authors_line,
         "affiliations": affiliations_list,
+        "code_status": code_status_value or "论文未说明",
+        "code_url": code_url_value,
         "date": str(date_value or "").strip(),
         "pdf": str(pdf_value or "").strip(),
         "score": str(score_value or "").strip(),

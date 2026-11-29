@@ -282,25 +282,6 @@ window.$docsify = {
         };
       };
 
-      // 正文中的「速览」有比 front matter 更完整的 TLDR。新版页面把它放进
-      // 「全文概括」卡片中，因此无需再渲染一份旧版 Markdown 速览。
-      const extractQuickReadTldr = (rawContent) => {
-        const section = splitRawSectionByTitle(String(rawContent || ''), (title) => {
-          const text = normalizeTextForMeta(title)
-            .replace(/^\s*#{1,6}\s*/, '')
-            .trim()
-            .toLowerCase();
-          return text === '速览' || text === 'quick read';
-        });
-        if (!section) return '';
-        const match = section.match(
-          /(?:^|\n)\s*(?:[-*]\s*)?\*\*(?:tl;?dr)\*\*\s*[：:]\s*([\s\S]*?)(?=\n\s*(?:\\\s*)?(?:\n\s*)?(?:[-*]\s*)?\*\*(?:motivation|method|result|conclusion)\*\*\s*[：:]|$)/i,
-        );
-        return match
-          ? normalizeTextForMeta(match[1]).replace(/\\\s*$/gm, '').trim()
-          : '';
-      };
-
       const stripLegacyQuickReadSection = (body) => {
         const lines = String(body || '').split('\n');
         const start = lines.findIndex((line) =>
@@ -795,7 +776,6 @@ window.$docsify = {
               `- **dpr-page-content**: ${pageContentEl ? '已挂载' : '未检测到'}`,
               `- **paper-title-row**: ${document.querySelector('.paper-title-row') ? '已挂载' : '未检测到'}`,
               `- **paper-meta-row**: ${document.querySelector('.paper-meta-row') ? '已挂载' : '未检测到'}`,
-              `- **paper-glance-section**: ${document.querySelector('.paper-glance-section') ? '已挂载' : '未检测到'}`,
               `- **#paper-chat-container**: ${chatContainerEl ? '已挂载' : '未检测到'}`,
               `- **#chat-history**: ${chatHistoryEl ? '已挂载' : '未检测到'}`,
             ];
@@ -3514,21 +3494,11 @@ window.$docsify = {
         lines.push('</header>');
         lines.push('');
 
-        // 推荐理由、概述和基础信息
+        // 左侧作者与开源状态，右侧保留来源、日期和 Obsidian 操作
         lines.push('<div class="paper-meta-row">');
 
-        // 左侧：推荐理由和概述
+        // 左侧：作者、机构与代码开源情况
         lines.push('<div class="paper-meta-left">');
-        if (meta.evidence) {
-          lines.push(`<p><strong>推荐理由</strong>: ${escapeHtml(meta.evidence)}</p>`);
-        }
-        if (meta.tldr) {
-          lines.push(`<p><strong>概述</strong>: ${escapeHtml(meta.tldr)}</p>`);
-        }
-        lines.push('</div>');
-
-        // 右侧：基本信息
-        lines.push('<div class="paper-meta-right">');
         lines.push(`<p><strong>作者</strong>: ${escapeHtml(meta.authors || 'Unknown')}</p>`);
         const affiliationList = Array.isArray(meta.affiliations)
           ? meta.affiliations.map((item) => String(item || '').trim()).filter(Boolean)
@@ -3539,6 +3509,20 @@ window.$docsify = {
         if (affiliationList.length) {
           lines.push(`<p><strong>机构</strong>: ${escapeHtml(affiliationList.join(' · '))}</p>`);
         }
+        const codeStatus = String(meta.code_status || '论文未说明').trim();
+        const codeUrl = String(meta.code_url || '').trim();
+        let codeLink = '';
+        try {
+          const parsedCodeUrl = new URL(codeUrl, window.location.href);
+          if (/^https?:$/.test(parsedCodeUrl.protocol)) codeLink = parsedCodeUrl.href;
+        } catch {
+          codeLink = '';
+        }
+        lines.push(`<p><strong>代码开源</strong>: ${escapeHtml(codeStatus)}${codeLink ? ` · <a href="${escapeHtml(codeLink)}" target="_blank" rel="noopener noreferrer">项目链接</a>` : ''}</p>`);
+        lines.push('</div>');
+
+        // 右侧：基本信息
+        lines.push('<div class="paper-meta-right">');
         lines.push(`<p><strong>来源</strong>: ${renderSourceChips(sourceText)}</p>`);
         lines.push(`<p><strong>日期</strong>: ${escapeHtml(dateText)}</p>`);
         lines.push(
@@ -3552,43 +3536,6 @@ window.$docsify = {
 
         lines.push('</div>');
         lines.push('');
-
-        // 速览区域
-        if (meta.motivation || meta.method || meta.result || meta.conclusion) {
-          lines.push('<div class="paper-glance-section">');
-          lines.push('<div class="paper-section-heading"><span>Quick Read</span><h2>速览</h2></div>');
-          if (meta.tldr) {
-            lines.push('<div class="paper-glance-summary">');
-            lines.push('<div class="paper-glance-summary-label">全文概括</div>');
-            lines.push(`<div class="paper-glance-summary-content">${escapeHtml(meta.full_tldr || meta.tldr)}</div>`);
-            lines.push('</div>');
-          }
-          lines.push('<div class="paper-glance-row">');
-
-          lines.push('<div class="paper-glance-col">');
-          lines.push('<div class="paper-glance-label">Motivation</div>');
-          lines.push(`<div class="paper-glance-content">${escapeHtml(meta.motivation || '-')}</div>`);
-          lines.push('</div>');
-
-          lines.push('<div class="paper-glance-col">');
-          lines.push('<div class="paper-glance-label">Method</div>');
-          lines.push(`<div class="paper-glance-content">${escapeHtml(meta.method || '-')}</div>`);
-          lines.push('</div>');
-
-          lines.push('<div class="paper-glance-col">');
-          lines.push('<div class="paper-glance-label">Result</div>');
-          lines.push(`<div class="paper-glance-content">${escapeHtml(meta.result || '-')}</div>`);
-          lines.push('</div>');
-
-          lines.push('<div class="paper-glance-col">');
-          lines.push('<div class="paper-glance-label">Conclusion</div>');
-          lines.push(`<div class="paper-glance-content">${escapeHtml(meta.conclusion || '-')}</div>`);
-          lines.push('</div>');
-
-          lines.push('</div>');
-          lines.push('</div>');
-          lines.push('');
-        }
 
         const figures = parseFiguresMeta(meta);
         const tables = parseTablesMeta(meta);
@@ -3623,13 +3570,9 @@ window.$docsify = {
         }
         latestPaperMeta = meta;
 
-        // 生成论文页面 HTML + 正文
+        // 生成论文页面 HTML + 正文；正文保留论文摘要和完整解读。
         // ★ 保护正文中的 LaTeX 公式不被 marked 破坏
-        const fullTldr = extractQuickReadTldr(content);
-        const paperHtml = renderPaperFromMeta({
-          ...meta,
-          full_tldr: fullTldr || meta.tldr,
-        });
+        const paperHtml = renderPaperFromMeta(meta);
         return paperHtml + protectLatex(stripLegacyQuickReadSection(body));
       });
 
