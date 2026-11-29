@@ -17,6 +17,13 @@
     <h3 class="dpr-home-notice-title">更新公告</h3>
   </div>
   <div class="dpr-home-notice-entry">
+    <span class="dpr-home-notice-date">11-29</span>
+    <div>
+      <span class="dpr-home-notice-entry-title">论文解读模板升级</span>
+      <span class="dpr-home-notice-entry-summary">固定六大章节，按论文复杂度灵活展开，完整保留摘要并标注实验出处。</span>
+    </div>
+  </div>
+  <div class="dpr-home-notice-entry">
     <span class="dpr-home-notice-date">11-28</span>
     <div>
       <span class="dpr-home-notice-entry-title">多源 Agent 调研与研究脉络</span>
