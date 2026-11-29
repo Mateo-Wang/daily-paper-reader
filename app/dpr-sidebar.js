@@ -86,27 +86,39 @@
   function tagsHtml(tags) {
     if (!Array.isArray(tags) || !tags.length) return '';
     var axisLabels = {
-      driving: 'Autonomous Driving', robotics: 'Robotics',
-      representation_geometry: 'Computer Vision', generative_dynamics: 'World Models',
-      action_realtime: 'Planning and Control', reasoning_causality: 'AI Reasoning',
-      memory_adaptation_agents: 'AI Agents', rl_data_rewards: 'Reinforcement Learning',
-      evaluation_science: 'Benchmarking',
+      driving: 'Autonomous Driving', robotics: 'Embodied Robotics',
+      representation_geometry: '3D & Localization', generative_dynamics: 'World Models & WAM',
+      action_realtime: 'Action & Real-Time', reasoning_causality: 'Reasoning & Causality',
+      memory_adaptation_agents: 'Memory & TTT', rl_data_rewards: 'RL & Reward',
+      evaluation_science: 'Benchmark & Eval',
     };
-    var allowed = {
-      'Autonomous Driving': 1, Robotics: 1, 'Embodied AI': 1, 'Robot Manipulation': 1,
-      'Robot Navigation': 1, 'Robot Localization': 1, 'Visual Localization': 1, SLAM: 1,
-      'Computer Vision': 1, '3D Gaussian Splatting': 1, 'Vision-Language Models': 1,
-      'Vision-Language-Action Models': 1, 'World Models': 1, 'Reinforcement Learning': 1,
-      'Generative Models': 1, 'Planning and Control': 1, 'Representation Learning': 1,
-      'AI Agents': 1, 'AI Reasoning': 1, Benchmarking: 1,
+    var tracks = { 'Autonomous Driving': 1, 'Embodied Robotics': 1, 'General / Foundation': 1 };
+    var themes = {
+      'VLA & Architecture': 1, '3D & Localization': 1, 'Action & Real-Time': 1,
+      'Reasoning & Causality': 1, 'World Models & WAM': 1, 'Memory & TTT': 1,
+      'Agentic Policy': 1, 'Data & Scaling': 1, 'RL & Reward': 1,
+      'Closed-Loop Sim': 1, 'Benchmark & Eval': 1,
     };
     var labels = [];
+    var rawLabels = [];
     tags.forEach(function (t) {
-      var label = String(t && t.label || '').trim();
-      label = axisLabels[label] || (allowed[label] ? label : '');
-      if (label && labels.indexOf(label) === -1 && labels.length < 3) labels.push(label);
+      var raw = String(t && t.label || '').trim();
+      if (raw) rawLabels.push(raw);
+      var label = axisLabels[raw] || raw;
+      if ((tracks[label] || themes[label]) && labels.indexOf(label) === -1) labels.push(label);
     });
-    return labels
+    var track = labels.find(function (label) { return tracks[label]; }) || (
+      rawLabels.indexOf('driving') >= 0 ? 'Autonomous Driving' :
+        rawLabels.indexOf('robotics') >= 0 ? 'Embodied Robotics' : 'General / Foundation'
+    );
+    var themeOrder = [
+      'VLA & Architecture', '3D & Localization', 'Action & Real-Time', 'Reasoning & Causality',
+      'World Models & WAM', 'Memory & TTT', 'Agentic Policy', 'Data & Scaling', 'RL & Reward',
+      'Closed-Loop Sim', 'Benchmark & Eval',
+    ];
+    var displayLabels = [track].concat(labels.filter(function (label) { return themes[label]; })
+      .sort(function (a, b) { return themeOrder.indexOf(a) - themeOrder.indexOf(b); }).slice(0, 2));
+    return displayLabels
       .map(function (label) {
         var kind = 'paper';
         return '<span class="dpr-sidebar-paper-tag dpr-sidebar-paper-tag-' + safeAttr(kind) + '">' + safeText(label) + '</span>';
@@ -779,28 +791,36 @@
   }
 
   function paperTagLabels(paper) {
+    if (!paper || !Array.isArray(paper.tags) || !paper.tags.length) return ['未标注'];
     var axisLabels = {
-      driving: 'Autonomous Driving', robotics: 'Robotics',
-      representation_geometry: 'Computer Vision', generative_dynamics: 'World Models',
-      action_realtime: 'Planning and Control', reasoning_causality: 'AI Reasoning',
-      memory_adaptation_agents: 'AI Agents', rl_data_rewards: 'Reinforcement Learning',
-      evaluation_science: 'Benchmarking',
+      driving: 'Autonomous Driving', robotics: 'Embodied Robotics',
+      representation_geometry: '3D & Localization', generative_dynamics: 'World Models & WAM',
+      action_realtime: 'Action & Real-Time', reasoning_causality: 'Reasoning & Causality',
+      memory_adaptation_agents: 'Memory & TTT', rl_data_rewards: 'RL & Reward',
+      evaluation_science: 'Benchmark & Eval',
     };
-    var allowed = {
-      'Autonomous Driving': 1, Robotics: 1, 'Embodied AI': 1, 'Robot Manipulation': 1,
-      'Robot Navigation': 1, 'Robot Localization': 1, 'Visual Localization': 1, SLAM: 1,
-      'Computer Vision': 1, '3D Gaussian Splatting': 1, 'Vision-Language Models': 1,
-      'Vision-Language-Action Models': 1, 'World Models': 1, 'Reinforcement Learning': 1,
-      'Generative Models': 1, 'Planning and Control': 1, 'Representation Learning': 1,
-      'AI Agents': 1, 'AI Reasoning': 1, Benchmarking: 1,
+    var tracks = { 'Autonomous Driving': 1, 'Embodied Robotics': 1, 'General / Foundation': 1 };
+    var themes = {
+      'VLA & Architecture': 1, '3D & Localization': 1, 'Action & Real-Time': 1,
+      'Reasoning & Causality': 1, 'World Models & WAM': 1, 'Memory & TTT': 1,
+      'Agentic Policy': 1, 'Data & Scaling': 1, 'RL & Reward': 1,
+      'Closed-Loop Sim': 1, 'Benchmark & Eval': 1,
     };
     var out = [];
     (paper && paper.tags || []).forEach(function (tag) {
       var label = tag && String(tag.label || '').trim();
       label = axisLabels[label] || label;
-      if (allowed[label] && out.indexOf(label) === -1) out.push(label);
+      if ((tracks[label] || themes[label]) && out.indexOf(label) === -1) out.push(label);
     });
-    return out.length ? out : ['未标注'];
+    var track = out.find(function (label) { return tracks[label]; }) || 'General / Foundation';
+    var themeOrder = [
+      'VLA & Architecture', '3D & Localization', 'Action & Real-Time', 'Reasoning & Causality',
+      'World Models & WAM', 'Memory & TTT', 'Agentic Policy', 'Data & Scaling', 'RL & Reward',
+      'Closed-Loop Sim', 'Benchmark & Eval',
+    ];
+    var normalized = [track].concat(out.filter(function (label) { return themes[label]; })
+      .sort(function (a, b) { return themeOrder.indexOf(a) - themeOrder.indexOf(b); }).slice(0, 2));
+    return normalized.length ? normalized : ['General / Foundation'];
   }
 
   function addTab(tabs, seen, key, label) {

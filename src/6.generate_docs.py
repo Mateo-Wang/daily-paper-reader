@@ -536,7 +536,9 @@ def upsert_glance_block_in_text(md_text: str, glance: str) -> str:
         pattern = re.compile(r"(^## 速览\\s*\\n)(.*?)(?=\\n---\\n|\\n##\\s|\\Z)", re.S | re.M)
         return pattern.sub(rf"\\1{glance}\n", txt, count=1)
 
-    abstract_idx = txt.find("## Abstract")
+    abstract_idx = txt.find("## English Abstract")
+    if abstract_idx == -1:
+        abstract_idx = txt.find("## Abstract")
     if abstract_idx != -1:
         before = txt[:abstract_idx].rstrip()
         after = txt[abstract_idx:]
@@ -769,31 +771,37 @@ def build_glance_fallback(paper: Dict[str, Any]) -> str:
 
 
 PUBLIC_TAG_AXIS_MAP = {
-    "driving": "Autonomous Driving", "robotics": "Robotics",
-    "representation_geometry": "Computer Vision", "generative_dynamics": "World Models",
-    "action_realtime": "Planning and Control", "reasoning_causality": "AI Reasoning",
-    "memory_adaptation_agents": "AI Agents", "rl_data_rewards": "Reinforcement Learning",
-    "evaluation_science": "Benchmarking",
+    "driving": "Autonomous Driving", "robotics": "Embodied Robotics",
+    "representation_geometry": "3D & Localization", "generative_dynamics": "World Models & WAM",
+    "action_realtime": "Action & Real-Time", "reasoning_causality": "Reasoning & Causality",
+    "memory_adaptation_agents": "Memory & TTT", "rl_data_rewards": "RL & Reward",
+    "evaluation_science": "Benchmark & Eval",
 }
-PUBLIC_TAGS = {
-    "Autonomous Driving", "Robotics", "Embodied AI", "Robot Manipulation", "Robot Navigation",
-    "Robot Localization", "Visual Localization", "SLAM", "Computer Vision", "3D Gaussian Splatting",
-    "Vision-Language Models", "Vision-Language-Action Models", "World Models", "Reinforcement Learning",
-    "Generative Models", "Planning and Control", "Representation Learning", "AI Agents", "AI Reasoning", "Benchmarking",
+PUBLIC_TRACK_TAGS = {"Autonomous Driving", "Embodied Robotics", "General / Foundation"}
+PUBLIC_THEME_TAGS = {
+    "VLA & Architecture", "3D & Localization", "Action & Real-Time", "Reasoning & Causality",
+    "World Models & WAM", "Memory & TTT", "Agentic Policy", "Data & Scaling", "RL & Reward",
+    "Closed-Loop Sim", "Benchmark & Eval",
 }
+PUBLIC_TAGS = PUBLIC_TRACK_TAGS | PUBLIC_THEME_TAGS
 
 
 def public_display_tags(llm_tags: List[str]) -> List[str]:
-    tags: List[str] = []
+    raw_labels: List[str] = []
+    source_axes: List[str] = []
     for raw in llm_tags:
         kind, label = split_sidebar_tag(str(raw).strip())
         label = (label or "").strip()
+        if label in ("driving", "robotics") and label not in source_axes:
+            source_axes.append(label)
         label = PUBLIC_TAG_AXIS_MAP.get(label, label if label in PUBLIC_TAGS else "")
-        if label and label not in tags:
-            tags.append(label)
-        if len(tags) == 3:
-            break
-    return tags
+        if label and label not in raw_labels:
+            raw_labels.append(label)
+    track = "Autonomous Driving" if "driving" in source_axes else (
+        "Embodied Robotics" if "robotics" in source_axes else "General / Foundation"
+    )
+    themes = [label for label in raw_labels if label in PUBLIC_THEME_TAGS][:2]
+    return [track, *themes] if themes else []
 
 
 def build_tags_html(section: str, llm_tags: List[str]) -> str:
@@ -1648,12 +1656,15 @@ def build_markdown_content(
     lines.append("")
 
     # 正文部分：摘要
+    if paper.get("evidence_notice"):
+        lines.append(f"> {paper['evidence_notice']}")
+        lines.append("")
     if zh_abstract:
-        lines.append("## 摘要")
+        lines.append("## 中文摘要")
         lines.append(zh_abstract)
         lines.append("")
 
-    lines.append("## Abstract")
+    lines.append("## English Abstract")
     lines.append(abstract_en)
 
     return "\n".join(lines)
@@ -1749,7 +1760,7 @@ def process_paper(
                         break
 
                 has_zh_title = h1_count >= 2
-                has_zh_abstract = "## 摘要" in existing
+                has_zh_abstract = "## 中文摘要" in existing or "## 摘要" in existing
                 need_zh = (not has_zh_title) or (not has_zh_abstract)
 
                 if need_zh:
@@ -1772,16 +1783,17 @@ def process_paper(
 
                     if (not has_zh_abstract) and zh_abstract:
                         # 插入到 `## Abstract` 之前（若不存在则追加在末尾）
-                        if "## Abstract" in updated:
+                        if "## English Abstract" in updated or "## Abstract" in updated:
+                            abstract_heading = "## English Abstract" if "## English Abstract" in updated else "## Abstract"
                             updated = updated.replace(
-                                "## Abstract",
-                                "## 摘要\n" + zh_abstract.strip() + "\n\n## Abstract",
+                                abstract_heading,
+                                "## 中文摘要\n" + zh_abstract.strip() + "\n\n## English Abstract",
                                 1,
                             )
                         else:
                             updated = (
                                 updated.rstrip()
-                                + "\n\n## 摘要\n"
+                                + "\n\n## 中文摘要\n"
                                 + zh_abstract.strip()
                                 + "\n"
                             )
@@ -2622,11 +2634,11 @@ def _parse_generated_md_to_meta(
                 kind = "query"
             tags_typed.append({"kind": kind, "label": label})
 
-    parsed_abstract_en = _extract_md_section(text, "Abstract")
+    parsed_abstract_en = _extract_md_section(text, "English Abstract") or _extract_md_section(text, "Abstract")
     abstract_en = str(paper_abstract or "").strip()
     if not abstract_en:
         abstract_en = parsed_abstract_en
-    if not abstract_en and "## Abstract" in text:
+    if not abstract_en and ("## English Abstract" in text or "## Abstract" in text):
         # 兜底：md 有 Abstract 标题但抽取文本为空
         abstract_en = parsed_abstract_en
     if not abstract_en:

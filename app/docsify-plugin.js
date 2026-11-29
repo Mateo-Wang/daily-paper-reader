@@ -3418,28 +3418,34 @@ window.$docsify = {
 
         // 老页面仅有检索轴 tags；映射为受控领域词表供读者查看。
         const publicTagFallback = {
-          driving: 'Autonomous Driving', robotics: 'Robotics',
-          representation_geometry: 'Computer Vision', generative_dynamics: 'World Models',
-          action_realtime: 'Planning and Control', reasoning_causality: 'AI Reasoning',
-          memory_adaptation_agents: 'AI Agents', rl_data_rewards: 'Reinforcement Learning',
-          evaluation_science: 'Benchmarking',
+          driving: 'Autonomous Driving', robotics: 'Embodied Robotics',
+          representation_geometry: '3D & Localization', generative_dynamics: 'World Models & WAM',
+          action_realtime: 'Action & Real-Time', reasoning_causality: 'Reasoning & Causality',
+          memory_adaptation_agents: 'Memory & TTT', rl_data_rewards: 'RL & Reward',
+          evaluation_science: 'Benchmark & Eval',
         };
-        const publicTagSet = new Set([
-          'Autonomous Driving', 'Robotics', 'Embodied AI', 'Robot Manipulation',
-          'Robot Navigation', 'Robot Localization', 'Visual Localization', 'SLAM',
-          'Computer Vision', '3D Gaussian Splatting', 'Vision-Language Models',
-          'Vision-Language-Action Models', 'World Models', 'Reinforcement Learning',
-          'Generative Models', 'Planning and Control', 'Representation Learning',
-          'AI Agents', 'AI Reasoning', 'Benchmarking',
+        const publicTrackTags = new Set(['Autonomous Driving', 'Embodied Robotics', 'General / Foundation']);
+        const publicThemeTags = new Set([
+          'VLA & Architecture', '3D & Localization', 'Action & Real-Time', 'Reasoning & Causality',
+          'World Models & WAM', 'Memory & TTT', 'Agentic Policy', 'Data & Scaling', 'RL & Reward',
+          'Closed-Loop Sim', 'Benchmark & Eval',
         ]);
-        const displayTags = Array.isArray(meta.display_tags) && meta.display_tags.length
-          ? meta.display_tags.filter(tag => publicTagSet.has(String(tag))).slice(0, 3).map(tag => `paper:${tag}`)
-          : (Array.isArray(meta.tags) ? meta.tags : []).map(tag => {
-            const raw = String(tag || '');
-            const label = raw.includes(':') ? raw.split(':').slice(1).join(':') : raw;
-            const normalized = publicTagFallback[label] || (publicTagSet.has(label) ? label : '');
-            return normalized ? `paper:${normalized}` : '';
-          }).filter(Boolean).filter((tag, index, all) => all.indexOf(tag) === index).slice(0, 3);
+        const normalizeDisplayTags = (candidates, legacyTags) => {
+          const values = Array.isArray(candidates) ? candidates.map(String) : [];
+          const legacy = Array.isArray(legacyTags) ? legacyTags.map(String) : [];
+          if (!values.length && !legacy.length) return [];
+          const legacyLabels = legacy.map(tag => tag.includes(':') ? tag.split(':').slice(1).join(':') : tag);
+          const normalized = values.map(label => publicTagFallback[label] || label);
+          const normalizedLegacy = legacyLabels.map(label => publicTagFallback[label] || label);
+          const all = [...normalized, ...normalizedLegacy];
+          const track = all.find(tag => publicTrackTags.has(tag)) || (
+            legacyLabels.includes('driving') ? 'Autonomous Driving' :
+              legacyLabels.includes('robotics') ? 'Embodied Robotics' : 'General / Foundation'
+          );
+          const themes = [...new Set(all.filter(tag => publicThemeTags.has(tag)))].slice(0, 2);
+          return [track, ...themes].map(tag => `paper:${tag}`);
+        };
+        const displayTags = normalizeDisplayTags(meta.display_tags, meta.tags);
 
         // 解析标签，生成带颜色的 HTML
         const renderTags = (tags) => {
