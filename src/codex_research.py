@@ -36,9 +36,14 @@ DISCOVERY_SCHEMA = obj({
         "lane": STR, "status": {"type": "string", "enum": ["searched_with_hits", "searched_no_hits", "blocked", "unavailable", "not_attempted"]},
         "queries": STRINGS, "evidence_urls": STRINGS, "limitations": STR,
     })},
+    "axis_coverage": {"type": "array", "items": obj({
+        "axis": STR, "queries": STRINGS, "reason": STR,
+    })},
 })
 VALUE_SCHEMA = obj({"papers": {"type": "array", "items": obj({
-    "id": STR, "score": {"type": "number"}, "tags": STRINGS,
+    "id": STR, "research_quality": {"type": "number"},
+    "method_inspiration": {"type": "number"}, "field_fit": {"type": "number"},
+    "tags": STRINGS,
     "recommendation": {"type": "string", "enum": ["strong", "worth_reading", "watch", "skip"]},
     "role": {"type": "string", "enum": ["core", "cross_domain_inspiration"]},
     "changed_dimension": {"type": "string", "enum": ["input_representation", "training_objective", "inference_execution", "feedback_evaluation", "unclear"]},
@@ -77,11 +82,75 @@ def canonical_url(value: str) -> str:
 def is_social(url: str) -> bool:
     host = (urlsplit(url).hostname or "").lower()
     return any(host == domain or host.endswith("." + domain) for domain in (
-        "x.com", "twitter.com", "xiaohongshu.com", "xhslink.com", "reddit.com", "weibo.com"))
+        "x.com", "twitter.com", "xiaohongshu.com", "xhslink.com", "reddit.com", "weibo.com",
+        "mp.weixin.qq.com"))
 
 
 def title_key(value: str) -> str:
     return re.sub(r"[^\w]", "", value.lower(), flags=re.UNICODE)
+
+
+def url_identity(value: str) -> str:
+    try:
+        url = canonical_url(value)
+    except (TypeError, ValueError):
+        return ""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.strip("/").lower()
+    if host == "github.com":
+        parts = path.split("/")
+        if len(parts) >= 2:
+            return "github:" + "/".join(parts[:2])
+    if host == "huggingface.co":
+        parts = path.split("/")
+        if len(parts) >= 2:
+            return "huggingface:" + "/".join(parts[:2])
+    return f"url:{host}/{path}"
+
+
+def work_identity_keys(paper: dict) -> set[str]:
+    keys: set[str] = set()
+    pid = str(paper.get("id") or paper.get("paper_id") or "")
+    match = re.search(r"\d{4}\.\d{4,5}(?:v\d+)?", pid)
+    if match:
+        keys.add("arxiv:" + re.sub(r"v\d+$", "", match.group()))
+    title = title_key(str(paper.get("title") or ""))
+    if len(title) >= 8:
+        keys.add("title:" + title)
+    for field in ("url", "source_url", "pdf_url", "code_url"):
+        identity = url_identity(str(paper.get(field) or ""))
+        if identity:
+            keys.add(identity)
+    for field in ("discovery_urls", "artifact_urls", "project_urls"):
+        values = paper.get(field) or []
+        if isinstance(values, str):
+            values = [values]
+        for value in values:
+            identity = url_identity(str(value))
+            if identity:
+                keys.add(identity)
+    return keys
+
+
+def find_historical_match(paper: dict, historical: list[dict]) -> dict | None:
+    keys = work_identity_keys(paper)
+    if not keys:
+        return None
+    best = None
+    best_overlap = 0
+    for row in historical:
+        old_paper = row.get("paper", row)
+        old_analysis = row.get("analysis", {})
+        combined = dict(old_paper)
+        combined.setdefault("id", row.get("paper_id"))
+        combined.setdefault("title", row.get("title"))
+        combined.setdefault("code_url", old_analysis.get("code_url"))
+        overlap = len(keys & work_identity_keys(combined))
+        # Prefer stable arXiv/project identifiers over a coincidental title match.
+        if overlap and (overlap > best_overlap or (overlap == best_overlap and any(k.startswith("arxiv:") for k in keys & work_identity_keys(combined)))):
+            best, best_overlap = row, overlap
+    return best
 
 
 def normalize_candidate(raw: dict) -> dict:
@@ -101,10 +170,11 @@ def normalize_candidate(raw: dict) -> dict:
     pid = arxiv_id or "web-" + hashlib.sha256(url.encode()).hexdigest()[:16]
     published = raw["published"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T.*)?", raw["published"]) else ""
     updated = raw["updated"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T.*)?", raw["updated"]) else published
+    artifacts = [u for u in urls if (urlsplit(u).hostname or "").lower() in ("github.com", "huggingface.co")]
     return {"id": pid, "title": raw["title"], "abstract": raw["abstract"],
             "authors": raw["authors"], "published": published, "updated": updated,
             "url": url, "pdf_url": pdf, "source": "arxiv" if arxiv_id else "primary_web",
-            "work_type": raw["work_type"], "discovery_urls": urls,
+            "work_type": raw["work_type"], "discovery_urls": urls, "artifact_urls": artifacts,
             "discovery_connection": raw["connection"], "verification_basis": raw["verification_basis"]}
 
 
@@ -115,7 +185,10 @@ def discover(client: CodexClient, profile: dict, start: datetime, end: datetime,
         "跨到视觉/3D、视频生成、基础架构、通用RL、因果推理、记忆/TTT、Agent和系统方法。"
         "先广泛搜索近期进展，再依据发现自适应改写中英文查询、追踪作者/实验室/项目及相关工作。"
         "对每个 source_lanes 至少实际尝试检索，尤其要分别搜索X/Twitter和小红书；可以用站点限定查询，"
-        "但域名列表仅为起点，不能作硬白名单。需要至少一轮针对性追踪，把社交线索追到论文、技术报告、"
+        "但域名列表仅为起点，不能作硬白名单。对profile.axis_query_plan.primary_axes中的轴，必须分配独立主查询；"
+        "forced_axes中的每条轴至少要有一条查询，查询不得只在多个轴间笼统共用。把实际使用的轴、查询和简短理由填入axis_coverage。"
+        "X/Twitter、小红书、微信公众号等登录/反爬站点优先使用搜索引擎站内查询找线索，不直接抓取失败页面或反复重试；"
+        "需要至少一轮针对性追踪，把社交线索追到论文、技术报告、"
         "官方技术文章、作者项目或代码。先尝试覆盖各类来源，再深入最有价值的发现。"
         "只返回实际打开/核验过的候选及准确链接，不能编造编号、标题、作者、日期或检索记录。"
         "论文/技术报告优先选原始页面和可下载PDF；机构技术文章可无PDF。无技术材料的发布消息标announcement，"
@@ -124,8 +197,8 @@ def discover(client: CodexClient, profile: dict, start: datetime, end: datetime,
         "尽量找给定时间窗内的新发布/更新，但对首次发现且启发特别强的较早工作可标明旧作新发现。"
         "种子文献仅表示兴趣，不能照抄其论断或将整个旧书目重新灌库；也不能机械排除与参考页审美不同的新工作。"
         "不设推荐数量上限，所有强相关或具备具体可迁移启发的独立工作均可返回，不凑数。"
-        "coverage逐一列出每个来源族的实际查询、证据链接、结果状态和访问限制。X/小红书若仅能查公开索引，"
-        "明确写公开索引覆盖；无结果不等于平台无相关论文，登录/反爬/正文不可见必须如实说明。"
+        "coverage逐一列出每个来源族的实际查询、证据链接、结果状态和访问限制。X/小红书/公众号若仅能查公开索引，"
+        "明确写公开索引覆盖；无结果不等于平台无相关论文，登录/反爬/正文不可见必须如实说明。axis_coverage只报告实际搜索的查询，不能把计划查询冒充已执行。"
         "无需登录社交账号，也不要绕过登录或访问限制。",
         {"interest_profile": profile, "window_start": start.isoformat(), "window_end": end.isoformat(),
          "already_read_examples": known}, DISCOVERY_SCHEMA, web_search=True)
@@ -151,6 +224,7 @@ def expand_adjacent(client, profile, start, end, result):
         "不能拿没有物理实验当作一刀切淘汰理由，但必须说明机制联系和可检验设想，拒绝空泛蹭题。"
         "结合给定时间窗、兴趣种子、第一轮结果，自适应改写查询、打开原始论文/会议/机构/项目。"
         "只补充真正有启发的独立工作，不要重复第一轮，不要机械灌入种子书目，不凑数量。"
+        "结合profile.axis_query_plan补充未覆盖研究轴的查询，并在axis_coverage中只填本轮实际查询。"
         "同时按系统接口做盲区反查：触觉/力反馈、全身控制、反应式交通、部署接口故障、形式化安全、"
         "小样本效率等，挑选当前研究地图最欠缺的环节实际检索。主动查负结果、复现争议和严格消融。"
         "已验证的技术文章可以返回；无正文发布消息标announcement。字段日期未知留空。"
@@ -160,6 +234,7 @@ def expand_adjacent(client, profile, start, end, result):
         DISCOVERY_SCHEMA, web_search=True)
     result["actual_search_trace"].extend(client.last_trace)
     result["candidates"].extend(supplemental["candidates"])
+    result["axis_coverage"].extend(supplemental["axis_coverage"])
     result["research_summary"] += "\n\n跨域基础方法补充：" + supplemental["research_summary"]
     indexed = {row["lane"]: row for row in result["coverage"]}
     for row in supplemental["coverage"]:
@@ -188,6 +263,19 @@ def audit_queries(result, profile):
             if item.get("query"):
                 trace_queries.append(item["query"])
     result["actual_search_queries"] = list(dict.fromkeys(trace_queries))
+    actual_query_keys = {re.sub(r"\s+", " ", query.strip().lower()) for query in result["actual_search_queries"]}
+    known_axes = {axis["tag"] for axis in profile["axes"]}
+    audited_axis_coverage = []
+    for row in result.get("axis_coverage", []):
+        axis = row.get("axis", "")
+        if axis not in known_axes:
+            continue
+        queries = [query for query in row.get("queries", [])
+                   if re.sub(r"\s+", " ", query.strip().lower()) in actual_query_keys]
+        if queries:
+            audited_axis_coverage.append({**row, "queries": list(dict.fromkeys(queries))})
+    result["axis_coverage"] = audited_axis_coverage
+    result["primary_axes_searched"] = sorted({row["axis"] for row in audited_axis_coverage})
     # Report only queries actually present in the tool log, not extra queries claimed in prose.
     domains = {row["key"]: row.get("domains", []) for row in profile["source_lanes"]}
     extras = {"projects_code": ("github", "project", "code"), "conferences": ("corl", "neurips", "iclr", "icml", "cvpr", "rss "),
@@ -228,7 +316,7 @@ class PrimarySource:
                     (address.version == 4 or str(address).startswith("::ffff:0:")))
 
     def get(self, url: str) -> requests.Response:
-        for _ in range(6):
+        for _ in range(3):
             url = canonical_url(url)
             host = urlsplit(url).hostname
             addresses = socket.getaddrinfo(host, None)
@@ -237,6 +325,8 @@ class PrimarySource:
             response = self.session.get(url, timeout=(15, 45), allow_redirects=False)
             if response.is_redirect:
                 url = urljoin(url, response.headers["Location"])
+                if is_social(url):
+                    raise ValueError("来源重定向到登录/反爬社交平台，已停止直接抓取并保留搜索线索。")
                 continue
             response.raise_for_status()
             return response
@@ -244,6 +334,8 @@ class PrimarySource:
 
 
 def verify_primary(paper: dict, source: PrimarySource) -> dict:
+    if is_social(paper["url"]):
+        raise ValueError("该平台作为搜索引擎线索处理，不直接抓取登录/反爬页面。")
     response = source.get(paper["url"])
     paper = dict(paper)
     if response.content.startswith(b"%PDF"):
@@ -279,7 +371,7 @@ def verify_primary(paper: dict, source: PrimarySource) -> dict:
         except ValueError:
             continue
         host = urlsplit(link).hostname or ""
-        if host in ("github.com", "huggingface.co") and any(w in label for w in ("code", "model", "data", "github", "代码")):
+        if host in ("github.com", "huggingface.co"):
             artifact_urls.append(link)
         if not paper.get("pdf_url") and (link.lower().endswith(".pdf") or
                 ((host == "arxiv.org" or host.endswith(".arxiv.org")) and any(w in label for w in ("paper", "arxiv", "report", "pdf")))):
@@ -340,13 +432,23 @@ def verify_primary(paper: dict, source: PrimarySource) -> dict:
 def select_research(client: CodexClient, papers: list[dict], profile: dict) -> list[dict]:
     result = []
     axes = {a["tag"] for a in profile["axes"]}
+    weights = profile.get("selection_policy", {}).get("score_weights", {})
+    quality_weight = float(weights.get("research_quality", 0.4))
+    inspiration_weight = float(weights.get("method_inspiration", 0.4))
+    fit_weight = float(weights.get("field_fit", 0.2))
+    if any(weight < 0 for weight in (quality_weight, inspiration_weight, fit_weight)) or not 0.999 <= sum((quality_weight, inspiration_weight, fit_weight)) <= 1.001:
+        raise ValueError("综合评分权重必须非负且总和为1。")
     for offset in range(0, len(papers), 16):
         batch = papers[offset:offset + 16]
-        data = [{k: v for k, v in p.items() if k != "_primary_text"} for p in batch]
+        data = [{k: v for k, v in p.items() if not k.startswith("_")} for p in batch]
         output = client.structured(
-            "根据用户研究兴趣评估所有候选。不能只按驾驶/机器人关键词或名气评分。"
-            "重点看机制新意、证据质量、可迁移性、对现有假设的反证和实验启发。"
-            "每个id恰好返回一次；score 0-10，tags仅从问题轴tag选择。strong/ worth_reading需给出"
+            "按三个独立维度评估所有候选，不能把领域关键词命中或机构名气当作论文质量。"
+            "research_quality衡量方法深度、机制清晰度、实验/消融/闭环/真机证据，或扎实负结果与审计价值；"
+            "method_inspiration衡量可迁移机制、新接口或打开研究盲区的启发；field_fit衡量与九条研究轴的实际结合。"
+            "跨领域工作可以quality和inspiration很高、fit中等，不能因缺少驾驶/机器人关键词惩罚其总价值。"
+            "只依据提供的材料评分；材料有限时降低证据把握，不要臆测全文实验。三个维度各0-10，锚点为："
+            "9-10极少数突出工作且证据具体，7-8扎实有明确价值，5-6有用但增量或证据一般，0-4弱、空泛或缺依据。"
+            "每个id恰好返回一次；tags仅从问题轴tag选择。strong/worth_reading需给出"
             "具体推荐理由、可迁移的技术机制和可操作实验设想，不能泛称未来可用于驾驶。"
             "对中心领域内工作也评估是否只是同质化增量，避免只因主题相关全收。"
             "跨域方法可以强推，只要机制联系具体且有依据；有力负结果与评测审计同样重要。"
@@ -354,7 +456,8 @@ def select_research(client: CodexClient, papers: list[dict], profile: dict) -> l
             "若无法指出实质变化则unclear，不要把同质化命名变体当范式创新。"
             "role区分已有物理证据的中心研究core与尚待物理迁移验证的cross_domain_inspiration；"
             "后者要明确假设边界，不把具体迁移设想写成已验证结果。"
-            "无原始技术证据的公关或社交宣传只能watch。无篇数配额；所有值得推荐的独立工作都可入选。",
+            "无原始技术证据的公关或社交宣传只能watch。推荐等级与三个维度分数一致；"
+            "所有达到入库标准的独立工作都可入选，不设篇数配额，日内优先精读层由代码另行横向校准。",
             {"interest_profile": profile, "papers": data}, VALUE_SCHEMA)
         by_id = {p["id"]: p for p in batch}
         returned = [row["id"] for row in output["papers"]]
@@ -368,13 +471,21 @@ def select_research(client: CodexClient, papers: list[dict], profile: dict) -> l
             tags = [tag.removeprefix("query:") for tag in row["tags"]]
             row["tags"] = list(dict.fromkeys(tag for tag in tags
                 if not (tag == row["changed_dimension"] and tag in dimensions)))
-            if not 0 <= row["score"] <= 10 or not set(row["tags"]) <= axes:
+            dimension_scores = {key: float(row[key]) for key in (
+                "research_quality", "method_inspiration", "field_fit")}
+            if any(not 0 <= score <= 10 for score in dimension_scores.values()) or not set(row["tags"]) <= axes:
                 raise CodexError("研究价值筛选的分数或标签无效。")
+            total_score = round(
+                dimension_scores["research_quality"] * quality_weight
+                + dimension_scores["method_inspiration"] * inspiration_weight
+                + dimension_scores["field_fit"] * fit_weight, 2)
             recommended = row["recommendation"] in ("strong", "worth_reading")
             if recommended and (not row["tags"] or not all(row[k].strip() for k in (
                     "reason", "transferable_mechanism", "experiment_idea"))):
                 raise CodexError("推荐缺少具体机制联系或实验启发。")
-            p = dict(by_id[row["id"]], llm_score=row["score"], llm_tags=[f"query:{t}" for t in row["tags"]],
+            p = dict(by_id[row["id"]], llm_score=total_score,
+                     score_components=dimension_scores,
+                     llm_tags=[f"query:{t}" for t in row["tags"]],
                      canonical_evidence=row["reason"], selection_source="codex_agent_research",
                      recommendation=row["recommendation"], transferable_mechanism=row["transferable_mechanism"],
                      experiment_idea=row["experiment_idea"], evidence_caveat=row["evidence_caveat"],
@@ -405,6 +516,16 @@ def discovery_report(root: Path, day: str, audit: dict) -> list[str]:
     atomic_json(directory / "_discovery.json", public)
     rows = [f"# {day[:4]}-{day[4:6]}-{day[6:]} 检索覆盖与研究线索", "", audit.get("research_summary", ""), "",
             "社交平台按公开可检索内容记录覆盖；检索无结果不等于平台没有相关工作。", ""]
+    plan = audit.get("axis_query_plan", {})
+    rows += ["## 九轴主查询轮询", "",
+             f"本轮计划：{', '.join(plan.get('primary_axes', [])) or '无'}。",
+             f"实际核验：{', '.join(audit.get('primary_axes_searched', [])) or '无'}。", ""]
+    coverage_by_axis = {row["axis"]: row for row in audit.get("axis_coverage", [])}
+    for axis, days in plan.get("days_without_primary_query", {}).items():
+        row = coverage_by_axis.get(axis, {})
+        queries = row.get("queries", [])
+        rows.append(f"- **{axis}**：{'；'.join(queries) if queries else '本轮未核验到主查询'}（此前连续 {days} 天未分配）")
+    rows.append("")
     for entry in audit.get("coverage", []):
         rows += [f"## {entry['lane']} · {entry['status']}", "", entry["limitations"], ""]
         rows += [f"- 查询：{query}" for query in entry["queries"]]

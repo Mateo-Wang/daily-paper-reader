@@ -211,6 +211,8 @@ def _normalize_record(raw: Dict[str, Any]) -> Dict[str, Any]:
         "tags": _normalize_tags(raw.get("tags")),
         "score": _normalize_score(raw.get("score")),
         "evidence": _clean_text(raw.get("evidence")),
+        "intake_tier": _clean_text(raw.get("intake_tier")),
+        "priority_rank": raw.get("priority_rank"),
         "first_seen_at": first_seen_at,
         "updated_at": updated_at,
     }
@@ -315,6 +317,8 @@ def _merge_record(
             "tags": _merge_tags(existing.get("tags"), incoming.get("tags")),
             "score": merged_score,
             "evidence": _clean_text(incoming.get("evidence")) or existing.get("evidence"),
+            "intake_tier": _clean_text(incoming.get("intake_tier")) or existing.get("intake_tier"),
+            "priority_rank": incoming.get("priority_rank") or existing.get("priority_rank"),
             "first_seen_at": _clean_text(existing.get("first_seen_at"))
             or _clean_text(incoming.get("first_seen_at"))
             or generated_at,

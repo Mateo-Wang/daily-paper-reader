@@ -94,7 +94,7 @@ ANALYSIS_INSTRUCTIONS = """你是一名自动驾驶、机器人与具身智能�
 7. 忠于原文：不编造数值、实验、基线、代码链接或开源承诺。关键实验数据和论据在句末标页码/表图，如 [p.6, Table 2]。如果材料只有摘要或部分正文，在标题下明确说明材料范围。
 8. 摘要完整：中文摘要是原摘要的完整忠实翻译，英文摘要完整保留原文，不删节、合并或改写。
 9. 作者机构只使用原文明确列出的机构，保留英文并在括号内写中文译名；未说明时写“论文未说明”。不猜作者和机构的对应关系。
-10. 代码状态按原文与可靠官方来源判断：已开源时给官方仓库链接，不重复开源承诺；未开源但作者明确承诺时注明承诺及出处；否则如实写“论文未说明”或“未发现可靠证据”。
+10. 代码状态按原文与可靠官方来源判断：已开源时给官方仓库链接，不重复开源承诺；未开源但作者明确承诺时注明承诺及出处；否则如实写“论文未说明”或“未发现可靠证据”。metadata中的artifact_urls/discovery_urls只是核验线索，只有能确认与当前工作直接相关的官方仓库才标成已开源。
 
 领域标签必须按“1个赛道 + 1–2个技术主题”顺序原样选取，总数2–3个，不得自造标签：
 赛道：Autonomous Driving（自动驾驶任务、系统、仿真或评测）；Embodied Robotics（具身机器人，包括操作、导航、定位、灵巧手、足式/人形）；General / Foundation（不绑定特定机器载体的通用视觉、3D、视频、序列或强化学习基础方法）。
@@ -304,8 +304,16 @@ def deduplicate(papers: list[dict], seen: set[str]) -> list[dict]:
         if old and old_version and int(old_version[1]) > number:
             continue
         if old:
-            paper = dict(paper, matched_tags=sorted(set(old.get("matched_tags", [])) | set(paper.get("matched_tags", []))))
-            paper["discovery_urls"] = list(dict.fromkeys(old.get("discovery_urls", []) + paper.get("discovery_urls", [])))
+            # Keep the fresher candidate's values, while carrying durable URLs and
+            # any verified fields that the new discovery did not provide.
+            merged = dict(paper)
+            for key, value in old.items():
+                if merged.get(key) in (None, "", [], {}):
+                    merged[key] = value
+            merged["matched_tags"] = sorted(set(old.get("matched_tags", [])) | set(paper.get("matched_tags", [])))
+            merged["discovery_urls"] = list(dict.fromkeys(old.get("discovery_urls", []) + paper.get("discovery_urls", [])))
+            merged["artifact_urls"] = list(dict.fromkeys(old.get("artifact_urls", []) + paper.get("artifact_urls", [])))
+            paper = merged
         by_base[base_id(pid)] = paper
         if title:
             by_title[title] = base_id(pid)
@@ -367,6 +375,9 @@ def analyze(client: CodexClient, paper: dict, evidence: dict) -> dict:
     metadata = {key: paper[key] for key in ("id", "title", "abstract", "authors", "published", "url", "pdf_url")}
     if paper.get("affiliations"):
         metadata["affiliations"] = normalize_affiliations(paper.get("affiliations"))
+    for field in ("artifact_urls", "discovery_urls", "updated", "reported_source_date"):
+        if paper.get(field):
+            metadata[field] = paper[field]
     return client.structured(
         ANALYSIS_INSTRUCTIONS,
         {"metadata": metadata, "work_type": paper.get("work_type", "paper"),
@@ -393,7 +404,8 @@ def load_renderer(root: Path):
     return module
 
 
-def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evidence: dict) -> dict:
+def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evidence: dict,
+                existing_record: dict | None = None) -> dict:
     affiliations = (
         normalize_affiliations(analysis.get("affiliations"))
         or normalize_affiliations(paper.get("affiliations"))
@@ -413,7 +425,8 @@ def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evi
     paper["evidence_notice"] = evidence_notices.get(evidence["level"], "")
     # Short stable slugs also keep asset names below filesystem byte limits.
     title_slug = renderer.slugify(paper["title"])[:100].rstrip("-")
-    relative = Path("docs") / day[:6] / day[6:] / f"{paper['id']}-{title_slug}.md"
+    relative = (Path(existing_record["paths"][0]) if existing_record and existing_record.get("paths")
+                else Path("docs") / day[:6] / day[6:] / f"{paper['id']}-{title_slug}.md")
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     route = relative.relative_to("docs").with_suffix("").as_posix()
@@ -431,7 +444,14 @@ def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evi
     provenance.update({"work_type": paper.get("work_type", "paper"),
                        "research_role": paper.get("research_role", "core"),
                        "recommendation": paper.get("recommendation", "legacy_selected"),
+                       "intake_tier": paper.get("intake_tier", "regular_intake"),
+                       "priority_rank": paper.get("priority_rank"),
+                       "score_components": paper.get("score_components", {}),
                        "discovery_urls_json": json.dumps(paper.get("discovery_urls", [paper["url"]]), ensure_ascii=False)})
+    if existing_record:
+        provenance.update({"lifecycle_updated_at": datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(),
+                           "lifecycle_update_reason": paper.get("_lifecycle_update_reason", "verified paper progress"),
+                           "previous_paper_id": existing_record.get("paper", {}).get("id", "")})
     for key, value in provenance.items():
         content, _ = renderer.upsert_front_matter_field(content, key, json.dumps(value, ensure_ascii=False))
     detailed = analysis["detailed_markdown"].strip()
@@ -460,7 +480,9 @@ def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evi
     section = "deep" if evidence["level"] == "full_text" else "quick"
     entry = {"paper_id": paper["id"], "route": route, "title": paper["title"],
              "section": section, "tags": [{"kind": "paper", "label": t} for t in paper["display_tags"]],
-             "score": paper["llm_score"], "evidence": paper["canonical_evidence"]}
+             "score": paper["llm_score"], "evidence": paper["canonical_evidence"],
+             "intake_tier": paper.get("intake_tier", "regular_intake"),
+             "priority_rank": paper.get("priority_rank")}
     return {"paper": {k: v for k, v in paper.items() if not k.startswith("_")}, "entry": entry, "provenance": provenance,
             "analysis": analysis, "paths": [str(relative)] + ([str(relative.with_suffix('.txt'))] if evidence["complete_text"] else [])}
 
@@ -513,6 +535,9 @@ def render_daily(renderer, root: Path, day: str, records: list[dict], client: Co
                          "evidence_level": record["provenance"]["evidence_level"],
                          "source_url": p["url"], "discovery_urls": p.get("discovery_urls", [p["url"]]),
                          "recommendation": p.get("recommendation", "legacy_selected"),
+                         "intake_tier": p.get("intake_tier", "regular_intake"),
+                         "priority_rank": p.get("priority_rank"),
+                         "score_components": p.get("score_components", {}),
                          "transferable_mechanism": p.get("transferable_mechanism", ""),
                          "experiment_idea": p.get("experiment_idea", "")})
     atomic_json(state_file.parent / "papers.meta.json", index)
@@ -599,6 +624,148 @@ def run_lock(root: Path):
         yield
 
 
+def axis_rotation_plan(profile: dict, state: dict, day: str) -> dict:
+    axes = [axis["tag"] for axis in profile["axes"]]
+    config = profile.get("axis_rotation", {})
+    force_after = max(1, int(config.get("force_after_days", 2)))
+    target = max(1, int(config.get("daily_primary_axis_target", 4)))
+    rotation = state.setdefault("axis_query_rotation", {})
+    counters = rotation.setdefault("days_without_primary_query", {})
+    for axis in axes:
+        counters.setdefault(axis, 0)
+    last_day = rotation.get("last_accounted_day")
+    if last_day != day:
+        try:
+            elapsed = max(1, (datetime.strptime(day, "%Y%m%d") - datetime.strptime(last_day, "%Y%m%d")).days) if last_day else 0
+        except ValueError:
+            elapsed = 1
+        if elapsed:
+            for axis in axes:
+                counters[axis] = int(counters.get(axis, 0)) + elapsed
+        rotation["last_accounted_day"] = day
+    forced = [axis for axis in axes if int(counters.get(axis, 0)) >= force_after]
+    ranked = sorted(axes, key=lambda axis: (-int(counters.get(axis, 0)), axes.index(axis)))
+    selected = list(dict.fromkeys(forced + [axis for axis in ranked if axis not in forced][:max(0, target-len(forced))]))
+    return {"primary_axes": selected, "forced_axes": forced,
+            "days_without_primary_query": dict(counters), "daily_target": max(target, len(forced))}
+
+
+def update_axis_rotation(profile: dict, state: dict, day: str, searched_axes: list[str]) -> None:
+    rotation = state.setdefault("axis_query_rotation", {})
+    counters = rotation.setdefault("days_without_primary_query", {})
+    for axis in (row["tag"] for row in profile["axes"]):
+        counters.setdefault(axis, 0)
+    for axis in set(searched_axes):
+        if axis in counters:
+            counters[axis] = 0
+    rotation["last_accounted_day"] = day
+    rotation["last_primary_axes"] = sorted(set(searched_axes))
+
+
+def lifecycle_upgrade_reason(candidate: dict, existing: dict | None) -> str:
+    if not existing:
+        return ""
+    old_paper = existing.get("paper", {})
+    old_analysis = existing.get("analysis", {})
+    old_id = str(old_paper.get("id") or existing.get("paper_id") or "")
+    new_id = str(candidate.get("id") or "")
+    old_version = re.search(r"v(\d+)$", old_id)
+    new_version = re.search(r"v(\d+)$", new_id)
+    if old_version and new_version and re.sub(r"v\d+$", "", old_id) == re.sub(r"v\d+$", "", new_id) and int(new_version[1]) > int(old_version[1]):
+        return f"arXiv 新版本 {new_id}"
+    old_level = existing.get("provenance", {}).get("evidence_level", "")
+    if old_level in {"abstract_only", "source_summary", "partial_article", "partial_full_text", "technical_article"} and candidate.get("pdf_url"):
+        return "由摘要/技术文章升级为论文全文候选"
+    old_code = str(old_analysis.get("code_url") or old_paper.get("code_url") or "")
+    from codex_research import url_identity
+    old_code_key = url_identity(old_code) if old_code else ""
+    old_artifact_keys = {url_identity(url) for url in (old_paper.get("artifact_urls") or [])}
+    new_artifact_keys = {url_identity(url) for url in (candidate.get("artifact_urls") or [])}
+    if new_artifact_keys - old_artifact_keys and not old_code:
+        return "发现此前未记录的官方代码/模型仓库"
+    if old_code_key and old_code_key not in new_artifact_keys and new_artifact_keys - old_artifact_keys:
+        return "发现新的官方项目/代码链接候选"
+    return ""
+
+
+def _frontmatter_value(value):
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except (json.JSONDecodeError, TypeError):
+        return value
+
+
+def document_history(root: Path, state: dict) -> list[dict]:
+    """Index existing cards too, including older cards absent from the run state."""
+    rows = [row for records in state.get("records", {}).values() for row in records]
+    represented = {str(Path(path)) for row in rows for path in row.get("paths", [])}
+    for path in (root / "docs").glob("**/*.md"):
+        relative = path.relative_to(root).as_posix()
+        if not re.match(r"docs/\d{6}/\d{2}/[^/]+\.md$", relative):
+            continue
+        if relative in represented or path.name in {"README.md", "_sidebar.md", "discovery.md"}:
+            continue
+        try:
+            content = path.read_text(encoding="utf-8")
+            if not content.startswith("---\n"):
+                continue
+            _, front, body = content.split("---", 2)
+            meta = yaml.safe_load(front) or {}
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        if not isinstance(meta, dict) or not meta.get("title"):
+            continue
+        paper_id = str(_frontmatter_value(meta.get("paper_id", "")) or "")
+        source_url = str(_frontmatter_value(meta.get("source_url", "")) or meta.get("pdf", "") or "")
+        pdf_url = str(meta.get("pdf", "") or "")
+        if not paper_id:
+            match = re.search(r"\d{4}\.\d{4,5}(?:v\d+)?", source_url + " " + pdf_url + " " + path.name)
+            web_id = re.match(r"(web-[a-f0-9]{16})-", path.name)
+            paper_id = match.group(0) if match else (web_id.group(1) if web_id else path.stem.split("-", 1)[0])
+        if not paper_id:
+            continue
+        urls = []
+        for key in ("discovery_urls_json", "artifact_urls_json"):
+            value = _frontmatter_value(meta.get(key, [])) or []
+            urls.extend([value] if isinstance(value, str) else value if isinstance(value, list) else [])
+        urls.extend(re.findall(r"https?://(?:www\.)?github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", body))
+        code_url = str(_frontmatter_value(meta.get("code_url", "")) or "")
+        if code_url:
+            urls.append(code_url)
+        date_match = re.match(r"docs/(\d{6})/(\d{2})/", relative)
+        record_date = date_match.group(1) + date_match.group(2) if date_match else ""
+        if not record_date:
+            continue
+        evidence_level = str(_frontmatter_value(meta.get("evidence_level", "unknown")) or "unknown")
+        if evidence_level == "unknown":
+            if "仅获得论文摘要" in body:
+                evidence_level = "abstract_only"
+            elif "论文部分全文" in body:
+                evidence_level = "partial_full_text"
+        route = Path(relative).relative_to("docs").with_suffix("").as_posix()
+        raw_tags = _frontmatter_value(meta.get("tags", [])) or []
+        if isinstance(raw_tags, str):
+            raw_tags = [raw_tags]
+        llm_tags = [str(tag) for tag in raw_tags if str(tag).startswith("query:")]
+        rows.append({"paper": {"id": paper_id, "title": str(meta["title"]), "url": source_url,
+                               "pdf_url": pdf_url, "discovery_urls": list(dict.fromkeys(urls)),
+                               "artifact_urls": [url for url in urls if "github.com/" in url or "huggingface.co/" in url],
+                               "llm_tags": llm_tags, "research_role": "core"},
+                     "entry": {"paper_id": paper_id, "route": route, "title": str(meta["title"]),
+                               "section": "deep" if evidence_level == "full_text" else "quick",
+                               "tags": [{"kind": "paper", "label": str(tag).removeprefix("paper:")}
+                                        for tag in raw_tags if str(tag).startswith("paper:")],
+                               "score": meta.get("score"), "evidence": str(meta.get("evidence", ""))},
+                     "analysis": {"code_url": code_url, "code_status": str(meta.get("code_status", "")),
+                                 "tldr": str(meta.get("tldr", "")), "method": str(meta.get("method", "")),
+                                 "result": str(meta.get("result", ""))},
+                     "provenance": {"evidence_level": evidence_level}, "paths": [relative],
+                     "record_date": record_date, "_document_history": True})
+    return rows
+
+
 def research_candidates(root, client, state, now, seen, local, discovery_file=None):
     from codex_research import (load_profile, discover, normalize_candidate, verify_primary,
                                 PrimarySource, title_key)
@@ -606,15 +773,30 @@ def research_candidates(root, client, state, now, seen, local, discovery_file=No
     digest = hashlib.sha256(json.dumps(profile, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     checkpoint = state.get("last_research_at") if state.get("profile_digest") == digest else None
     start = datetime.fromisoformat(checkpoint) - timedelta(days=1) if checkpoint else now - timedelta(days=14)
-    known = [{"id": r["paper"]["id"], "title": r["paper"]["title"]}
-             for records in state["records"].values() for r in records]
+    known_rows = [dict(r, record_date=date) for date, records in state["records"].items() for r in records]
+    known = []
+    for row in known_rows[-160:]:
+        paper = row.get("paper", {})
+        analysis = row.get("analysis", {})
+        known.append({"id": paper.get("id", row.get("paper_id")), "title": paper.get("title", row.get("title")),
+                      "source_url": paper.get("url", ""),
+                      "project_urls": list(dict.fromkeys((paper.get("discovery_urls") or []) + (paper.get("artifact_urls") or []))),
+                      "code_url": analysis.get("code_url") or paper.get("code_url", ""),
+                      "evidence_level": row.get("provenance", {}).get("evidence_level", "unknown"),
+                      "record_date": row.get("record_date")})
+    day = now.astimezone(ZONE).strftime("%Y%m%d")
+    axis_plan = axis_rotation_plan(profile, state, day)
     if discovery_file:
         audit = read_json(Path(discovery_file), {})
         if not audit.get("actual_search_trace"):
             raise ValueError("导入的检索结果没有实际搜索记录。")
     else:
-        search_profile = dict(profile, previous_blind_spot_audit=state.get("next_research_questions", {}))
+        search_profile = dict(profile, previous_blind_spot_audit=state.get("next_research_questions", {}),
+                              axis_query_plan=axis_plan)
         audit = discover(client, search_profile, start, now, known)
+    audit["axis_query_plan"] = axis_plan
+    audit["primary_axes_searched"] = sorted(set(audit.get("primary_axes_searched", [])))
+    update_axis_rotation(profile, state, day, audit["primary_axes_searched"])
     atomic_json(local / "latest-discovery.json", audit)
     audit["leads"] = []
     audit["verification_failures"] = []
@@ -624,25 +806,76 @@ def research_candidates(root, client, state, now, seen, local, discovery_file=No
             candidates.append(normalize_candidate(raw))
         except ValueError as exc:
             audit["leads"].append(dict(raw, reason=str(exc)))
-    candidates = deduplicate(candidates + state["pending"] + state.get("discovery_retry", []), seen)
+    day_token = now.astimezone(ZONE).strftime("%Y%m%d")
+    retry_queue = state.get("discovery_retry", [])
+    ready_retries, deferred_retries = [], []
+    for candidate in retry_queue:
+        (ready_retries if not candidate.get("retry_after") or candidate["retry_after"] <= day_token else deferred_retries).append(candidate)
+    candidates = deduplicate(candidates + state["pending"] + ready_retries, set())
     known_titles = {title_key(p["title"]) for p in known}
     source = PrimarySource()
     verified = []
-    retry = []
+    retry = list(deferred_retries)
+    historical = document_history(root, state)
     for candidate in candidates:
-        if candidate["id"].startswith("web-") and title_key(candidate["title"]) in known_titles:
+        from codex_research import find_historical_match
+        existing = find_historical_match(candidate, historical)
+        if existing:
+            reason = lifecycle_upgrade_reason(candidate, existing)
+            if not reason:
+                continue
+            existing_date = existing.get("record_date") or next(
+                (date for date, rows in state.get("records", {}).items() if existing in rows), "")
+            if existing.get("_document_history") and existing_date:
+                state.setdefault("records", {}).setdefault(existing_date, []).append(existing)
+            candidate = dict(candidate, _lifecycle_update=True,
+                             _existing_record_date=existing_date,
+                             _existing_record_id=existing.get("paper", {}).get("id", ""),
+                             _lifecycle_update_reason=reason)
+        elif candidate["id"] in seen or (candidate["id"].startswith("web-") and title_key(candidate["title"]) in known_titles):
             continue
         try:
             paper = candidate if candidate.get("primary_verified") else verify_primary(candidate, source)
             verified.append(paper)
         except (requests.RequestException, ValueError, OSError) as exc:
             audit["verification_failures"].append({"title": candidate["title"], "source_url": candidate["url"], "reason": str(exc)})
-            retry.append({k: v for k, v in candidate.items() if not k.startswith("_")})
+            attempt = int(candidate.get("verification_attempts", 0)) + 1
+            retry_candidate = {k: v for k, v in candidate.items() if not k.startswith("_")}
+            retry_candidate.update({"verification_attempts": attempt,
+                                    "retry_after": (now.astimezone(ZONE).date() + timedelta(days=min(7, 2 ** min(attempt, 3)))).strftime("%Y%m%d")})
+            retry.append(retry_candidate)
     state["discovery_retry"] = retry
-    verified = deduplicate(verified, seen)
+    verified = deduplicate(verified, set())
     print(f"[RESEARCH] {len(audit['candidates'])} discovered, {len(verified)} primary-verified; "
           f"{len(audit['leads'])} leads, {len(retry)} inaccessible/unverified", flush=True)
     return profile, digest, verified, audit
+
+
+def assign_daily_tiers(papers: list[dict], profile: dict) -> list[dict]:
+    policy = profile.get("selection_policy", {})
+    max_priority = max(0, int(policy.get("priority_reading_daily_max", 4)))
+    total_floor = float(policy.get("priority_reading_min_score", 7.5))
+    quality_floor = float(policy.get("priority_reading_min_quality", 7.0))
+    inspiration_floor = float(policy.get("priority_reading_min_inspiration", 7.0))
+    intake_floor = float(policy.get("intake_min_score", 6.0))
+    eligible = [paper for paper in papers if paper.get("recommendation") in ("strong", "worth_reading")
+                and float(paper.get("llm_score", 0)) >= intake_floor]
+    eligible.sort(key=lambda paper: (float(paper.get("llm_score", 0)),
+                                     float(paper.get("score_components", {}).get("research_quality", 0)),
+                                     float(paper.get("score_components", {}).get("method_inspiration", 0))), reverse=True)
+    priority = [paper for paper in eligible
+                if float(paper.get("llm_score", 0)) >= total_floor
+                and float(paper.get("score_components", {}).get("research_quality", 0)) >= quality_floor
+                and float(paper.get("score_components", {}).get("method_inspiration", 0)) >= inspiration_floor][:max_priority]
+    priority_ids = {paper["id"] for paper in priority}
+    for rank, paper in enumerate(priority, 1):
+        paper["intake_tier"] = "priority_reading"
+        paper["priority_rank"] = rank
+    for paper in eligible:
+        if paper["id"] not in priority_ids:
+            paper["intake_tier"] = "regular_intake"
+            paper.pop("priority_rank", None)
+    return eligible
 
 
 def run(args) -> dict:
@@ -681,7 +914,7 @@ def run(args) -> dict:
             candidates.extend(batch)
         candidates = deduplicate(candidates + state["pending"], seen)
         profile_digest = hashlib.sha256(json.dumps(interests, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    candidates = deduplicate(candidates, seen)
+    candidates = deduplicate(candidates, set() if mode == "agent" else seen)
     raw_path = local / f"{day}-candidates.json"
     atomic_json(raw_path, {"start": start.isoformat(), "end": now.isoformat(), "papers": candidates})
     prior_ranked = {p["id"]: p for p in state["pending"]} if state.get("profile_digest") == profile_digest else {}
@@ -689,7 +922,7 @@ def run(args) -> dict:
     unranked = []
     for candidate in candidates:
         previous = prior_ranked.get(candidate["id"])
-        if previous and all(previous.get(key) == candidate.get(key) for key in ("title", "abstract")):
+        if previous and not candidate.get("_lifecycle_update") and all(previous.get(key) == candidate.get(key) for key in ("title", "abstract")):
             reusable.append(previous)
         else:
             unranked.append(candidate)
@@ -697,11 +930,11 @@ def run(args) -> dict:
         from codex_research import select_research
         ranked = sorted(reusable + select_research(client, unranked, profile),
                         key=lambda p: (p.get("recommendation") == "strong", p["llm_score"], p["updated"]), reverse=True)
+        pending = assign_daily_tiers(ranked, profile)
     else:
         ranked = sorted(reusable + rank_papers(client, unranked, interests), key=lambda p: (p["llm_score"], p["updated"], p["id"]), reverse=True)
+        pending = [p for p in ranked if p["llm_score"] >= args.min_score]
     state["profile_digest"] = profile_digest
-    pending = ([p for p in ranked if p.get("recommendation") in ("strong", "worth_reading")] if mode == "agent"
-               else [p for p in ranked if p["llm_score"] >= args.min_score])
     state["pending"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in pending]
     # The fetch cursor advances only once every retrieved candidate was successfully assessed.
     state["last_retrieved_at"] = now.isoformat()
@@ -713,6 +946,8 @@ def run(args) -> dict:
     records = state["records"].setdefault(day, [])
     slots = len(pending) if args.max_papers is None else max(0, args.max_papers - len(records))
     failures = []
+    lifecycle_updated_paths = []
+    lifecycle_update_events = []
     stopped_reason = ""
     for paper in pending[:slots]:
         print(f"[READ] {paper['id']} {paper['title']}", flush=True)
@@ -739,12 +974,30 @@ def run(args) -> dict:
             # still publish completed work, instead of discarding the entire day's output.
             stopped_reason = str(exc)
             break
-        record = write_paper(renderer, root, day, paper, analysis, evidence)
-        records.append(record)
+        existing_record = None
+        if paper.get("_lifecycle_update"):
+            existing_date = paper.get("_existing_record_date", "")
+            existing_record = next((row for row in state.get("records", {}).get(existing_date, [])
+                                    if row.get("paper", {}).get("id") == paper.get("_existing_record_id")), None)
+            if not existing_record:
+                raise RuntimeError(f"历史论文卡片状态已变化，拒绝重复写入：{paper['title']}")
+        record = write_paper(renderer, root, day, paper, analysis, evidence, existing_record=existing_record)
+        if existing_record:
+            prior_date_records = state["records"][paper["_existing_record_date"]]
+            index = prior_date_records.index(existing_record)
+            prior_date_records[index] = record
+            lifecycle_updated_paths.extend(record["paths"])
+            lifecycle_update_events.append({"paper_id": paper["id"], "title": paper["title"],
+                                            "date": paper["_existing_record_date"],
+                                            "reason": paper.get("_lifecycle_update_reason", ""),
+                                            "path": record["paths"][0]})
+        else:
+            records.append(record)
         state["seen"] = sorted(set(state["seen"]) | {paper["id"]})
-        state["pending"] = [p for p in state["pending"] if p["id"] != paper["id"]]
+        from codex_research import base_id
+        state["pending"] = [p for p in state["pending"] if base_id(p["id"]) != base_id(paper["id"])]
         atomic_json(root / STATE_PATH, state)
-        save_manifest(root, [str(STATE_PATH)] + [p for r in records for p in r["paths"]])
+        save_manifest(root, [str(STATE_PATH)] + [p for r in records for p in r["paths"]] + lifecycle_updated_paths)
         if evidence["error"]:
             failures.append({"paper_id": paper["id"], "error": evidence["error"]})
     prior_manifest = read_json(local / "checkpoint-files.json", {})
@@ -752,6 +1005,7 @@ def run(args) -> dict:
     paths = [str(STATE_PATH)] + prior_paths
     for record in records:
         paths.extend(record["paths"])
+    paths.extend(lifecycle_updated_paths)
     report_path = Path("archive/codex_daily") / f"{day}.json"
     day_dir = Path("docs") / day[:6] / day[6:]
     expected = paths + [str(day_dir / n) for n in ("_daily_state.json", "README.md", "papers.meta.json")]
@@ -765,7 +1019,7 @@ def run(args) -> dict:
     if not fallback and not records and failures:
         fallback = f"检索已完成，{len(state['pending'])} 项候选待正文核验；未将仅摘要材料作为精读入库。"
     try:
-        prior_days = {match[1] + match[2] for p in prior_paths
+        prior_days = {match[1] + match[2] for p in prior_paths + lifecycle_updated_paths
                       if (match := re.match(r"docs/(\d{6})/(\d{2})/", p)) and match[1] + match[2] != day}
         for previous_day in sorted(prior_days):
             if state["records"].get(previous_day):
@@ -785,6 +1039,10 @@ def run(args) -> dict:
               "reasoning_effort": client.reasoning_effort,
               "retrieved_candidates": len(candidates),
               "completed_today": len(records), "pending": len(state["pending"]),
+              "priority_reading_today": sum(p.get("intake_tier") == "priority_reading" for p in pending),
+              "regular_intake_today": sum(p.get("intake_tier") == "regular_intake" for p in pending),
+              "lifecycle_updates": lifecycle_update_events,
+              "axis_query_rotation": state.get("axis_query_rotation", {}),
               "full_text": sum(r["provenance"]["evidence_level"] == "full_text" for r in records),
               "technical_articles": sum(r["provenance"]["evidence_level"] == "technical_article" for r in records),
               "daily_limit": args.max_papers, "stopped_reason": stopped_reason,
