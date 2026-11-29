@@ -3416,6 +3416,31 @@ window.$docsify = {
       const renderPaperFromMeta = (meta) => {
         if (!meta) return '';
 
+        // 老页面仅有检索轴 tags；映射为受控领域词表供读者查看。
+        const publicTagFallback = {
+          driving: 'Autonomous Driving', robotics: 'Robotics',
+          representation_geometry: 'Computer Vision', generative_dynamics: 'World Models',
+          action_realtime: 'Planning and Control', reasoning_causality: 'AI Reasoning',
+          memory_adaptation_agents: 'AI Agents', rl_data_rewards: 'Reinforcement Learning',
+          evaluation_science: 'Benchmarking',
+        };
+        const publicTagSet = new Set([
+          'Autonomous Driving', 'Robotics', 'Embodied AI', 'Robot Manipulation',
+          'Robot Navigation', 'Robot Localization', 'Visual Localization', 'SLAM',
+          'Computer Vision', '3D Gaussian Splatting', 'Vision-Language Models',
+          'Vision-Language-Action Models', 'World Models', 'Reinforcement Learning',
+          'Generative Models', 'Planning and Control', 'Representation Learning',
+          'AI Agents', 'AI Reasoning', 'Benchmarking',
+        ]);
+        const displayTags = Array.isArray(meta.display_tags) && meta.display_tags.length
+          ? meta.display_tags.filter(tag => publicTagSet.has(String(tag))).slice(0, 3).map(tag => `paper:${tag}`)
+          : (Array.isArray(meta.tags) ? meta.tags : []).map(tag => {
+            const raw = String(tag || '');
+            const label = raw.includes(':') ? raw.split(':').slice(1).join(':') : raw;
+            const normalized = publicTagFallback[label] || (publicTagSet.has(label) ? label : '');
+            return normalized ? `paper:${normalized}` : '';
+          }).filter(Boolean).filter((tag, index, all) => all.indexOf(tag) === index).slice(0, 3);
+
         // 解析标签，生成带颜色的 HTML
         const renderTags = (tags) => {
           if (!tags || !tags.length) return '';
@@ -3472,8 +3497,8 @@ window.$docsify = {
         lines.push('</div>');
         lines.push('<div class="paper-hero-actions">');
         lines.push('<div class="paper-hero-signals">');
-        if (meta.tags && meta.tags.length) {
-          lines.push(`<span class="paper-hero-tags">${renderTags(meta.tags)}</span>`);
+        if (displayTags.length) {
+          lines.push(`<span class="paper-hero-tags">${renderTags(displayTags)}</span>`);
         }
         if (meta.score !== undefined && meta.score !== null) {
           lines.push(`<span class="paper-hero-score">Score <strong>${escapeHtml(String(meta.score))}</strong></span>`);

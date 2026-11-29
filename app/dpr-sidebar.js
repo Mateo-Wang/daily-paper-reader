@@ -85,12 +85,30 @@
   }
   function tagsHtml(tags) {
     if (!Array.isArray(tags) || !tags.length) return '';
-    return tags
-      .map(function (t) {
-        if (!t || typeof t !== 'object') return '';
-        var kind = String(t.kind || 'query');
-        var label = String(t.label || '');
-        if (!label) return '';
+    var axisLabels = {
+      driving: 'Autonomous Driving', robotics: 'Robotics',
+      representation_geometry: 'Computer Vision', generative_dynamics: 'World Models',
+      action_realtime: 'Planning and Control', reasoning_causality: 'AI Reasoning',
+      memory_adaptation_agents: 'AI Agents', rl_data_rewards: 'Reinforcement Learning',
+      evaluation_science: 'Benchmarking',
+    };
+    var allowed = {
+      'Autonomous Driving': 1, Robotics: 1, 'Embodied AI': 1, 'Robot Manipulation': 1,
+      'Robot Navigation': 1, 'Robot Localization': 1, 'Visual Localization': 1, SLAM: 1,
+      'Computer Vision': 1, '3D Gaussian Splatting': 1, 'Vision-Language Models': 1,
+      'Vision-Language-Action Models': 1, 'World Models': 1, 'Reinforcement Learning': 1,
+      'Generative Models': 1, 'Planning and Control': 1, 'Representation Learning': 1,
+      'AI Agents': 1, 'AI Reasoning': 1, Benchmarking: 1,
+    };
+    var labels = [];
+    tags.forEach(function (t) {
+      var label = String(t && t.label || '').trim();
+      label = axisLabels[label] || (allowed[label] ? label : '');
+      if (label && labels.indexOf(label) === -1 && labels.length < 3) labels.push(label);
+    });
+    return labels
+      .map(function (label) {
+        var kind = 'paper';
         return '<span class="dpr-sidebar-paper-tag dpr-sidebar-paper-tag-' + safeAttr(kind) + '">' + safeText(label) + '</span>';
       })
       .join('');
@@ -761,10 +779,26 @@
   }
 
   function paperTagLabels(paper) {
+    var axisLabels = {
+      driving: 'Autonomous Driving', robotics: 'Robotics',
+      representation_geometry: 'Computer Vision', generative_dynamics: 'World Models',
+      action_realtime: 'Planning and Control', reasoning_causality: 'AI Reasoning',
+      memory_adaptation_agents: 'AI Agents', rl_data_rewards: 'Reinforcement Learning',
+      evaluation_science: 'Benchmarking',
+    };
+    var allowed = {
+      'Autonomous Driving': 1, Robotics: 1, 'Embodied AI': 1, 'Robot Manipulation': 1,
+      'Robot Navigation': 1, 'Robot Localization': 1, 'Visual Localization': 1, SLAM: 1,
+      'Computer Vision': 1, '3D Gaussian Splatting': 1, 'Vision-Language Models': 1,
+      'Vision-Language-Action Models': 1, 'World Models': 1, 'Reinforcement Learning': 1,
+      'Generative Models': 1, 'Planning and Control': 1, 'Representation Learning': 1,
+      'AI Agents': 1, 'AI Reasoning': 1, Benchmarking: 1,
+    };
     var out = [];
     (paper && paper.tags || []).forEach(function (tag) {
       var label = tag && String(tag.label || '').trim();
-      if (label && out.indexOf(label) === -1) out.push(label);
+      label = axisLabels[label] || label;
+      if (allowed[label] && out.indexOf(label) === -1) out.push(label);
     });
     return out.length ? out : ['未标注'];
   }

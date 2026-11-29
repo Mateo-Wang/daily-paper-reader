@@ -768,30 +768,38 @@ def build_glance_fallback(paper: Dict[str, Any]) -> str:
     )
 
 
+PUBLIC_TAG_AXIS_MAP = {
+    "driving": "Autonomous Driving", "robotics": "Robotics",
+    "representation_geometry": "Computer Vision", "generative_dynamics": "World Models",
+    "action_realtime": "Planning and Control", "reasoning_causality": "AI Reasoning",
+    "memory_adaptation_agents": "AI Agents", "rl_data_rewards": "Reinforcement Learning",
+    "evaluation_science": "Benchmarking",
+}
+PUBLIC_TAGS = {
+    "Autonomous Driving", "Robotics", "Embodied AI", "Robot Manipulation", "Robot Navigation",
+    "Robot Localization", "Visual Localization", "SLAM", "Computer Vision", "3D Gaussian Splatting",
+    "Vision-Language Models", "Vision-Language-Action Models", "World Models", "Reinforcement Learning",
+    "Generative Models", "Planning and Control", "Representation Learning", "AI Agents", "AI Reasoning", "Benchmarking",
+}
+
+
+def public_display_tags(llm_tags: List[str]) -> List[str]:
+    tags: List[str] = []
+    for raw in llm_tags:
+        kind, label = split_sidebar_tag(str(raw).strip())
+        label = (label or "").strip()
+        label = PUBLIC_TAG_AXIS_MAP.get(label, label if label in PUBLIC_TAGS else "")
+        if label and label not in tags:
+            tags.append(label)
+        if len(tags) == 3:
+            break
+    return tags
+
+
 def build_tags_html(section: str, llm_tags: List[str]) -> str:
     tags_html: List[str] = []
-    # 新链路按 query 标签展示；历史 keyword:* 统一折叠为 query:*，避免重复。
-    seen = set()
-    for tag in llm_tags:
-        raw = str(tag).strip()
-        if not raw:
-            continue
-        kind, label = split_sidebar_tag(raw)
-        if kind == "keyword":
-            kind = "query"
-        label = (label or "").strip()
-        if not label:
-            continue
-        dedup_key = f"{kind}:{label}"
-        if dedup_key in seen:
-            continue
-        seen.add(dedup_key)
-
-        # 前台主标签统一使用 query（蓝色），paper 为预留类型。
-        css = {
-            "query": "tag-blue",
-            "paper": "tag-pink",
-        }.get(kind, "tag-pink")
+    for label in public_display_tags(llm_tags):
+        css = "tag-pink"
         tags_html.append(
             f'<span class="tag-label {css}">{html.escape(label)}</span>'
         )
@@ -1608,6 +1616,9 @@ def build_markdown_content(
     if tags_list:
         # 保留完整的 kind:label 格式，前端渲染时再处理
         lines.append(f"tags: [{', '.join(yaml_escape_value(t) for t in tags_list)}]")
+    display_tags = [str(tag).strip() for tag in (paper.get("display_tags") or []) if str(tag).strip()][:3]
+    if display_tags:
+        lines.append(f"display_tags: {json.dumps(display_tags, ensure_ascii=False)}")
     if score is not None:
         lines.append(f"score: {score}")
     if evidence:
@@ -1650,26 +1661,9 @@ def build_markdown_content(
 
 def build_tags_list(section: str, llm_tags: List[str]) -> List[str]:
     """
-    构建标签列表，保留 kind:label 格式。
+    构建面向读者的受控领域标签列表。
     """
-    tags: List[str] = []
-    seen = set()
-    for tag in llm_tags:
-        raw = str(tag).strip()
-        if not raw:
-            continue
-        kind, label = split_sidebar_tag(raw)
-        if kind == "keyword":
-            kind = "query"
-        label = (label or "").strip()
-        if not label:
-            continue
-        dedup_key = f"{kind}:{label}"
-        if dedup_key in seen:
-            continue
-        seen.add(dedup_key)
-        tags.append(dedup_key)
-    return tags
+    return [f"paper:{label}" for label in public_display_tags(llm_tags)]
 
 
 def process_paper(
@@ -2580,6 +2574,17 @@ def _parse_generated_md_to_meta(
     # tags：优先 front matter tags，次选旧式 HTML
     tags_typed: List[Dict[str, str]] = []
     raw_tags = fm_meta.get("tags") if "tags" in fm_meta else fm_meta.get("Tags")
+    raw_display_tags = fm_meta.get("display_tags") if "display_tags" in fm_meta else fm_meta.get("Display_Tags")
+    if isinstance(raw_display_tags, list):
+        display_tags = [str(tag).strip() for tag in raw_display_tags if str(tag).strip()][:3]
+    elif isinstance(raw_display_tags, str):
+        candidate_display_tags = raw_display_tags.strip()
+        if candidate_display_tags.startswith("[") and candidate_display_tags.endswith("]"):
+            display_tags = [tag.strip() for tag in _parse_simple_yaml_list(candidate_display_tags) if tag.strip()][:3]
+        else:
+            display_tags = [tag.strip() for tag in re.split(r",|，", candidate_display_tags) if tag.strip()][:3]
+    else:
+        display_tags = []
     if isinstance(raw_tags, list):
         tag_items = [str(i).strip() for i in raw_tags if str(i).strip()]
     elif isinstance(raw_tags, str):
@@ -2698,6 +2703,7 @@ def _parse_generated_md_to_meta(
         "evidence": str(evidence_value or "").strip(),
         "tldr": str(tldr_value or "").strip(),
         "tags": ", ".join(tags_compact),
+        "display_tags": display_tags,
         "abstract_en": abstract_en,
         "source": paper_source_value,
         "selection_source": src_value,
