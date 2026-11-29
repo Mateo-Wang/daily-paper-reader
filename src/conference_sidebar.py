@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Tuple
 
+from paper_analysis_prompt import is_current_analysis_format
+
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_SIDEBAR_PATH = ROOT_DIR / "docs" / "_sidebar.md"
@@ -288,39 +290,10 @@ def build_conference_summary_lines(
     link: str,
 ) -> List[str]:
     deep_summary = norm_text(ranked_item.get("_deep_summary"))
-    if deep_summary:
+    if is_current_analysis_format(deep_summary):
         return ["---", "", "## 论文详细总结（自动生成）", "", deep_summary.rstrip(), ""]
-
-    evidence = get_evidence(ranked_item)
-    tldr = get_tldr(ranked_item)
-    query_text = norm_text(ranked_item.get("matched_query_text"))
-    abstract = norm_text(paper.get("abstract"))
-    source = norm_text(paper.get("source"))
-
-    lines = [
-        "---",
-        "",
-        "## 论文详细总结（自动生成）",
-        "",
-        "### 1. 检索相关性",
-        ensure_sentence(evidence or "该论文由会议检索链路召回，具体相关性可结合检索需求和原文进一步判断"),
-        "",
-        "### 2. 核心内容",
-        ensure_sentence(tldr or first_sentence(abstract) or "核心内容请参考摘要与 OpenReview 原文"),
-        "",
-        "### 3. 对应检索需求",
-        ensure_sentence(query_text or "当前结果未记录具体命中的检索需求"),
-        "",
-        "### 4. 来源与原文",
-    ]
-    if source:
-        lines.append(f"- Source：{source}")
-    if link:
-        lines.append(f"- OpenReview：[{link}]({link})")
-    if not source and not link:
-        lines.append("- 来源信息未记录。")
-    lines.append("")
-    return lines
+    # 没有通过六节格式校验的总结时不写入旧式占位总结；生成流程会重试精读。
+    return []
 
 
 def load_json(path: Path) -> Dict[str, Any]:
@@ -416,12 +389,7 @@ def ensure_conference_media(
 
 
 def is_generated_deep_summary(text: str) -> bool:
-    summary = norm_text(text)
-    if not summary:
-        return False
-    if "### 1. 检索相关性" in summary[:500] and "### 4. 来源与原文" in summary[:1500]:
-        return False
-    return "（完）" in summary or "## " in summary or "### " in summary or len(summary) > 600
+    return is_current_analysis_format(norm_text(text))
 
 
 def collect_ranked_ids(data: Dict[str, Any], limit: int, min_score: float = CONFERENCE_DISPLAY_MIN_SCORE) -> List[Dict[str, Any]]:
