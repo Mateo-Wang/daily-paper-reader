@@ -3512,11 +3512,13 @@ window.$docsify = {
         const codeStatus = String(meta.code_status || '论文未说明').trim();
         const codeUrl = String(meta.code_url || '').trim();
         let codeLink = '';
-        try {
-          const parsedCodeUrl = new URL(codeUrl, window.location.href);
-          if (/^https?:$/.test(parsedCodeUrl.protocol)) codeLink = parsedCodeUrl.href;
-        } catch {
-          codeLink = '';
+        if (codeUrl) {
+          try {
+            const parsedCodeUrl = new URL(codeUrl, window.location.href);
+            if (/^https?:$/.test(parsedCodeUrl.protocol)) codeLink = parsedCodeUrl.href;
+          } catch {
+            codeLink = '';
+          }
         }
         lines.push(`<p><strong>代码开源</strong>: ${escapeHtml(codeStatus)}${codeLink ? ` · <a href="${escapeHtml(codeLink)}" target="_blank" rel="noopener noreferrer">项目链接</a>` : ''}</p>`);
         lines.push('</div>');
