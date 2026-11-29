@@ -53,12 +53,14 @@ def test_primary_metadata_beats_model_date_and_resolves_paper_pdf():
     candidate = research.normalize_candidate(raw_candidate())
     html = ('<html><head><meta name="citation_title" content="Memory without labels">'
             '<meta name="citation_author" content="Actual Author">'
+            '<meta name="citation_author_institution" content="MIT CSAIL">'
             '<meta name="citation_pdf_url" content="https://arxiv.org/pdf/2611.12345v2">'
             '<meta name="citation_publication_date" content="2026/11/26"></head><body><article>'
             + 'The memory mechanism uses a recurrent state. ' * 60 + '</article></body></html>')
     response = SimpleNamespace(content=html.encode(), url=candidate["url"])
     verified = research.verify_primary(candidate, SimpleNamespace(get=lambda url: response))
     assert verified["authors"] == ["Actual Author"] and verified["published"] == "2026-11-26"
+    assert verified["affiliations"] == ["MIT CSAIL"]
     assert verified["id"] == "2611.12345v2"
     assert research.article_evidence(verified, None)["level"] == "technical_article"
 

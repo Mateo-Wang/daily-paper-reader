@@ -23,7 +23,9 @@ def paper(pid="2611.12345v1"):
 
 
 def analysis():
-    return {key: "基于论文提供的证据。" for key in daily.ANALYSIS_SCHEMA["required"]}
+    result = {key: "基于论文提供的证据。" for key in daily.ANALYSIS_SCHEMA["required"]}
+    result["affiliations"] = ["1SenseTime Research", "Nanyang Technological University", "SenseTime Research"]
+    return result
 
 
 class FakeClient:
@@ -142,7 +144,10 @@ def test_run_daily_cap_accumulation_and_frontend_metadata(monkeypatch, tmp_path)
     assert index["count"] == 2 and index["errors"] == []
     assert (tmp_path / "docs/README.md").read_text().count('class="dpr-home-dashboard-grid"') == 1
     assert len(list((tmp_path / "docs").glob("**/2611*.md"))) == 2
-    assert "query:driving" in next((tmp_path / "docs").glob("**/2611*.md")).read_text()
+    first_md = next((tmp_path / "docs").glob("**/2611*.md")).read_text()
+    assert "query:driving" in first_md
+    assert 'affiliations: ["SenseTime Research", "Nanyang Technological University"]' in first_md
+    assert index["papers"][0]["affiliations"] == ["SenseTime Research", "Nanyang Technological University"]
 
 
 def init_git(tmp_path):

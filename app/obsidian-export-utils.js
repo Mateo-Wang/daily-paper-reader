@@ -206,6 +206,11 @@
     const meta = parsed.meta || {};
     const title = normalizeText(meta.title) || normalizeText(meta.title_zh) || normalizeText(paperId) || 'Untitled paper';
     const titleZh = normalizeText(meta.title_zh);
+    const affiliations = Array.isArray(meta.affiliations)
+      ? meta.affiliations.map(normalizeText).filter(Boolean)
+      : (normalizeText(meta.affiliations).startsWith('[')
+        ? asStringArray(meta.affiliations)
+        : normalizeText(meta.affiliations).split(/[;；\n]+/).map(normalizeText).filter(Boolean));
     const tags = asStringArray(meta.tags);
     const folder = resolveFolder(meta);
     const sourceBlocks = splitSourceBlocks(parsed.body);
@@ -219,6 +224,7 @@
       `title: ${yamlValue(title)}`,
       `title_zh: ${yamlValue(titleZh)}`,
       `authors: ${yamlValue(meta.authors)}`,
+      ...(affiliations.length ? [`affiliations: ${yamlValue(affiliations.join(' · '))}`] : []),
       `date: ${yamlValue(meta.date)}`,
       `source: ${yamlValue(meta.source)}`,
       `score: ${yamlValue(meta.score)}`,

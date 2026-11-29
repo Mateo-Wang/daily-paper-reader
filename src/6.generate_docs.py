@@ -1537,6 +1537,13 @@ def build_markdown_content(
     """
     title = (paper.get("title") or "").strip()
     authors = paper.get("authors") or []
+    raw_affiliations = paper.get("affiliations") or []
+    if isinstance(raw_affiliations, str):
+        affiliations_list = [a.strip() for a in re.split(r"[;；\n]+", raw_affiliations) if a.strip()]
+    elif isinstance(raw_affiliations, (list, tuple)):
+        affiliations_list = list(dict.fromkeys(str(a).strip() for a in raw_affiliations if str(a).strip()))
+    else:
+        affiliations_list = []
     published = str(paper.get("published") or "").strip()
     if published:
         published = published[:10]
@@ -1589,6 +1596,8 @@ def build_markdown_content(
     if zh_title:
         lines.append(f"title_zh: {yaml_escape_value(zh_title)}")
     lines.append(f"authors: {yaml_escape_value(', '.join(authors) if authors else 'Unknown')}")
+    if affiliations_list:
+        lines.append(f"affiliations: {json.dumps(affiliations_list, ensure_ascii=False)}")
     lines.append(f"date: {yaml_escape_value(published or 'Unknown')}")
     if pdf_url:
         lines.append(f"pdf: {yaml_escape_value(pdf_url)}")
@@ -2623,6 +2632,22 @@ def _parse_generated_md_to_meta(
     else:
         authors_line = legacy_meta.get("authors", "")
 
+    raw_affiliations = (
+        fm_meta.get("affiliations")
+        if "affiliations" in fm_meta
+        else fm_meta.get("Affiliations")
+    )
+    if isinstance(raw_affiliations, list):
+        affiliations_list = list(dict.fromkeys(str(i).strip() for i in raw_affiliations if str(i).strip()))
+    elif isinstance(raw_affiliations, str):
+        candidate = raw_affiliations.strip()
+        if candidate.startswith("[") and candidate.endswith("]"):
+            affiliations_list = _parse_simple_yaml_list(candidate)
+        else:
+            affiliations_list = [a.strip() for a in re.split(r"[;；\n]+", candidate) if a.strip()]
+    else:
+        affiliations_list = []
+
     # 日期、PDF、分数、Evidence、TLDR：front matter 优先，次选旧式 meta
     def _fallback_meta(*names: str) -> str:
         for name in names:
@@ -2657,6 +2682,7 @@ def _parse_generated_md_to_meta(
         "section": section,
         "title_en": title_en,
         "authors": authors_line,
+        "affiliations": affiliations_list,
         "date": str(date_value or "").strip(),
         "pdf": str(pdf_value or "").strip(),
         "score": str(score_value or "").strip(),

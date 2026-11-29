@@ -99,6 +99,27 @@ class GenerateDocsMetaParseTest(unittest.TestCase):
             self.assertEqual(item["source"], "biorxiv")
             self.assertEqual(item["selection_source"], "fresh_fetch")
 
+    def test_build_and_parse_affiliations_front_matter(self):
+        paper = {
+            "title": "Affiliation Test",
+            "authors": ["Alice", "Bob"],
+            "affiliations": ["SenseTime Research, Singapore", "Nanyang Technological University"],
+            "published": "2026-11-28",
+            "pdf_url": "https://arxiv.org/pdf/2611.99999v1",
+            "abstract": "Abstract body.",
+            "source": "arxiv",
+        }
+        md = self.mod.build_markdown_content(paper, "deep", "测试标题", "测试摘要", ["query:driving"])
+        self.assertIn('affiliations: ["SenseTime Research, Singapore", "Nanyang Technological University"]', md)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "paper.md"
+            path.write_text(md, encoding="utf-8")
+            item = self.mod._parse_generated_md_to_meta(str(path), "pid", "deep")
+            self.assertEqual(
+                item["affiliations"],
+                ["SenseTime Research, Singapore", "Nanyang Technological University"],
+            )
+
     def test_extract_sidebar_tags_hides_composite_suffix(self):
         paper = {
             "llm_score": 8.0,

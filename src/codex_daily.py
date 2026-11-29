@@ -49,9 +49,33 @@ RANK_SCHEMA = object_schema({"papers": {"type": "array", "items": object_schema(
     "tags": {"type": "array", "items": {"type": "string"}},
     "reason": {"type": "string"},
 })}})
-ANALYSIS_SCHEMA = object_schema({key: {"type": "string"} for key in (
-    "title_zh", "abstract_zh", "tldr", "motivation", "method", "result", "conclusion",
-    "detailed_markdown")})
+ANALYSIS_SCHEMA = object_schema({
+    **{key: {"type": "string"} for key in (
+        "title_zh", "abstract_zh", "tldr", "motivation", "method", "result", "conclusion",
+        "detailed_markdown")},
+    "affiliations": {"type": "array", "items": {"type": "string"}},
+})
+
+
+def normalize_affiliations(value: Any) -> list[str]:
+    if isinstance(value, str):
+        items = re.split(r"[;；\n]+", value)
+    elif isinstance(value, (list, tuple)):
+        items = [str(item) for item in value]
+    else:
+        return []
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        cleaned = re.sub(r"^[\d*†‡§¶#\s.,:：-]+", "", raw.strip()).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        if not cleaned or cleaned.lower() in ("unknown", "n/a", "none", "未说明", "未知"):
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            result.append(cleaned)
+    return result
 BRIEF_SCHEMA = object_schema({"summary": {"type": "string"}})
 
 
@@ -260,9 +284,13 @@ def full_text(source: ArxivSource, paper: dict, cache_dir: Path, max_chars: int 
 
 def analyze(client: CodexClient, paper: dict, evidence: dict) -> dict:
     metadata = {key: paper[key] for key in ("id", "title", "abstract", "authors", "published", "url", "pdf_url")}
+    if paper.get("affiliations"):
+        metadata["affiliations"] = normalize_affiliations(paper.get("affiliations"))
     return client.structured(
         "你是自动驾驶与机器人研究员。用中文分析这篇论文，保持技术准确，区分作者主张与自己的判断。"
         "title_zh 为译名，abstract_zh 为摘要翻译，tldr 约100字，motivation/method/result/conclusion 各一段。"
+        "affiliations 提取正文或首页明确写出的作者所属机构列表（去重、去掉上标数字与邮箱，保留常见标准机构名；"
+        "正文未写明时返回空数组 []，禁止猜测或编造）。"
         "detailed_markdown 按下面章节写：1 具体痛点与系统位置；2 数据/信息流与关键计算；"
         "3 核心公式及大白话直觉；4 实验设置、结果与口径审计；5 与邻近路线的本质区别；"
         "6 消融、反例与证据充分性；7 资源、代码与复现状态；8 局限与未解问题；9 可迁移机制与受控实验设想。"
@@ -301,7 +329,11 @@ def load_renderer(root: Path):
 
 
 def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evidence: dict) -> dict:
-    paper = dict(paper, llm_tldr_cn=analysis["tldr"])
+    affiliations = (
+        normalize_affiliations(analysis.get("affiliations"))
+        or normalize_affiliations(paper.get("affiliations"))
+    )
+    paper = dict(paper, llm_tldr_cn=analysis["tldr"], affiliations=affiliations)
     paper["_glance_overview"] = "\n".join(f"**{label}**：{analysis[field]} " + chr(92) for label, field in (("TLDR", "tldr"), ("Motivation", "motivation"), ("Method", "method"),
                        ("Result", "result"), ("Conclusion", "conclusion")))
     # Short stable slugs also keep asset names below filesystem byte limits.

@@ -752,6 +752,7 @@ window.$docsify = {
               ...fallbackArray(frontmatterPaperMeta.evidence, 'Evidence'),
               ...fallbackArray(frontmatterPaperMeta.tldr, 'TLDR'),
               ...fallbackArray(frontmatterPaperMeta.authors, 'Authors'),
+              ...fallbackArray(frontmatterPaperMeta.affiliations, 'Affiliations'),
               ...fallbackArray(frontmatterPaperMeta.date, 'Date'),
               ...fallbackArray(frontmatterPaperMeta.pdf, 'PDF'),
               ...fallbackArray(frontmatterPaperMeta.tags, 'Tags'),
@@ -1406,6 +1407,10 @@ window.$docsify = {
         }
         parts.push('');
         if (safeMeta.authors) parts.push(`- **Authors**: ${String(safeMeta.authors).trim()}`);
+        const shareAffiliations = Array.isArray(safeMeta.affiliations)
+          ? safeMeta.affiliations.map((item) => String(item || '').trim()).filter(Boolean).join(' · ')
+          : String(safeMeta.affiliations || '').trim();
+        if (shareAffiliations) parts.push(`- **Affiliations**: ${shareAffiliations}`);
         if (safeMeta.source) parts.push(`- **Source**: ${String(safeMeta.source).trim()}`);
         if (safeMeta.date) parts.push(`- **Date**: ${String(safeMeta.date).trim()}`);
         if (safeMeta.pdf) parts.push(`- **PDF**: ${String(safeMeta.pdf).trim()}`);
@@ -3525,6 +3530,15 @@ window.$docsify = {
         // 右侧：基本信息
         lines.push('<div class="paper-meta-right">');
         lines.push(`<p><strong>作者</strong>: ${escapeHtml(meta.authors || 'Unknown')}</p>`);
+        const affiliationList = Array.isArray(meta.affiliations)
+          ? meta.affiliations.map((item) => String(item || '').trim()).filter(Boolean)
+          : String(meta.affiliations || meta.institution || meta.institutions || '')
+            .split(/[;；\n]+/)
+            .map((item) => item.trim())
+            .filter(Boolean);
+        if (affiliationList.length) {
+          lines.push(`<p><strong>机构</strong>: ${escapeHtml(affiliationList.join(' · '))}</p>`);
+        }
         lines.push(`<p><strong>来源</strong>: ${renderSourceChips(sourceText)}</p>`);
         lines.push(`<p><strong>日期</strong>: ${escapeHtml(dateText)}</p>`);
         lines.push(

@@ -264,6 +264,10 @@ def verify_primary(paper: dict, source: PrimarySource) -> dict:
         paper["title"] = soup.title.get_text(" ", strip=True)
     if meta.get("citation_author"):
         paper["authors"] = meta["citation_author"]
+    if meta.get("citation_author_institution"):
+        paper["affiliations"] = list(dict.fromkeys(
+            item.strip() for item in meta["citation_author_institution"] if item and item.strip()
+        ))
     if meta.get("citation_pdf_url"):
         paper["pdf_url"] = canonical_url(urljoin(response.url, meta["citation_pdf_url"][0]))
     artifact_urls = []
