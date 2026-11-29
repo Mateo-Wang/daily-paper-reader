@@ -19,6 +19,20 @@
     <h3 class="dpr-home-notice-title">更新公告</h3>
   </div>
   <div class="dpr-home-notice-entry">
+    <span class="dpr-home-notice-date">11-29</span>
+    <div>
+      <span class="dpr-home-notice-entry-title">论文调研评分与追踪升级</span>
+      <span class="dpr-home-notice-entry-summary">综合研究质量、方法启发与领域契合度，新增九轴覆盖轮询和论文卡片进展原地更新。</span>
+    </div>
+  </div>
+  <div class="dpr-home-notice-entry">
+    <span class="dpr-home-notice-date">11-29</span>
+    <div>
+      <span class="dpr-home-notice-entry-title">论文解读模板升级</span>
+      <span class="dpr-home-notice-entry-summary">固定六大章节，按论文复杂度灵活展开，完整保留摘要并标注实验出处。</span>
+    </div>
+  </div>
+  <div class="dpr-home-notice-entry">
     <span class="dpr-home-notice-date">11-28</span>
     <div>
       <span class="dpr-home-notice-entry-title">多源 Agent 调研与研究脉络</span>
@@ -34,14 +48,14 @@
       <span class="dpr-home-dashboard-kicker">2026-11-29</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 45 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 26 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>44</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>26</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-28 17:53:14 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-11-29 16:03:51 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -52,7 +66,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本日已完成 45 项研究阅读，仍有 6 项待续。分析调用中断，已保留完成的论文与断点；本简报为运行统计，不添加研究结论。</p>
+<p>经全库严格筛选后，当前精选库保留 46 篇论文；首页展示最新收录日期。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -61,12 +75,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">44 篇</strong>
+    <strong class="dpr-home-dashboard-count">26 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Roboclock: A Unified Benchmark for Time-Aware Robotic Intelligence">Roboclock: A Unified Benchmark for Time-Aware Robotic Intelligence</span></li><li><span class="dpr-home-dashboard-paper-title" title="Embodied AI Fails the Mirror Test: How a Simple Mirror Breaks Robot Policies">Embodied AI Fails the Mirror Test: How a Simple Mirror Breaks Robot Policies</span></li><li><span class="dpr-home-dashboard-paper-title" title="M$^{2}$AdaptVLA: Multimodal Memory-Augmented Vision-Language-Action Model with Predictive Test-Time Adaptation">M$^{2}$AdaptVLA: Multimodal Memory-Augmented Vision-Language-Action Model with Predictive Test-Time Adaptation</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Long-Horizon Planning with Latent World Models via Graph Anchors">Long-Horizon Planning with Latent World Models via Graph Anchors</span></li><li><span class="dpr-home-dashboard-paper-title" title="Dynamic Task Update Benchmark (DTU-Bench): Evaluating Runtime Task Adaptation in Robotic Manipulation">Dynamic Task Update Benchmark (DTU-Bench): Evaluating Runtime Task Adaptation in Robotic Manipulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Roboclock: A Unified Benchmark for Time-Aware Robotic Intelligence">Roboclock: A Unified Benchmark for Time-Aware Robotic Intelligence</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">evaluation_science <strong>42</strong></span><span class="dpr-home-dashboard-tag">robotics <strong>31</strong></span><span class="dpr-home-dashboard-tag">action_realtime <strong>20</strong></span><span class="dpr-home-dashboard-tag">reasoning_causality <strong>19</strong></span><span class="dpr-home-dashboard-tag">rl_data_rewards <strong>19</strong></span><span class="dpr-home-dashboard-tag">memory_adaptation_agents <strong>17</strong></span></div>
+
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -74,12 +88,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">1 篇</strong>
+    <strong class="dpr-home-dashboard-count">0 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Do We Still Need Reinforcement Learning When We Can Read the World Model?">Do We Still Need Reinforcement Learning When We Can Read the World Model?</span></li></ul>
+<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">evaluation_science <strong>1</strong></span><span class="dpr-home-dashboard-tag">generative_dynamics <strong>1</strong></span><span class="dpr-home-dashboard-tag">reasoning_causality <strong>1</strong></span><span class="dpr-home-dashboard-tag">rl_data_rewards <strong>1</strong></span></div>
+
 </section>
 </div>
 
