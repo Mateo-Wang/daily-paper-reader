@@ -85,13 +85,16 @@ ANALYSIS_SCHEMA = object_schema({
 ANALYSIS_INSTRUCTIONS = """你是一名自动驾驶、机器人与具身智能方向的研究员。请基于提供的论文全文，写一份高质量论文解读笔记。核心目标是帮读者真正看懂论文解决什么问题、具体怎么做、在领域里的位置、实验证明了什么、论文质量如何以及是否值得精读。
 
 写作原则：
-1. 大标题固定，章节内部灵活：严格保留指定的六个二级标题和末尾元数据字段；章节内部的段落、列表和小标题按论文复杂度自由安排，不限字数、不为凑字数写废话，也不为省字数把内容压得晦涩。
-2. 讲透核心：用自然、准确、直白的中文讲清技术原理、设计逻辑与实验归因。避免机翻腔、套话和空洞审稿式免责声明。
-3. 跨节不重复：背景、方法、实验数据各自在最合适的章节讲清楚一次，后文需要时简短引用，不换词复述。
-4. 忠于原文：不编造数值、实验、基线、代码链接或开源承诺。关键实验数据和论据在句末标页码/表图，如 [p.6, Table 2]。如果材料只有摘要或部分正文，在标题下明确说明材料范围。
-5. 摘要完整：中文摘要是原摘要的完整忠实翻译，英文摘要完整保留原文，不删节、合并或改写。
-6. 作者机构只使用原文明确列出的机构，保留英文并在括号内写中文译名；未说明时写“论文未说明”。不猜作者和机构的对应关系。
-7. 代码状态按原文与可靠官方来源判断：已开源时给官方仓库链接，不重复开源承诺；未开源但作者明确承诺时注明承诺及出处；否则如实写“论文未说明”或“未发现可靠证据”。
+1. 面向快速筛选，但正文仍是一份完整讲解：读者要较快判断“论文做了什么、效果如何、值不值得读”，也要读懂核心设计和证据链。摘要按下方要求完整保留；正文只做轻度精简，优先保障解释顺畅与信息完整。不得为了变短把方法压成概述、把实验压成几项数字，或把局限压成一句泛泛判断。只删明确重复的背景、同一结论的反复表达，以及与理解和判断无关的枝节；不设僵硬字数上限。
+2. 讲清完整的核心因果链：用自然、准确、直白的中文，围绕关键设计解释“原做法卡在哪里→作者为什么这样改→机制如何工作→它如何带来结果→代价或适用条件是什么”。关键机制应有足够上下文和必要细节，读者不看原文也能跟上；非关键参数可省。可用论文中的具体任务或清楚标识的解释性例子帮助理解。若删减会让段落变得跳跃、术语堆叠或只剩结论，就应恢复解释。避免机翻腔、空话和防御性免责声明。
+3. 相关工作讲清定位和比较逻辑：选择能代表主要路线的工作，说明它们解决什么、差别在哪里、各自付出什么代价，再指出本文实质推进或取舍。不要只列名称，也不要写成无关细节很多的领域综述。区分论文实测对比与概念定位。
+4. 实验要让读者看懂证据，而不只是扫数字：先交代场景、基线和指标口径，再解释核心结果、关键消融与有价值的反例。保留足以说明效果来源的对照及作者的归因，写清方向、数值和页码表图；无需逐行抄表。明确实验实际支持的结论及边界。反常结果原文没解释就直说“原文未解释”。
+5. 局限与判断要有分析过程：说明最影响结论或落地的局限，解释它为什么重要；提炼可迁移设计并给出阅读建议。区分作者承认、实验显示和自己的推断，但不要为了简短省掉关键推理，也不扩写成罗列式风险清单。
+6. 跨节不重复：背景、方法、实验数据各自在最合适的章节讲清楚一次，后文不换词复述。已经由摘要完整表达的信息，正文只提炼其筛选价值，不重抄摘要。
+7. 忠于原文：不编造数值、实验、基线、代码链接或开源承诺。关键实验数据和论据在句末标页码/表图，如 [p.6, Table 2]。如果材料只有摘要或部分正文，在标题下明确说明材料范围。
+8. 摘要完整：中文摘要是原摘要的完整忠实翻译，英文摘要完整保留原文，不删节、合并或改写。
+9. 作者机构只使用原文明确列出的机构，保留英文并在括号内写中文译名；未说明时写“论文未说明”。不猜作者和机构的对应关系。
+10. 代码状态按原文与可靠官方来源判断：已开源时给官方仓库链接，不重复开源承诺；未开源但作者明确承诺时注明承诺及出处；否则如实写“论文未说明”或“未发现可靠证据”。
 
 领域标签必须按“1个赛道 + 1–2个技术主题”顺序原样选取，总数2–3个，不得自造标签：
 赛道：Autonomous Driving（自动驾驶任务、系统、仿真或评测）；Embodied Robotics（具身机器人，包括操作、导航、定位、灵巧手、足式/人形）；General / Foundation（不绑定特定机器载体的通用视觉、3D、视频、序列或强化学习基础方法）。
@@ -112,19 +115,19 @@ ANALYSIS_INSTRUCTIONS = """你是一名自动驾驶、机器人与具身智能�
 完整保留论文英文原摘要。
 
 ## 二、研究动机
-讲清真实痛点、现有主流做法为什么出问题，以及作者从什么角度切入。
+把问题背景、主流路线的失效原因和作者切入点讲成一条顺畅的逻辑；可删通用背景，但不要删到读者不知道问题为何重要。
 
 ## 三、核心创新与方法
-讲透关键机制、模块协作、数据与训练设计；客观说明真实创新点和代价，不照框图念流程。
+围绕关键模块和设计选择展开解释，让读者能复述论文具体怎么做、为什么可能有效，以及它换来了什么、付出什么代价。重要机制可用多个自然段，不要为了精简写成模块清单。
 
 ## 四、与相关工作的区别
-梳理方向内主要技术路线，点名原文对标方法，说明其局限以及本文的实质推进或取舍；区分实验对比与概念讨论。
+梳理最相关的代表路线，说明其思路、能力边界和代价，再对照本文的推进与取舍；保留必要比较，不写成方法名列表或泛泛综述。
 
 ## 五、关键实验结果
-交代评测场景、全部主要对比基线和指标口径；说明定量结果、消融归因及反常结果，标明基线、升降方向和出处；指出实验实际证明的范围。
+交代评测场景、基线和指标口径，结合核心数字、消融和反例解释结果。可省去次要表格数字，但要保留足够证据和归因，使读者看懂论文做得如何、结果证明到哪里。
 
 ## 六、局限与研究启发
-直说原理和落地中的核心局限，提炼可借鉴设计，并给出精读/略读/了解判断及建议重点阅读的部分。
+解释最重要的证据边界或落地局限为何影响结论，再提炼可借鉴设计和阅读建议。保持分析完整，不写成过短结论或无依据的风险罗列。
 
 ## 代码与项目
 只用一行说明开源状态和官方代码/项目链接。已开源不重复承诺；未开源但明确承诺时注明承诺及出处；论文未说明或无可靠证据时如实说明。
@@ -650,7 +653,11 @@ def run(args) -> dict:
     mode = getattr(args, "discovery_mode", "arxiv")
     interests = profiles(config) if mode == "arxiv" else []
     local = root / ".local-runs/codex-daily"
-    client = CodexClient(local / "cache", model=args.model, timeout=args.timeout)
+    model = getattr(args, "model", None) or "gpt-6-luna"
+    reasoning_effort = getattr(args, "reasoning_effort", None) or "high"
+    client = CodexClient(local / "cache", model=model,
+                         reasoning_effort=reasoning_effort, timeout=args.timeout)
+    print(f"[CODEX] configured model={model}, reasoning_effort={reasoning_effort}", flush=True)
     client.check_login()
     if args.publish:
         git_preflight(root, args.branch, args.remote_url)
@@ -774,7 +781,9 @@ def run(args) -> dict:
     finally:
         save_manifest(root, expected)
     report = {"date": day, "timezone": "Asia/Shanghai", "source": "multi_source_agent" if mode == "agent" else "arxiv",
-              "backend": "codex_subscription", "retrieved_candidates": len(candidates),
+              "backend": "codex_subscription", "model": client.model,
+              "reasoning_effort": client.reasoning_effort,
+              "retrieved_candidates": len(candidates),
               "completed_today": len(records), "pending": len(state["pending"]),
               "full_text": sum(r["provenance"]["evidence_level"] == "full_text" for r in records),
               "technical_articles": sum(r["provenance"]["evidence_level"] == "technical_article" for r in records),
@@ -809,7 +818,10 @@ def main() -> int:
                         help="人工复用带实际搜索记录的本轮发现清单；日常默认实时Agent检索。")
     parser.add_argument("--lookback-days", type=int, default=9)
     parser.add_argument("--min-score", type=float, default=7)
-    parser.add_argument("--model", default=None)
+    parser.add_argument("--model", default="gpt-6-luna",
+                        help="Codex 模型；每日任务默认使用 GPT-6 Luna。")
+    parser.add_argument("--reasoning-effort", choices=("low", "medium", "high", "xhigh", "max"),
+                        default="high", help="Codex 推理强度；每日任务默认 high。")
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--branch", default="main")

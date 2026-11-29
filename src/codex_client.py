@@ -29,12 +29,13 @@ def atomic_json(path: Path, value: Any) -> None:
 
 class CodexClient:
     def __init__(self, cache_dir: Path, *, executable: str = "codex",
-                 model: str | None = None, timeout: int = 900):
+                 model: str = "gpt-6-luna", reasoning_effort: str = "high", timeout: int = 900):
         self.executable = shutil.which(executable)
         if not self.executable:
             raise CodexError("找不到 Codex CLI，请先安装并运行 codex login。")
         self.cache_dir = Path(cache_dir)
         self.model = model
+        self.reasoning_effort = reasoning_effort
         self.timeout = timeout
         self.calls = 0
         self.cache_hits = 0
@@ -69,7 +70,8 @@ class CodexClient:
             + json.dumps(data, ensure_ascii=False) + "\n</source_data>"
         )
         digest = hashlib.sha256(json.dumps(
-            {"prompt": prompt, "schema": schema, "model": self.model, "web_search": web_search, "version": 2},
+            {"prompt": prompt, "schema": schema, "model": self.model,
+             "reasoning_effort": self.reasoning_effort, "web_search": web_search, "version": 3},
             sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         cache = self.cache_dir / f"{digest}.json"
         trace_path = self.cache_dir / f"{digest}.trace.json"
@@ -97,6 +99,8 @@ class CodexClient:
                 command += ["-c", 'web_search="live"', "--json"]
             if self.model:
                 command += ["--model", self.model]
+            if self.reasoning_effort:
+                command += ["--config", f"model_reasoning_effort={self.reasoning_effort}"]
             command += ["-"]
             # stdin avoids shell interpolation and command-line length limits for full papers.
             kind = "online research" if web_search else "structured analysis"
