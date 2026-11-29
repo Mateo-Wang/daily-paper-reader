@@ -1546,6 +1546,7 @@ def build_markdown_content(
     zh_title: str,
     zh_abstract: str,
     tags_list: List[str],
+    include_abstracts: bool = True,
 ) -> str:
     """
     生成论文 Markdown 内容，使用 YAML front matter 存储元数据。
@@ -1659,13 +1660,14 @@ def build_markdown_content(
     if paper.get("evidence_notice"):
         lines.append(f"> {paper['evidence_notice']}")
         lines.append("")
-    if zh_abstract:
-        lines.append("## 中文摘要")
-        lines.append(zh_abstract)
-        lines.append("")
+    if include_abstracts:
+        if zh_abstract:
+            lines.append("## 中文摘要")
+            lines.append(zh_abstract)
+            lines.append("")
 
-    lines.append("## English Abstract")
-    lines.append(abstract_en)
+        lines.append("## English Abstract")
+        lines.append(abstract_en)
 
     return "\n".join(lines)
 
