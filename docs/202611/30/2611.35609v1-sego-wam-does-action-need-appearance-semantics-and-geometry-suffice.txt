@@ -1,0 +1,3574 @@
+
+[PDF page 1]
+SeGo-WAM: Does Action Need Appearance?
+Semantics and Geometry Suffice
+Yu Liu1,2, Jialiang Zhang1, Haitao Lin2,†, Ziyi Cai3, Yanqi Bao4, Zhitong Huang5,
+He Zhang2, Shuo Wang3, Zipei Fan1,∗, Jingbo Zhang2,†,∗
+1Jilin University, 2Tencent Robotics X, 3Tsinghua University, 4Horizon Robotics, 5Tencent ARC Lab
+†Project Lead, ∗Corresponding Author
+Abstract
+World action models (WAMs) typically condition actions on appearance-dominated RGB features,
+conflating what the action reads with what the world model predicts. We ask whether action needs
+appearance. Inspired by the what and where pathways of primate vision, we hypothesize that
+action requires only current and predicted semantics and geometry, with appearance serving as a
+learning signal. We present SeGo-WAM, which represents appearance, semantics and geometry
+as RGB, DINOv3 and metric-depth latents in a shared video diffusion transformer with a dense,
+modality-routed mixture of experts. A visibility mask restricts the action expert to semantic and
+geometric streams, so appearance prediction serves only for training and is omitted at deployment
+without changing actions. Initialized from a pretrained video generator, SeGo-WAM is trained
+in a single stage without embodied action pretraining.
+Ablations show that exposing appear-
+ance to the action or removing appearance prediction degrades randomized-scene success. SeGo-
+WAM achieves 91.04% Easy and 55.20% Hard success on RoboTwin clean-to-random transfer,
+outperforming methods with additional pretraining, and reaches 99.3% on LIBERO and 79.70%
+(trial-weighted) on LIBERO-Plus. These results suggest that action does not need appearance:
+semantics and geometry suffice. We will make our code and model available upon acceptance.
+Project Website: https://rainyrobo.github.io/SeGo-WAM/
+Correspondence: eckertzhang@tencent.com
+Date: November 25, 2026
+1
+Introduction
+World action models (WAMs) have rapidly become a leading paradigm for robot manipulation (Lu et al.,
+2026; Guo et al., 2024; Li et al., 2025b; Zhu et al., 2025; Zhang et al., 2026; Lou et al., 2026). By coupling a
+pretrained generative world model with an action expert, they jointly predict future observations and actions,
+inheriting rich spatiotemporal priors and achieving strong results in simulation and on real robots (Yuan et al.,
+2026; Wang et al., 2026b; Xin et al., 2026; Yan et al., 2026; Zhang et al., 2026; Yu et al., 2026; Guo et al.,
+2026; Yang et al., 2026). Much recent progress, however, comes from additional pretraining, such as embodied
+action pretraining (Wang et al., 2026b) or an extra world-pretraining stage (Xin et al., 2026). A more basic
+design choice has received far less scrutiny: which world features the action expert should read.
+In most current WAMs, the answer is appearance: their world models build on video latents learned for pixel
+reconstruction, so the features the action expert reads are dominated by how the scene looks (Fig. 1, top
+left); figuratively, the motor system reads the retina. Here, appearance denotes photometric properties such
+1
+arXiv:2611.35609v1  [cs.CV]  26 Nov 2026
+
+
+[PDF page 2]
+Figure 1 SeGo-WAM learns from appearance but acts on semantics and geometry. Top left: in most
+WAMs, the action expert reads appearance-dominated video latents. Bottom left: the ventral (“what”) and dorsal
+(“where”) pathways of primate vision, mapped to semantics and geometry.
+Bottom center: SeGo-WAM uses
+appearance only as training supervision and conditions actions on the semantic and geometric streams.
+Right:
+success rates on RoboTwin-C2R, RoboTwin-Full, LIBERO and LIBERO-Plus; real-world phone-packing progress
+(top) and RGB-role ablations on RoboTwin-C2R Hard (bottom).
+as texture, illumination and background, rather than what the scene contains and where things are; it can
+change drastically while the task stays the same. Appearance shifts thus propagate into control: RGB-centric
+WAMs can lose most of their clean-scene success under scene randomization (Tab. 1). Appearance in fact
+plays two roles that existing designs couple: it shapes what the action expert reads and is the target that the
+world model predicts. Methods that add geometry, semantics or masks (Yan et al., 2026; Xin et al., 2026;
+Guo et al., 2026; Yang et al., 2026; Yu et al., 2026) or replace video generation with image editing (Zhang
+et al., 2026) keep both roles, whereas MWM (Lou et al., 2026) keeps only the first. Since none of these
+designs separates the two roles, it remains unclear which of them action needs. This raises a simple question:
+does action need appearance? More precisely, must the action expert attend to appearance, and must the
+world model still predict it during training?
+Primate vision suggests an answer (Fig. 1, bottom left). The two-stream hypothesis separates a ventral
+pathway for what an object is from a dorsal pathway for where it is (Ungerleider and Mishkin, 1982), a
+distinction later recast as vision for perception versus vision for action (Goodale and Milner, 1992). Both
+pathways start from the same retinal input, yet the motor system does not act on the image itself: the
+ventral stream selects the goal object, and the dorsal stream turns its spatial structure into reaching and
+grasping (Milner and Goodale, 2008). In manipulation, semantics plays the ventral role and geometry the
+dorsal one; that the target is the red cup is semantic, whereas the pixel color it takes under the current lighting
+is appearance. We therefore hypothesize that (H1) action needs only current and predicted semantics and
+geometry, and that (H2) appearance remains a valuable learning signal, since predicting it preserves the
+pretraining task of the inherited video generator and allows adaptation in a single training stage.
+We instantiate these hypotheses as SeGo-WAM, which sees through a semantic stream and goes through a
+geometric stream (Fig. 1, bottom center). SeGo-WAM represents appearance, semantics and geometry as
+RGB latents, compressed DINOv3 features (Siméoni et al., 2025) and metric-depth latents, modeled as three
+streams of a shared video DiT whose dense, modality-routed mixture of experts provides modality-specific
+capacity. A separate action DiT serves as the action expert and is coupled to these streams through joint
+attention (Liang et al., 2024). A visibility mask isolates the appearance stream: semantics and geometry read
+each other, the action expert reads their current and predicted future tokens, and no retained stream reads
+RGB latents. Appearance prediction therefore shapes the shared backbone only through training gradients,
+and the entire RGB generation stream can be dropped at deployment without changing the predicted actions;
+raw RGB supplies the frozen semantic encoder and, when depth is estimated from RGB, the depth estimator.
+Both DiTs are initialized from Wan2.2-5B (Team Wan et al., 2025) and trained jointly in a single stage; apart
+2
+
+
+[PDF page 3]
+from the frozen depth and semantic VAEs, which were trained without action labels, SeGo-WAM uses no
+embodied action pretraining or additional world-model pretraining stage.
+Controlled experiments support both hypotheses (Fig. 1, bottom right; Sec. 4.3). Under scene randomization,
+granting the action expert access to current RGB lowers success from 55.20% to 45.16%, and reading both
+current and future RGB lowers it to 40.38%, supporting H1; removing the RGB branch lowers it to 42.04%,
+supporting H2. With single-stage world–action training, SeGo-WAM achieves 91.04% Easy and 55.20% Hard
+success on the 50-task RoboTwin clean-to-random benchmark (Chen et al., 2025b) (73.12% on average; Fig. 1,
+top right), outperforming PrismWAM (Xin et al., 2026) and OpenWAM-α (Wang et al., 2026b) despite their
+extra pretraining.
+It further reaches 94.06% average success on RoboTwin-Full, 99.3% on LIBERO and
+79.70% trial-weighted success on LIBERO-Plus (Fei et al., 2025) (Tabs. 1 and 2).
+In summary, our contributions are threefold:
+• We identify two coupled roles of appearance in WAMs, what the action expert reads and what the
+world model predicts, and, drawing on the two-stream hypothesis, formulate hypotheses that action
+needs only semantics and geometry while appearance serves as a learning signal.
+• We propose SeGo-WAM, which isolates RGB appearance latents from the action expert within a shared
+video DiT, enabling single-stage training from a pretrained video generator and deployment without
+RGB generation.
+• Controlled studies support both hypotheses; with single-stage world–action training, SeGo-WAM
+achieves the best clean-to-random transfer among compared methods on RoboTwin, along with strong
+results on LIBERO and LIBERO-Plus.
+2
+Related Work
+World action models.
+Video prediction has long informed robot control (Liu et al., 2026b). VPP (Hu et al.,
+2025) conditions a policy on predictive features of a video diffusion model, PAD (Guo et al., 2024) jointly
+denoises future images and actions, and UVA (Li et al., 2025b) and UWM (Zhu et al., 2025) couple video and
+action diffusion within a unified model. Current WAMs couple a large pretrained video generator with an
+action expert, typically through mixture-of-transformers attention (Liang et al., 2024), and OpenWAM (Wang
+et al., 2026b) studies this design space through modular world–action pretraining. Fast-WAM (Yuan et al.,
+2026) and GigaWorld-Policy (Ye et al., 2026) use video prediction only as a training signal and skip future
+generation at inference, while ImageWAM (Zhang et al., 2026) builds on an image-editing model instead. In
+all of these models, the action reads latents learned for image or video reconstruction.
+Structured world representations.
+Many works enrich WAMs with representations beyond appearance.
+For geometry, X-WAM (Guo et al., 2026) and SA-WAM (Lopetegui Gonzalez et al., 2026) predict depth
+alongside RGB, 4D-WAM (Yang et al., 2026) aligns intermediate features with 3D trajectory fields, and
+PrismWAM (Xin et al., 2026) rolls out depth under observed-RGB guidance and sparse RGB-goal supervi-
+sion. For semantics, GeoSem-WAM (Ma et al., 2026) adds auxiliary geometric and semantic heads alongside
+RGB prediction, while MWM (Lou et al., 2026) and MaskWAM (Yu et al., 2026) predict semantic masks,
+the former in place of pixels. Flex-π (Yan et al., 2026) jointly predicts RGB, pointmaps and DINO fea-
+tures with stream dropout, UniFlowWAM (Tian et al., 2026) pairs future DINOv3 features with 3D scene
+flow, and DreamVLA (Zhang et al., 2025) forecasts depth and semantic cues for a vision-language-action
+model. Feature-space approaches include V-JEPA 2 (Assran et al., 2025), which predicts in a self-supervised
+embedding space and adapts it for planning, ReWAM (Jiang et al., 2026), which shapes compact DINOv3
+world states through action gradients, and R2-WAM (Liu et al., 2026a), which compares external visual rep-
+resentations for WAMs. Motion offers a further abstraction, through optical flow in FlowWAM (Chen et al.,
+2026) and end-effector motion in MoWAM (Wang et al., 2026a), and geometric observation encoders such as
+DP3 (Ze et al., 2024) and DeFM (Patel et al., 2026) show the value of 3D structure for control (Lin et al.,
+2026). Most of these methods keep RGB-derived features in the action pathway, and those that avoid ap-
+pearance latents also forgo appearance prediction. SeGo-WAM separates the two roles: appearance remains
+3
+
+
+[PDF page 4]
+Text
+Encoder
+Cross
+attention
+Language
+Instruction
+Future Semantic 
+Noised future 
+Semantic
+Sem. VAE
+Current
+Semantic
+Future Depth 
+Depth VAE
+Current
+Depth
+Noised
+Future Depth 
+Future RGB 
+Current
+RGB
+Noised
+future RGB
+RGB VAE
+Noised Action
+Action Expert
+Action Expert
+…
+Action Chunk
+-0.2
+0.62
+3.04
+-0.2
+0.62
+3.04
+-0.2
+0.62
+3.04
+-0.2
+0.62
+3.04
+Noised Action
+Action Expert
+…
+Action Chunk
+-0.2
+0.62
+3.04
+“Pick the hammer 
+and strike the block.”
+“Pick the hammer 
+and strike the block.”
+Q
+Masked Attention
+Train
+Rc
+Rf
+Rc
+Rf
+Df
+Dc
+Sf
+Sc
+A
+Rc
+Rf
+Df
+Dc
+Sf
+Sc
+A
+K
+K
+Q
+Df
+Dc
+Sf
+Sc
+A
+Df
+Dc
+Sf
+Sc
+A
+Df
+Dc
+Sc
+Sf
+A
+Df
+Dc
+Sc
+Sf
+A
+Df
+Dc
+Sf
+Sc
+A
+Df
+Dc
+Sf
+Sc
+A
+Inference
+Share Masked Video DiT
+Share Masked Video DiT
+Train Only
+Train & 
+inference
+Text
+Encoder
+Cross
+attention
+Language
+Instruction
+Future Semantic 
+Noised future 
+Semantic
+Sem. VAE
+Current
+Semantic
+Future Depth 
+Depth VAE
+Current
+Depth
+Noised
+Future Depth 
+Future RGB 
+Current
+RGB
+Noised
+future RGB
+RGB VAE
+Noised Action
+Action Expert
+…
+Action Chunk
+-0.2
+0.62
+3.04
+“Pick the hammer 
+and strike the block.”
+Q
+Masked Attention
+Train
+Rc
+Rf
+Rc
+Rf
+Df
+Dc
+Sf
+Sc
+A
+K
+K
+Q
+Df
+Dc
+Sf
+Sc
+A
+Df
+Dc
+Sc
+Sf
+A
+Df
+Dc
+Sf
+Sc
+A
+Inference
+Share Masked Video DiT
+Train Only
+Train & 
+inference
+Figure 2 SeGo-WAM architecture. Left: RGB, depth and semantic streams in the shared video DiT, coupled to
+the action DiT; RGB generation is skipped at inference. Right: training and inference attention masks, with queries
+as rows, keys as columns and permitted attention as filled cells. R, D, S and A denote RGB, depth, semantic and
+action tokens; superscripts c and f denote current and future.
+a prediction target on the shared video DiT, while only the semantic and geometric streams reach the action.
+What and where pathways in robot learning.
+The two-stream hypothesis (Ungerleider and Mishkin, 1982;
+Goodale and Milner, 1992) has also inspired robot learning architectures. Jang et al. (Jang et al., 2017)
+decompose semantic grasping into a ventral stream that recognizes object classes and a dorsal stream that
+predicts grasp success from geometric relations, and CLIPort (Shridhar et al., 2021) combines a CLIP-based
+semantic pathway with a Transporter-based spatial pathway for language-conditioned manipulation. These
+designs separate what and where in the observation encoders of a policy.
+SeGo-WAM applies the same
+separation to the predicted futures of a world action model and, rather than discarding appearance, retains
+it as a training signal on the shared backbone.
+3
+Method
+SeGo-WAM keeps appearance as a prediction target but removes it from the action pathway. We formalize
+the two roles of appearance (Sec. 3.1), then describe what the action reads instead (Sec. 3.2), how appearance
+still helps (Sec. 3.3) and why RGB generation can be dropped at deployment (Sec. 3.4).
+3.1
+Problem Setup
+Given the current RGB observation o0, language instruction l and proprioceptive state q0, a WAM predicts
+an action chunk a = a0:H−1 jointly with the future evolution of the scene. A video DiT models appearance
+through RGB latents, denoising future latents Rf conditioned on the clean current latent Rc = ER(o0) of
+a frozen VAE encoder ER, and an action DiT denoises the action tokens A; the two are coupled by joint
+attention (Liang et al., 2024).
+Appearance can then affect the action in two ways: through access, when the action attends to RGB tokens
+directly or through another stream, and through supervision, when the world model is trained to predict
+RGB. SeGo-WAM keeps supervision but removes access.
+Without access, the action must observe the scene through other streams. SeGo-WAM (Fig. 2, left) therefore
+adds a depth stream and a semantic stream to the world model, whose current latents Dc = ED(d0) and
+Sc = ES(s0) encode the metric depth d0 and the DINOv3 features s0 = Φ(o0) (Siméoni et al., 2025), and
+whose future latents are Df and Sf. An action chunk is sampled from its policy as
+a = Gθ(Sc, Dc, l, q0; ϵ),
+a ∼πθ(· | s0, d0, l, q0),
+(1)
+4
+
+
+[PDF page 5]
+where ϵ denotes the initial Gaussian noise for the depth, semantic and action streams, Gθ jointly denoises Df,
+Sf and A and returns a, and θ are the trainable parameters. The action thus depends on o0 only through
+s0, and through d0 if depth is estimated from RGB. Sec. 3.2 specifies what the action expert attends to, and
+Sec. 3.3 how RGB prediction improves the policy without attention to RGB tokens.
+3.2
+Acting on What and Where
+Following the two-stream view (Sec. 1), the action reads semantics for what and geometry for where. Semantic
+latents are obtained by compressing the 768-channel DINOv3 ViT-B/16 features of each view into 48-channel
+posterior means with a frozen semantic VAE (S-VAE) ES and carry object identity and instruction-relevant
+attributes. Depth latents are obtained by encoding metric depth with a frozen 48-channel depth VAE ED (Xin
+et al., 2026) and capture spatial relations, approach and contact.
+An attention mask (Fig. 2, right) restricts the action to these two streams and specifies how all streams
+interact. Writing V(X) for the tokens visible to X at the modality and view level, with R = Rc ∪Rf and
+likewise for D and S, and Shead for current and future head-view semantic tokens, we define
+V(R) = R,
+V(D ∪S) = D ∪S,
+V(A) = D ∪Shead ∪A,
+(2)
+with the additional temporal restriction that current tokens attend only to current tokens. Under this mask,
+RGB tokens attend only to RGB tokens, and no other stream attends to them. Thus, RGB latents cannot
+influence action generation through cross-stream attention. Depth and semantics attend to each other, so the
+identity of the target and its spatial configuration constrain each other during prediction. The action attends
+to current and predicted depth and semantics, since control depends on how the scene will evolve, whereas no
+world token attends to the action, so the predicted world does not depend on the candidate action. Together,
+these constraints implement H1: action needs only current and predicted semantics and geometry.
+The what/where division also selects the camera views. The head view covers the whole workspace and
+identifies the object the instruction refers to, whereas the wrist views capture the gripper and its surroundings
+at close range, providing local geometry for approach and contact. The action therefore reads semantics from
+the head view only and depth from all views. It remains to explain how the RGB stream, which no other
+stream attends to, can still improve the action.
+3.3
+Appearance as a Learning Signal
+Although no other stream attends to RGB tokens, RGB prediction can still shape the depth and semantic
+streams, because all world streams share the transformer blocks of the video DiT. These blocks are initialized
+from the video generator Wan2.2-TI2V-5B (Team Wan et al., 2025), and each stream keeps only its own
+patch, text and time embeddings, time projection and output head. Since all three VAEs produce 48-channel
+latents, the depth and semantic interfaces are initialized as copies of the Wan interfaces but keep separate
+parameters. Predicting future RGB latents in the frozen Wan2.2 VAE space is exactly the task the shared
+blocks were pretrained on, so the RGB stream keeps training them on this task while they learn the new
+depth and semantic latents.
+Sharing all blocks, however, forces a single dense FFN to fit three latent distributions. We therefore replace
+the FFNs of three late blocks with a dense, modality-routed mixture of experts (MoE) (Shazeer et al., 2017).
+For a token of stream m with hidden state h in layer ℓ,
+FFNℓ
+m(h) = βℓF ℓ
+0(h) + (1 −βℓ)
+K
+X
+k=1
+gℓ
+k(m) F ℓ
+k(h),
+(3)
+where F ℓ
+0 is a shared expert, F ℓ
+1:K are K routed experts, βℓ∈(0, 1) is learned, and the gates gℓ(m) =
+softmax(Wℓem + bℓ) depend only on a learned modality embedding em. All experts run on every token. The
+experts are upcycled from the pretrained FFN and Wℓ, bℓare zero-initialized, so each MoE layer initially
+approximates the dense FFN (details in Appendix C).
+5
+
+
+[PDF page 6]
+Both video and action DiTs are trained jointly in a single stage, without embodied action pretraining or an
+extra world-model pretraining stage. Following Fast-WAM (Yuan et al., 2026), the action DiT is initialized
+by linearly interpolating the same Wan2.2 weights to a smaller width; it keeps dense FFNs, while the three
+VAEs, DINOv3 and the text encoder stay frozen. All streams share a flow-matching objective (Lipman et al.,
+2022): for stream m ∈{R, D, S, A} with clean target zm
+0 (future latents, or a for the action) and Gaussian
+noise ϵm, we form zm
+t
+= (1 −σ(t)) zm
+0 + σ(t) ϵm with velocity target um = ϵm −zm
+0 , where σ is the shifted
+schedule of Wan2.2. All world streams are noised at one sampled time tW with independent noise, which
+each stream encodes with its own time embedding; the action uses its own time tA, and condition frames are
+not flow-noised. With fm
+θ
+the velocity prediction from all clean and noisy latents z, conditioned on l and q0,
+the objective is
+Lm = E
+
+w(tm) MSEΩm
+ f m
+θ (z, tW , tA), um
+
+,
+L = λALA + λDLD + λSLS + λRLR + Lrouter,
+(4)
+where tm = tA for m = A and tW otherwise, w is the scheduler weight, MSEΩm averages over supervised posi-
+tions Ωm (excluding conditions and padding), Lrouter is a Switch-style load-balancing loss on the gates (Fedus
+et al., 2022), and all λ are one.
+Within this objective, the mask of Eq. (2) confines the influence of the RGB loss. Because RGB tokens attend
+only to RGB tokens, LR is independent of the action DiT parameters θA and of the activations hX of the
+depth, semantic and action tokens:
+∇θALR = 0,
+∂LR/∂hX = 0
+∀X ∈{D, S, A}.
+(5)
+RGB supervision updates the shared world-model parameters, thereby shaping the depth and semantic
+representations used by the action DiT. Appearance thus shapes the representations that the action reads
+without being read itself, which is the mechanism behind H2: appearance remains a valuable learning signal.
+3.4
+Deployment without RGB Generation
+Since no other stream attends to RGB tokens (Eq. (2)) and the MoE gates depend only on modality (Eq. (3)),
+the depth, semantic and action streams receive identical inputs at every layer and denoising step regardless of
+whether RGB tokens are present. Thus, with identical initial noise, removing the entire RGB stream leaves
+the predicted action unchanged; Appendix D provides a formal argument.
+At deployment, we omit the RGB prediction stream and its VAE, while retaining RGB observations as inputs
+for semantic extraction and depth estimation. Specifically, DINOv3 and the S-VAE encode the current RGB
+observation into Sc, while the depth VAE encodes current depth into Dc. Depth can be sensed or estimated
+from RGB: our simulated benchmarks use ground-truth depth, whereas real-world experiments use estimated
+depth (Sec. 4.1). The model then jointly denoises Df, Sf and A, executing the resulting action chunk for a
+fixed horizon before replanning. This eliminates RGB-specific appearance encoding, denoising and decoding
+at inference while preserving the benefits of RGB prediction during training.
+4
+Experiments
+4.1
+Experimental Setup
+Benchmarks.
+We evaluate on RoboTwin 2.0 (Chen et al., 2025b) and LIBERO (Liu et al., 2023), and use
+LIBERO-Plus (Fei et al., 2025) for explicit distribution-shift evaluation. RoboTwin contains 50 bimanual
+tasks evaluated under two scene conditions with 100 episodes per task each; following the official naming,
+Easy denotes clean scenes and Hard denotes randomized scenes. We report two RoboTwin training protocols
+(Tab. 1). RoboTwin-C2R trains on clean demonstrations only; its frozen VAEs are pretrained on clean and
+randomized observations without actions (Appendix B). Easy is in distribution and Hard measures clean-
+to-randomized generalization. RoboTwin-Full trains on both clean and randomized demonstrations, so both
+conditions are in distribution. LIBERO has four ten-task suites (Spatial, Object, Goal and Long), with 50
+6
+
+
+[PDF page 7]
+Table 1 Success rates (%) on RoboTwin-C2R and RoboTwin-Full. Shaded columns are Easy/Hard averages.
+Bold and underline mark the best and second-best results.
+Method
+Embodied
+Pretraining
+RoboTwin-C2R
+RoboTwin-Full
+Average
+Easy
+Hard
+Average
+Easy
+Hard
+π0.5 (Intelligence et al., 2025)
+✓
+58.35
+70.70
+46.00
+79.75
+82.74
+76.76
+OpenWAM-α (Wang et al., 2026b)
+✓
+69.05
+89.40
+48.70
+93.60
+93.74
+93.46
+X-WAM† (Guo et al., 2026)
+✓
+47.90
+70.00
+25.80
+90.25
+89.80
+90.70
+PrismWAM† (Xin et al., 2026)
+√∖
+70.57
+87.98
+53.16
+–
+–
+–
+starVLA (StarVLA Community, 2026)
+×
+24.84
+46.52
+3.16
+88.25
+88.18
+88.32
+FastWAM (Yuan et al., 2026)
+×
+39.85
+77.80
+1.90
+91.83
+91.88
+91.78
+Spatial-Forcing† (Li et al., 2025a)
+×
+51.97
+77.20
+26.74
+–
+–
+–
+4D-WAM† (Yang et al., 2026)
+×
+61.65
+81.50
+41.80
+91.34
+91.92
+90.76
+SeGo-WAM (Ours)†
+×
+73.12
+91.04
+55.20
+94.06
+94.54
+93.58
+Note. √∖: multi-stage adaptation without embodied action pretraining; †: additional spatial information.
+trials per task. LIBERO-Plus has seven perturbation dimensions and 10,030 trials; its evaluation uses the
+LIBERO-trained checkpoint without Plus-specific fine-tuning.
+Baselines.
+Tabs. 1 and 2 distinguish three training regimes. Large-scale embodied action pretraining is
+used by π0.5 (Intelligence et al., 2025), OpenWAM-α (Wang et al., 2026b) and X-WAM (Guo et al., 2026),
+which reports more than 5,800 hours of cross-embodiment pretraining data. PrismWAM (Xin et al., 2026)
+uses depth adaptation followed by joint training, without embodied action pretraining. starVLA (StarVLA
+Community, 2026), FastWAM (Yuan et al., 2026), Spatial-Forcing (Li et al., 2025a), 4D-WAM (Yang et al.,
+2026) and SeGo-WAM use single-stage task-specific training without embodied action pretraining; here,
+single-stage refers to joint world–action training without an additional world-model pretraining stage. An
+independent dagger marks X-WAM, Spatial-Forcing, 4D-WAM, PrismWAM and SeGo-WAM for additional
+spatial information.
+Baseline numbers are taken from published results under each method’s evaluation
+setting rather than rerun under a shared training budget; Appendix F lists the sources.
+Implementation and evaluation protocol.
+Depth sources differ between settings. In simulation, the sim-
+ulator provides ground-truth depth for both current observations and future targets. In the real world, we
+do not use sensor depth: a frozen Video Depth Anything model (Chen et al., 2025a) estimates depth from
+RGB, emulating deployments where reliable depth sensing is unavailable (Sec. 4.4). At inference, the RGB
+generation stream is omitted (Sec. 3.4), and the policy uses ten denoising steps and executes 32 actions per
+chunk (10 on LIBERO). Each reported SeGo-WAM result comes from a single evaluation run. Appendix E
+lists the per-benchmark training and inference settings; Appendices C and B detail the architecture, camera
+layout, augmentation and preprocessing.
+4.2
+Main Results
+In-distribution performance.
+On RoboTwin-C2R Easy, SeGo-WAM achieves a 91.04% success rate, the
+highest among the compared methods (Tab. 1). Despite not using additional embodied action pretraining, it
+outperforms OpenWAM-α, which benefits from embodied action pretraining, by 1.64 percentage points. It
+also surpasses PrismWAM, which employs depth adaptation followed by joint training, and 4D-WAM, which
+incorporates trajectory-field-based spatial supervision, by 3.06 and 9.54 percentage points, respectively. On
+RoboTwin-Full, whose training includes randomized scenes so that both settings are in distribution, SeGo-
+WAM achieves the best results in both Easy and Hard settings, with success rates of 94.54% and 93.58%,
+respectively, yielding an average of 94.06%, 0.46 percentage points above OpenWAM-α. On LIBERO, SeGo-
+WAM achieves 99.3% success, demonstrating competitive performance with existing methods (Tab. 2).
+Distribution shift.
+On RoboTwin-C2R Hard, SeGo-WAM achieves 55.20% success, 2.04 and 6.50 percentage
+points above PrismWAM and OpenWAM-α, respectively (Tab. 1).
+On LIBERO-Plus, it reaches 79.70%
+7
+
+
+[PDF page 8]
+Table 2 Success rates (%) on LIBERO and LIBERO-Plus. Shaded columns are averages, trial-weighted for
+LIBERO-Plus. Bold and underline mark the best and second-best results.
+Method
+Emb.
+PT.
+LIBERO
+LIBERO-Plus
+Avg.
+Spatial Object Goal Long
+Avg.
+Camera Robot Lang.
+Light
+Bg.
+Noise Layout
+π0.5
+✓
+96.85
+98.8
+98.2
+98.0
+92.4
+84.76
+71.23
+76.06
+85.82
+97.72
+96.19
+87.32
+86.23
+OpenWAM-α
+✓
+99.3
+99.6
+99.6
+99.8 98.2
+68.79
+33.21
+75.87
+87.57
+97.02
+85.59
+39.85
+77.38
+X-WAM†
+✓
+96.60
+96.8
+98.6
+95.4
+95.6
+74.80
+72.92
+46.32
+88.48
+93.61
+88.29
+62.90
+80.79
+PrismWAM†
+√∖
+99.35
+99.4
+100.0
+98.2 99.8
+79.44
+60.60
+67.61
+92.13 99.65 99.54 67.46
+81.70
+starVLA
+×
+96.6
+97.8
+98.6
+96.2
+93.8
+77.83
+64.04
+57.16
+85.75
+93.78
+96.00
+80.95
+77.25
+FastWAM
+×
+97.6
+98.2
+100.0
+97.0
+95.2
+52.56
+16.01
+46.26
+72.93
+81.96
+55.48
+39.41
+66.49
+Spatial-Forcing†
+×
+98.5
+99.4
+99.6
+98.8
+96.0
+71.10
+56.85
+37.94
+84.39
+95.36
+91.82
+65.90
+79.02
+4D-WAM†
+×
+98.6
+98.8
+99.5
+98.6
+97.4
+71.01
+45.15
+64.26
+90.63
+94.29
+57.71
+69.08
+79.21
+SeGo-WAM (Ours)†
+×
+99.3
+99.6
+99.8
+99.6
+98.2
+79.70
+58.41
+56.19
+87.05
+98.95
+97.21 90.32
+80.59
+Note. Emb. PT.: embodied action pretraining; √∖: multi-stage adaptation without embodied action pretraining; †: additional
+spatial information. Lang.: language; Bg.: background.
+overall success, ranking second among the compared methods and first among those without embodied action
+pretraining (Tab. 2). Its advantage is strongest under appearance shifts: across lighting, background and
+sensor noise, it has the highest macro-average (95.49%) and highest minimum success rate (90.32%) among
+the compared methods. This pattern is consistent with the modality design: RGB prediction continues the
+pretrained video-generation task in the shared video DiT, while the attention mask prevents RGB tokens from
+reaching the action expert. The action instead reads semantic features for target identity and instruction-
+relevant attributes, and depth features for spatial relations relevant to approach and contact.
+OpenWAM
+PrismWAM
+SeGo-WAM
+RGB
+DINOv3
+Feature
+Change
+Feature
+Change
+Feature
+Change
+Clean
+Lighting
+OpenWAM
+PrismWAM
+SeGo-WAM
+Input
+Video DiT
+Input
+OpenWAM
+PrismWAM
+SeGo-WAM
+RGB
+DINOv3
+Feature
+Change
+Feature
+Change
+Feature
+Change
+Clean
+Lighting
+OpenWAM
+PrismWAM
+SeGo-WAM
+Input
+Video DiT
+Input
+Figure 3 Representations under RoboTwin lighting
+shifts. Top: RGB inputs, DINOv3 features before S-VAE
+compression and each model’s input encodings, with co-
+sine distance to the clean features (brighter: larger change).
+Bottom: t-SNE of input encodings and final-layer RGB
+and semantic tokens over seven tasks. Colors denote tasks;
+filled circles and open triangles denote clean and perturbed
+inputs.
+Qualitative evaluation.
+Fig. 3 visualizes how
+RGB and semantic representations evolve under
+RoboTwin lighting perturbations, from input en-
+coding to the final Video DiT layer.
+Specifi-
+cally, we compare the RGB-VAE representations
+used by OpenWAM and PrismWAM with the
+DINOv3-based semantic representations used by
+SeGo-WAM. At the input level, RGB-VAE features
+exhibit pronounced changes under varying illumina-
+tion, whereas DINOv3 features show greater sta-
+bility.
+In the lower t-SNE panels, after process-
+ing by the Video DiT, SeGo-WAM’s semantic fea-
+tures form clearer task-specific clusters, with sam-
+ples from the same task remaining closely grouped
+across clean and perturbed conditions. In contrast,
+RGB-VAE features exhibit larger perturbation-
+induced shifts. The spatial feature maps at the top
+provide complementary evidence, showing greater
+structural consistency in semantic features than in
+RGB features; the separate DINOv3 column shows
+semantic features before S-VAE compression.
+This behavior is consistent with SeGo-WAM’s
+modality design. RGB future prediction continues
+to train the shared Video DiT on its pretrained
+video-generation objective, providing an auxiliary
+learning signal.
+Meanwhile, the attention mask prevents RGB tokens from being accessed by the depth
+and semantic streams, while allowing these two streams to interact in modeling object identity and spatial
+8
+
+
+[PDF page 9]
+configuration. This enables the shared backbone to retain the benefits of video pretraining while developing
+task-relevant semantic and geometric representations. The action expert is conditioned only on current and
+predicted semantic and depth representations, reducing the direct propagation of appearance variations into
+action conditioning. Appendix I presents a complementary analysis under LIBERO-Plus fog and details the
+extraction protocol.
+4.3
+Analysis and Discussion
+Table 3 Modality-role ablations on RoboTwin-C2R
+(success, %). Each group varies one modality; parenthe-
+ses indicate the reference setting. Avg.: Easy/Hard mean.
+Modality use
+Easy
+Hard
+Avg.
+SeGo-WAM
+91.04
+55.20
+73.12
+RGB (auxiliary supervision)
+Removed
+78.46
+42.04
+60.25
+Read current
+85.24
+45.16
+65.20
+Read current + future
+86.32
+40.38
+63.35
+Depth (current + future)
+Removed
+87.30
+41.18
+64.24
+Auxiliary supervision
+87.54
+43.34
+65.44
+Read current
+89.46
+48.36
+68.91
+Semantics (current + future, head mask)
+Removed
+80.12
+43.10
+61.61
+Auxiliary supervision
+85.22
+48.42
+66.82
+Read current
+87.68
+50.94
+69.31
+Read current + future
+89.78
+51.72
+70.75
+RQ1: Should the action read all modalities pre-
+dicted by the world model?
+The results distin-
+guish the value of a modality for world-model su-
+pervision from its value as an action condition. In
+Tab. 3, Removed disables the modality stream and
+its prediction loss; Auxiliary supervision retains pre-
+diction without action access. Removing RGB pre-
+diction, while retaining RGB inputs to DINOv3, re-
+duces success by 12.58 and 13.16 percentage points
+on Easy and Hard, respectively, demonstrating the
+value of appearance prediction as auxiliary super-
+vision (H2).
+Conversely, allowing the action to
+read current RGB reduces success by 5.80 points
+on Easy and 10.04 points on Hard; exposing pre-
+dicted RGB increases the Hard performance drop
+to 14.82 points.
+Thus, retaining RGB prediction
+while excluding it from action conditioning yields
+the strongest performance, supporting the separation of appearance modeling from action generation (H1).
+RQ2: What are the respective contributions of depth and semantics?
+Depth and semantics provide
+complementary information for action generation. In Tab. 3, removing depth reduces success by only 3.74
+points on Easy but 14.02 points on Hard, whereas removing semantics causes large drops in both settings
+(10.92 and 12.10 points). This pattern is consistent with geometry providing spatial information that matters
+most under scene variations, while semantics supports task-relevant object identification in both clean and
+randomized scenes, corresponding to their respective where and what roles (Sec. 3.2).
+Both modalities
+benefit from direct action conditioning beyond auxiliary prediction: reading current and predicted depth
+increases average success from 65.44% to 73.12%, while semantic readout increases it from 66.82% to 70.75%.
+Furthermore, restricting semantic action readout to head-view features (head mask) while retaining wrist-
+view prediction further improves average success to 73.12% and Hard success from 51.72% to 55.20%. These
+results highlight the complementary roles of geometry and semantics and the importance of selective action
+conditioning.
+RQ3: Does access to predicted futures improve action generation?
+The benefit of future conditioning
+depends on the modality (Tab. 3). Adding predicted future depth to the current observation improves Hard
+success from 48.36% to 55.20% (+6.84 percentage points), whereas future semantics provides a smaller gain
+of 0.78 points (50.94% to 51.72%). In contrast, additionally exposing predicted RGB reduces Hard success
+from 45.16% to 40.38% (−4.78 points). On Easy scenes, the corresponding changes remain within 2.10 points
+across all three modalities. These results highlight the value of predictive geometry under distribution shift,
+with semantic futures providing complementary information, while additional RGB conditioning reduces
+Hard success.
+4.4
+Real-World Results
+Setup.
+We evaluate SeGo-WAM on a long-horizon phone-packing task using a bimanual robot, comprising
+three sequential stages: picking up a phone, placing it in a box, and closing the lid (Fig. 4). The model is
+trained on 305 teleoperated demonstrations collected under clean conditions, with a 95/5 training-validation
+9
+
+
+[PDF page 10]
+Figure 4 Real-world phone packing. Left: bimanual platform. Middle: executions under the Clean, Light and
+Object conditions (rows). Right: normalized progress (%) over 20 rollouts per condition, scored on three sequential
+stages: pickup, placement and lid closing.
+split. Observations include one head camera, two wrist cameras, and end-effector poses with gripper com-
+mands. For depth input, we estimate depth from RGB using the frozen Video Depth Anything model and
+encode it with the frozen depth VAE, preserving the semantic-geometric interface used in simulation. We
+compare against π0.5 fine-tuned on the same demonstrations. Evaluation comprises 20 rollouts in each of
+three conditions: Clean, Light (illumination changes), and Object (random distractors). We measure normal-
+ized progress by the fraction of completed stages across all rollouts, with each stage contributing one point.
+Further protocol details are provided in Appendix J.
+Performance and efficiency.
+Figure 4 summarizes the results. Under the Clean condition, SeGo-WAM
+achieves 78.3% normalized progress, outperforming π0.5 (58.3%) by 20.0 percentage points. The advantage
+persists under distribution shifts, reaching 56.7% under Light and 65.0% under Object, compared with 41.7%
+and 50.0% for π0.5, respectively. Averaged across the two perturbed conditions, SeGo-WAM achieves 60.8%
+progress, a 15.0-point improvement over π0.5 (45.8%). These results demonstrate the effectiveness of semantic-
+geometric action conditioning in real-world long-horizon manipulation, including under illumination changes
+and object clutter. Appendix J additionally presents qualitative executions of bowl stacking and test-tube
+transfer under dynamic colored lighting and added distractors; these additional tasks are not included in the
+quantitative phone-packing evaluation.
+In a separate single-GPU benchmark of deployment cost, SeGo-WAM takes a median of 574.2 ms per 32-action
+chunk with its default preset, corresponding to an amortized 17.94 ms per executed action, compared with
+5.58 ms for OpenWAM-α and 33.26 ms for PrismWAM under their respective default presets. Appendix G
+reports the measurement protocol and all configurations.
+5
+Conclusion
+We introduce SeGo-WAM, a modality-decoupled world action model that retains future RGB prediction as
+an auxiliary objective on a shared video-pretrained backbone, while restricting action conditioning to current
+and predicted semantic and geometric latents through attention masking. SeGo-WAM achieves 91.04% and
+55.20% success on RoboTwin-C2R Easy and Hard, respectively, leading the compared methods, and 79.70%
+trial-weighted success on LIBERO-Plus.
+Ablations demonstrate that RGB prediction provides beneficial
+supervisory signals, whereas exposing RGB latents to the action expert degrades performance, particularly
+under distribution shift. These findings support decoupling predictive supervision from action conditioning,
+with semantic and geometric latents providing the task-relevant representations for action generation.
+SeGo-WAM has two limitations. Encoding and predicting semantic and geometric latents adds inference
+overhead (Appendix G), and VAE compression of semantic features may discard fine visual details needed
+for tasks with subtle appearance cues. Future work will reduce this overhead and develop semantic encoders
+that better balance robustness and detail preservation.
+10
+
+
+[PDF page 11]
+References
+Mido Assran, Adrien Bardes, David Fan, Quentin Garrido, Russell Howes, Mojtaba Komeili, Matthew Muckley,
+et al. V-JEPA 2: Self-supervised video models enable understanding, prediction and planning. arXiv preprint
+arXiv:2506.09985, 2025. URL https://arxiv.org/abs/2506.09985.
+Qingwen Bu, Jisong Cai, Li Chen, Xiuqi Cui, Yan Ding, Siyuan Feng, Shenyuan Gao, Xindong He, Xu Huang, Shu
+Jiang, et al. AgiBot World Colosseo: A large-scale manipulation platform for scalable and intelligent embodied
+systems. In IEEE/RSJ International Conference on Intelligent Robots and Systems, 2025.
+Sili Chen, Hengkai Guo, Shengnan Zhu, Feihu Zhang, Zilong Huang, Jiashi Feng, and Bingyi Kang. Video Depth
+Anything: Consistent depth estimation for super-long videos. arXiv preprint arXiv:2501.12375, 2025a.
+Tianxing Chen, Zanxin Chen, Baijun Chen, Zijian Cai, Yibin Liu, Zixuan Li, Qiwei Liang, et al. RoboTwin 2.0: A
+scalable data generator and benchmark with strong domain randomization for robust bimanual robotic manipulation.
+arXiv preprint arXiv:2506.18088, 2025b.
+Yixiang Chen, Peiyan Li, Yuan Xu, Qisen Ma, Jiabing Yang, Kai Wang, Jianhua Yang, Dong An, He Guan, Gaoteng
+Liu, Jianlou Si, Jun Huang, Jing Liu, Nianfeng Liu, Yan Huang, and Liang Wang.
+FlowWAM: Optical flow
+as a unified action representation for world action models. arXiv preprint arXiv:2607.13017, 2026. URL https:
+//arxiv.org/abs/2607.13017.
+Damai Dai, Chengqi Deng, Chenggang Zhao, R. X. Xu, Huazuo Gao, Deli Chen, Jiashi Li, Wangding Zeng, Xingkai
+Yu, Y. Wu, Zhenda Xie, Y. K. Li, Panpan Huang, Fuli Luo, Chong Ruan, Zhifang Sui, and Wenfeng Liang.
+DeepSeekMoE: Towards ultimate expert specialization in mixture-of-experts language models. In Proceedings of
+the Annual Meeting of the Association for Computational Linguistics, pages 1280–1297, 2024.
+Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim Entezari, et al. Scaling Rectified Flow Transformers for
+High-Resolution Image Synthesis. arXiv preprint arXiv:2403.03206, 2024. URL https://arxiv.org/abs/2403.03206.
+William Fedus, Barret Zoph, and Noam Shazeer. Switch Transformers: Scaling to Trillion Parameter Models with
+Simple and Efficient Sparsity. Journal of Machine Learning Research, 23(120):1–39, 2022. URL https://jmlr.org/
+papers/v23/21-0998.html.
+Senyu Fei, Siyin Wang, Junhao Shi, Zihao Dai, Jikun Cai, Pengfang Qian, Li Ji, Xinzhe He, Shiduo Zhang, Zhaoye Fei,
+Jinlan Fu, Jingjing Gong, and Xipeng Qiu. LIBERO-Plus: In-depth robustness analysis of vision-language-action
+models. arXiv preprint arXiv:2510.13626, 2025. URL https://arxiv.org/abs/2510.13626v3.
+Melvyn A. Goodale and A. David Milner. Separate Visual Pathways for Perception and Action. Trends in Neuro-
+sciences, 15(1):20–25, 1992.
+Jun Guo, Qiwei Li, Peiyan Li, Zilong Chen, Nan Sun, Yifei Su, Heyun Wang, Yuan Zhang, Xinghang Li, and
+Huaping Liu. Unified 4D world action modeling from video priors with asynchronous denoising. arXiv preprint
+arXiv:2604.26694, 2026. URL https://arxiv.org/abs/2604.26694.
+Yanjiang Guo, Yucheng Hu, Jianke Zhang, Yen-Jen Wang, Xiaoyu Chen, Chaochao Lu, and Jianyu Chen.
+Prediction with action:
+Visual policy learning via joint denoising process.
+In Advances in Neural Infor-
+mation Processing Systems, volume 37, 2024.
+URL https://proceedings.nips.cc/paper_files/paper/2024/hash/
+cbe25fa0e7c7084049276888a09acc8d-Abstract-Conference.html.
+Yucheng Hu, Yanjiang Guo, Pengchao Wang, Xiaoyu Chen, Yen-Jen Wang, Jianke Zhang, Koushil Sreenath, Chaochao
+Lu, and Jianyu Chen. Video prediction policy: A generalist robot policy with predictive visual representations. In
+International Conference on Machine Learning (ICML), pages 24328–24346, 2025. URL https://arxiv.org/abs/2412.
+14803.
+Physical Intelligence, Kevin Black, Noah Brown, et al. π0.5: A vision-language-action model with open-world gener-
+alization. arXiv preprint arXiv:2504.16054, 2025. URL https://arxiv.org/abs/2504.16054.
+Eric Jang, Sudheendra Vijayanarasimhan, Peter Pastor, Julian Ibarz, and Sergey Levine. End-to-end learning of
+semantic grasping. In Conference on Robot Learning (CoRL), pages 119–132, 2017. URL https://arxiv.org/abs/1707.
+01932.
+Haoyi Jiang, Liu Liu, Xinjiang Wang, Zhihao Sun, Zequn Chen, Sen Wang, Xinjie Wang, Xia Chen, Jingfeng Yao,
+Weiheng Zhao, Shanglin Yuan, Zhizhong Su, Wei Sui, Wenyu Liu, and Xinggang Wang. Rethinking representations
+for world-action modeling. arXiv preprint arXiv:2609.38163, 2026.
+Aran Komatsuzaki, Joan Puigcerver, James Lee-Thorp, Carlos Riquelme Ruiz, Basil Mustafa, Joshua Ainslie, Yi Tay,
+Mostafa Dehghani, and Neil Houlsby. Sparse upcycling: Training mixture-of-experts from dense checkpoints. In
+International Conference on Learning Representations, 2023.
+11
+
+
+[PDF page 12]
+Fuhao Li, Wenxuan Song, Han Zhao, Jingbo Wang, Pengxiang Ding, Donglin Wang, Long Zeng, and Haoang
+Li.
+Spatial forcing: Implicit spatial representation alignment for vision-language-action model.
+arXiv preprint
+arXiv:2510.12276, 2025a. URL https://arxiv.org/abs/2510.12276.
+Shuang Li, Yihuai Gao, Dorsa Sadigh, and Shuran Song. Unified Video Action Model. In Proceedings of Robotics:
+Science and Systems (RSS), 2025b. URL https://arxiv.org/abs/2503.00200.
+Weixin Liang, Lili Yu, Liang Luo, Srinivasan Iyer, Ning Dong, Chunting Zhou, Gargi Ghosh, Mike Lewis, Wen-tau
+Yih, Luke Zettlemoyer, and Xi Victoria Lin. Mixture-of-Transformers: A Sparse and Scalable Architecture for
+Multi-Modal Foundation Models. arXiv preprint arXiv:2411.04996, 2024. URL https://arxiv.org/abs/2411.04996.
+Haitao Lin, Hanyang Yu, Jingshun Huang, He Zhang, Yonggen Ling, Ping Tan, Xiangyang Xue, and Yanwei Fu.
+Universal pose pretraining for generalizable vision-language-action policies. arXiv preprint arXiv:2602.19710, 2026.
+Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching for generative
+modeling. arXiv preprint arXiv:2210.02747, 2022. URL https://arxiv.org/abs/2210.02747.
+Bo Liu,
+Yifeng Zhu,
+Chongkai Gao,
+Yihao Feng,
+Qiang Liu,
+Yuke Zhu,
+and Peter Stone.
+LIBERO:
+Benchmarking
+knowledge
+transfer
+for
+lifelong
+robot
+learning.
+In
+Advances
+in
+Neural
+Information
+Processing Systems,
+volume
+36,
+2023.
+URL
+https://proceedings.neurips.cc/paper_files/paper/2023/hash/
+8c3c666820ea055a77726d66fc7d447f-Abstract-Datasets_and_Benchmarks.html.
+Kai Liu, Jiangran Lyu, Tingyu Deng, Yixin Zheng, Jingtian Wan, Wenbo Cui, Mi Yan, Yizhou Zhou, Haoran Li,
+Dongbin Zhao, Zhizheng Zhang, and He Wang. What Visual Representations Do World Action Models Need?
+arXiv preprint arXiv:2610.13024, 2026a. URL https://arxiv.org/abs/2610.13024.
+Yu Liu, Hetian Guo, Tianlv Huang, Ziyi Cai, Wudi Chen, Hantang Wang, Qiutong Liu, Yingzhi Peng, Wei Han,
+Peijun Tang, et al. PLaW-VLA: Predictive latent world modeling for vision-language-action policies. arXiv preprint
+arXiv:2610.12285, 2026b.
+Javier Alejandro Lopetegui Gonzalez, Paul Pacaud, and Cordelia Schmid. Spatially aware world action model via
+geometric latent diffusion. arXiv preprint arXiv:2609.02531, 2026. URL https://arxiv.org/abs/2609.02531.
+Yunfan Lou, Xiaowei Chi, Xiaojie Zhang, Zezhong Qian, Chengxuan Li, Rongyu Zhang, Yaoxu Lyu, Guoyu Song,
+Chuyao Fu, Haoxuan Xu, Pengwei Wang, and Shanghang Zhang. Mask world model: Predicting what matters for
+robust robot policy learning. arXiv preprint arXiv:2604.19683, 2026. URL https://arxiv.org/abs/2604.19683v2.
+Zuxing Lu, Hongjia Zhai, Guanzhi Wang, Huajian Zeng, Jiaqi Yang, Jingyu Liu, Lei Cheng, Yuantai Zhang, Yuheng
+Qiu, Zezhou Cheng, Ivan Laptev, Danfei Xu, Benjamin Riviere, Giuseppe Loianno, Eric Xing, and Xingxing Zuo.
+World-Action Models for Robot Learning and Control: A Survey. arXiv preprint arXiv:2609.16074, 2026.
+Fulong Ma, Daojie Peng, Wenjun Yue, Jiahang Cao, Bintao Wang, Qiang Zhang, and Jun Ma.
+GeoSem-WAM:
+Geometry- and semantic-aware world action models. arXiv preprint arXiv:2606.03188, 2026. URL https://arxiv.
+org/abs/2606.03188.
+A. David Milner and Melvyn A. Goodale. Two Visual Systems Re-viewed. Neuropsychologia, 46(3):774–785, 2008.
+Manthan Patel, Jonas Frey, Mayank Mittal, Fan Yang, Alexander Hansson, Amir Bar, Cesar Cadena, and Marco
+Hutter. DeFM: Learning foundation representations from depth for robotics. arXiv preprint arXiv:2601.18923,
+2026. URL https://arxiv.org/abs/2601.18923v3.
+Noam Shazeer, Azalia Mirhoseini, Krzysztof Maziarz, Andy Davis, Quoc Le, Geoffrey Hinton, and Jeff Dean. Outra-
+geously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer. arXiv preprint arXiv:1701.06538,
+2017. URL https://arxiv.org/abs/1701.06538.
+Mohit Shridhar, Lucas Manuelli, and Dieter Fox. CLIPort: What and where pathways for robotic manipulation. In
+Conference on Robot Learning (CoRL), pages 894–906, 2021. URL https://arxiv.org/abs/2109.12098.
+Oriane Siméoni, Huy V. Vo, Maximilian Seitzer, Federico Baldassarre, Maxime Oquab, et al. DINOv3. arXiv preprint
+arXiv:2508.10104, 2025.
+StarVLA Community. StarVLA: A lego-like codebase for vision-language-action model developing. arXiv preprint
+arXiv:2604.05014, 2026. URL https://arxiv.org/abs/2604.05014.
+Team Wan, Ang Wang, Baole Ai, Bin Wen, Chaojie Mao, Chen-Wei Xie, et al. Wan: Open and advanced large-scale
+video generative models. arXiv preprint arXiv:2503.20314, 2025.
+Jialin Tian, Zhuofan Li, Xinkai Wang, Bokai Lin, Chenyi Wang, Xinyu Zhan, Cewu Lu, and Lixin Yang.
+Uni-
+FlowWAM: A unified world-action model with visual semantics and 4D geometry. arXiv preprint arXiv:2610.30991,
+2026. URL https://arxiv.org/abs/2610.30991.
+Leslie G. Ungerleider and Mortimer Mishkin. Two Cortical Visual Systems. In David J. Ingle, Melvyn A. Goodale,
+and Richard J. W. Mansfield, editors, Analysis of Visual Behavior, pages 549–586. MIT Press, Cambridge, MA,
+12
+
+
+[PDF page 13]
+1982.
+Laurens van der Maaten and Geoffrey Hinton. Visualizing data using t-SNE. Journal of Machine Learning Research,
+9(86):2579–2605, 2008.
+Jiayu Wang, Bin Zhu, Yue Yu, and Jingjing Chen. MoWAM: Explicit future motion prediction for efficient world
+action models. arXiv preprint arXiv:2609.20709, 2026a. URL https://arxiv.org/abs/2609.20709v1.
+Yuran Wang, Siqiao Huang, Mingleyang Li, Chenhao Zhang, Jiaqi Liang, Weiyang Jin, Yue Chen, Xuemin Chi,
+Donghao Zhou, Qize Yu, Yu-Kai Wang, Yuhan Rui, Shenzhe Yao, Zhen Yuan, Zhenhao Shen, Kefei Zhu, Zijie Zhu,
+Ning Gao, Xiaowei Chi, Guanqi He, Shanghang Zhang, Hao Dong, Lin Shao, and Hang Zhao. OpenWAM: An open,
+modular exploration towards systematic world-action model pretraining. arXiv preprint arXiv:2609.07398, 2026b.
+Tianyu Xin, Wanqi Zhong, Bowen Hu, Zhangchi Guo, Lijie Wang, Yiming Wang, Haoran Liao, Heyang Yu, Xiaoyu
+Tian, Zhiding Yu, and Yiming Li. PrismWAM: Decoupling state representations in world action models. arXiv
+preprint arXiv:2610.26564, 2026.
+Ge Yan, Jinghao Liu, Yuzhi Fan, Lei Cai, Minwen Liao, Jesse Zhang, and Dieter Fox.
+Flex-π: A multi-stream
+world-action model with compute flexibility. arXiv preprint arXiv:2608.10860, 2026.
+Lishan Yang, Wenxuan Song, Xi Wang, Pingyue Sheng, Zheng Fang, Ziyang Zhou, Junjie He, Haodong Yan, Jiayi
+Chen, Nan Sun, Qiao Sun, Pengwei Wang, Lingqiao Liu, Yan Wang, Yuxiang Gao, Feras Dayoub, and Haoang Li.
+4D-WAM: Infusing spatiotemporal awareness into world action models through trajectory fields. arXiv preprint
+arXiv:2608.08023, 2026. URL https://arxiv.org/abs/2608.08023.
+Angen Ye, Boyuan Wang, Chaojun Ni, Guan Huang, Guosheng Zhao, Hao Li, et al. GigaWorld-Policy: An effi-
+cient action-centered world–action model. arXiv preprint arXiv:2603.17240, 2026. URL https://arxiv.org/abs/2603.
+17240.
+Hanyang Yu, Haitao Lin, Jingbo Zhang, Wenyao Zhang, Chenghao Gu, Heng Li, and Ping Tan. MaskWAM: Unifying
+mask prompting and prediction for world-action models. arXiv preprint arXiv:2606.13515, 2026.
+Tianyuan Yuan, Zibin Dong, Yicheng Liu, and Hang Zhao. Fast-WAM: Do world action models need test-time future
+imagination? arXiv preprint arXiv:2603.16666, 2026.
+Yanjie Ze, Gu Zhang, Kangning Zhang, Chenyuan Hu, Muhan Wang, and Huazhe Xu. 3D Diffusion Policy: Gener-
+alizable visuomotor policy learning via simple 3d representations. In Robotics: Science and Systems, 2024. URL
+https://arxiv.org/abs/2403.03954.
+Wenyao Zhang, Hongsi Liu, Zekun Qi, Yunnan Wang, Xinqiang Yu, Jiazhao Zhang, Runpei Dong, Jiawei He, He Wang,
+Zhizheng Zhang, Li Yi, Wenjun Zeng, and Xin Jin. DreamVLA: A vision-language-action model dreamed with
+comprehensive world knowledge. In Advances in Neural Information Processing Systems (NeurIPS), 2025. URL
+https://arxiv.org/abs/2507.04447.
+Yuyang Zhang, Wenyao Zhang, Zekun Qi, He Zhang, Haitao Lin, Jingbo Zhang, Yao Mu, Xiaokang Yang, Wenjun
+Zeng, and Xin Jin. ImageWAM: Do world action models really need video generation, or just image editing? arXiv
+preprint arXiv:2606.19531, 2026. URL https://arxiv.org/abs/2606.19531v1.
+Chuning Zhu, Raymond Yu, Siyuan Feng, Benjamin Burchfiel, Paarth Shah, and Abhishek Gupta. Unified World
+Models: Coupling Video and Action Diffusion for Pretraining on Large Robotic Datasets. In Proceedings of Robotics:
+Science and Systems (RSS), 2025.
+13
+
+
+[PDF page 14]
+Appendix
+A
+Appendix Overview
+The appendix documents the implementation and evaluation of SeGo-WAM, including representation pre-
+processing, training, RGB-generation omission, ablations and additional experimental results. Tab. S1 links
+these sections to the corresponding analyses in the main text.
+Table S1 Appendix sections and the main-text sections they support.
+App. Content
+Main paper
+Method details
+B
+Views, depth, semantics, frozen assets, augmentation
+Sec. 3.2
+C
+Initialization, attention, MoE, objective, routing
+Sec. 3.3
+D
+RGB-omission invariance and paired check
+Sec. 3.4
+Experimental protocol
+E
+Benchmarks, training and inference settings
+Sec. 4.1
+F
+Baseline sources and observed modalities
+Tabs. 1, 2
+Additional results
+G
+Inference cost across configurations
+Sec. 4.4
+H
+Ablation recipe and MoE ablation
+Tab. 3
+I
+Representation analysis, paired rollouts
+Fig. 3
+J
+Real-world protocol, stage scores, extra-task rollouts
+Fig. 4
+K
+Per-task RoboTwin-C2R and Full results
+Tab. 1
+B
+Representations and Preprocessing
+Frozen VAEs encode depth and semantic features for world modeling and action conditioning, while RGB
+latents serve as auxiliary prediction targets. The following specifications define the camera layouts, modality
+encodings, pretraining data and augmentations used to construct these inputs and targets.
+Camera layout and temporal sampling.
+RoboTwin provides one head view and two wrist views, each at
+240 × 320. These are resized and tiled into a 384 × 320 canvas, with 256 × 320 pixels for the head view and
+128 × 160 for each wrist view. LIBERO and LIBERO-Plus place the main and wrist views side by side in
+a 224 × 448 canvas. Each sample contains 33 states and 32 actions. Sampling an image every fourth state
+yields nine visual frames. Each RoboTwin world stream contains 360 tokens, including 120 current-condition
+tokens.
+Depth encoding.
+Simulation provides ground-truth depth for current conditions and future targets.
+RoboTwin depth is converted from millimeters to meters, clipped to 0–1.5 m and mapped to [−1, 1] before
+encoding with the frozen PrismWAM depth VAE (Xin et al., 2026). The resulting 48-channel latents use
+depth-specific normalization statistics. Geometric augmentation uses nearest-neighbor interpolation on raw
+depth before resizing to the encoder’s view layout.
+Semantic encoding.
+Frozen DINOv3 ViT-B/16 extracts 768-channel patch features. The frozen S-VAE
+compresses these features to 48-channel posterior means, followed by parameter-free LayerNorm over channels
+(ϵ = 10−6). These normalized means define the semantic conditions and future targets. The S-VAE is trained
+separately to reconstruct standardized DINO features using feature MSE, cosine and KL losses over valid
+elements. Normalization statistics are computed from valid training frames. Its encoder and decoder each
+contain three Transformer layers with width 768, 16 attention heads and FFN width 2048; the bottleneck
+preserves the spatiotemporal token grid. The semantic features can retain color and fine visual attributes.
+14
+
+
+[PDF page 15]
+Visual encoder pretraining.
+We reuse PrismWAM’s pretrained depth VAE and train the S-VAE under the
+same data protocol (Tab. S2). The RoboTwin S-VAE uses Flex-π DINO features (Yan et al., 2026); depth-
+VAE pretraining uses approximately 2,300 hours of AgiBotWorld-Beta (Bu et al., 2025) and RoboTwin
+depth (Xin et al., 2026). Both VAEs are pretrained on clean and randomized RoboTwin observations using
+reconstruction objectives without action supervision, then frozen during joint world–action training. The
+LIBERO S-VAE is trained for 150,000 updates on the four standard suites, with a task-stratified split of
+1,671 training and 40 validation episodes and no LIBERO-Plus perturbations. RoboTwin-C2R uses clean
+demonstrations for joint world–action training; its frozen VAEs are pretrained on both clean and randomized
+observations.
+Table S2 Frozen visual encoders and VAEs. The S-VAE and depth VAE are trained with reconstruction and
+KL losses.
+Component
+Pretraining data
+Domain exposure
+Action supervision
+DINOv3 / Wan2.2 RGB VAE
+Upstream image / video
+Upstream corpora
+No
+RoboTwin S-VAE
+Flex-π RoboTwin DINO
+features (Yan et al., 2026)
+RoboTwin clean +
+randomized
+No
+LIBERO S-VAE
+Standard LIBERO, four suites
+No LIBERO-Plus
+perturbations
+No
+PrismWAM depth VAE
+AgiBotWorld-Beta + RoboTwin
+depth (Xin et al., 2026)
+RoboTwin clean +
+randomized
+No
+RGB encoding.
+The frozen Wan2.2 VAE defines the RGB latent space, using normalization statistics sep-
+arate from those of the semantic VAE.
+Augmentation.
+Each training clip is augmented with probability 0.5. Each camera then independently
+draws one of three groups: photometric, noise, or both. The photometric group applies color jitter (brightness,
+contrast and saturation 0.2; hue 0.03) in random order, followed by gamma correction with an exponent drawn
+from [0.9, 1.1]. The noise group adds Gaussian noise with σ = 0.01 to RGB values in [0, 1]. All groups also
+crop each view to a side-length ratio drawn from [0.95, 1.0] at a fixed aspect ratio and rotate it within ±5◦. All
+parameters and noise samples are drawn per camera and fixed across frames. Geometric transforms are shared
+by RGB and native depth, with bilinear interpolation for RGB and nearest-neighbor interpolation with zero
+fill for depth; RGB is then clipped to [0, 1]. Depth receives no photometric or noise augmentation. DINO
+features are extracted online from the augmented RGB images. Action labels remain unchanged, coarse
+dropout is disabled, and validation and inference use no augmentation.
+Temporal windows are sampled
+uniformly, and padded targets are excluded from the loss. All modality ablations use these augmentations.
+C
+Architecture and Training Details
+This section specifies the network initialization, attention, expert routing and optimization used to implement
+Eqs. (2)–(4). It also reports the learned routing distributions and model parameter counts.
+15
+
+
+[PDF page 16]
+.20
+.04
+.34
+.42
+.27
+.36
+.36
+1.00
+.05
+.12
+.65
+.17
+.42
+.01
+.14
+.42
+1.00
+.09
+.69
+.20
+.01
+.50
+.50
+1.00
+.03
+.01
+.24
+.72
+.31
+.31
+.32
+.05
+1.00
+.04
+.94
+.01
+.15
+.15
+.35
+.35
+1.00
+.06
+.94
+.06
+.03
+.90
+1.00
+0
+0.5
+1
+RoboTwin
+RGB
+Depth
+Sem.
+Layer 22
+βℓ = 0.20
+E1
+E2
+E3
+E4
+Layer 25
+βℓ = 0.27
+E1
+E2
+E3
+E4
+Layer 28
+βℓ = 0.35
+E1
+E2
+E3
+E4
+LIBERO
+RGB
+Depth
+Sem.
+Layer 22
+βℓ = 0.27
+E1
+E2
+E3
+E4
+Layer 25
+βℓ = 0.30
+E1
+E2
+E3
+E4
+Layer 28
+βℓ = 0.36
+E1
+E2
+E3
+E4
+Gate probability
+(a)
+L22
+L25
+L28
+0
+0.5
+1
+Normalized entropy
+uniform at init.
+L22
+L25
+L28
+uniform at init.
+RoboTwin
+LIBERO
+RGB
+Depth
+Semantics
+(b)
+Figure S1 Modality routing in the MoE blocks. (a) Expert gate probabilities; panel titles give βℓ, and blank
+cells denote values below 0.005. (b) Gate entropy normalized by log 4; dotted lines mark uniform gates.
+Parameters and initialization.
+Each world stream has separate patch, text and time embeddings, a time
+projection and an output head. The depth and semantic interfaces are initialized from Wan2.2 and updated
+independently. The world streams share Transformer blocks, including the query, key and value projections
+and MoE layers. The world tower has 30 layers of width 3072 and is initialized from Wan2.2-TI2V-5B. The
+action tower has 30 layers of width 1024, is initialized by linear interpolation of the same weights, and uses
+separate projections and dense FFNs. DINOv3, the three VAEs and the text encoder remain frozen.
+Attention.
+Queries, keys and values are computed from the preceding layer in every stream. In addition
+to the modality mask in Eq. (2), current tokens are not flow-noised, are excluded from the loss and attend
+only to current tokens.
+Current RGB tokens attend to current RGB, while current depth and semantic
+tokens attend to each other. Future tokens use bidirectional temporal attention; world tokens do not attend
+to action tokens. At every semantic frame, the action expert reads semantic tokens only from head-view
+positions: the upper two thirds of the RoboTwin layout and the left half of the LIBERO layout. Wrist-view
+semantics remain prediction targets and can influence action indirectly through depth–semantic attention.
+MoE.
+World-tower blocks 22, 25 and 28, numbered from one, use K = 4 routed experts and one shared
+expert (Dai et al., 2024); all experts process every token. The action tower uses dense FFNs. Following
+sparse upcycling (Komatsuzaki et al., 2023), each routed FFN copies the pretrained dense FFN and receives
+a fixed-seed Gaussian weight perturbation with standard deviation 0.02 times that of the source tensor.
+The shared FFN is copied without perturbation. Its coefficient βℓ= sigmoid(aℓ) is learned per layer and
+shared across modalities, with aℓ= 0 at initialization (βℓ= 0.5).
+In Eq. (3), the gates are gℓ(m) =
+softmax(Wℓem + bℓ), where em is shared across MoE layers and Wℓ, bℓare layer-specific. The gates depend
+only on modality and therefore remain constant across inputs for a trained checkpoint. The router loss follows
+Switch Transformers (Fedus et al., 2022):
+Lrouter = λr K
+K
+X
+k=1
+fkPk,
+(S1)
+where Pk is expert k’s mean gate weight across modalities and MoE layers, and fk is the fraction of modality–
+layer pairs in which it receives the largest gate; ties select the lower expert index. The shared expert is
+excluded. The router loss uses λr = 0.01, no entropy term and a linear warmup over the first 5% of the initial
+training schedule: 1,611 updates for RoboTwin-C2R and 793 for LIBERO.
+Objective.
+Each modality loss in Eq. (4) averages squared errors over valid elements within each sample,
+applies the scheduler weight and then averages over samples.
+Image- and action-padding masks exclude
+padded targets, and current conditions are excluded from the loss. All four modality weights are one.
+16
+
+
+[PDF page 17]
+Optimization and noise schedules.
+Joint training uses AdamW with β = (0.9, 0.95) and BF16 mixed
+precision. The learning rate warms up linearly over the first 5% of updates to 10−4, then decays to 1%
+of this peak with a cosine schedule. LIBERO training is extended from 15 to 30 epochs by resuming the
+full training state after 15,870 updates. The update count is retained, and the schedule is adjusted to a
+total of 31,740 updates without restarting warmup. At resumption, the learning rate increases from 10−6
+to approximately 5.46 × 10−5, then decays to 10−6. The router-loss warmup remains 793 updates. Video
+and action flow schedules use 1,000 training timesteps, with timestep shift 5 (Esser et al., 2024) in both
+training and inference. For u ∼U(0, 1), the shifted noise level is σ = 5u/(1 + 4u). As regularization, each
+current depth or semantic latent c is replaced during training, with probability 0.1, by (1 −α)c + αϵ, where
+α ∼U(0, 0.2) and ϵ is Gaussian noise with the mean and standard deviation of c. Current RGB latents and
+inference inputs are left unperturbed. Tab. S4 lists the epochs and batch sizes for each benchmark.
+Learned routing.
+Fig. S1 reports gate probabilities and normalized entropy for one training run per bench-
+mark: RoboTwin-C2R at step 32,220 and LIBERO at step 31,740. Zero initialization of the router projections
+gives uniform gates and normalized entropy 1 for every modality. After training, the semantic stream con-
+centrates on a single routed expert in every layer of both checkpoints (largest gate ≥0.998, normalized
+entropy ≤0.008), and this expert differs from the dominant RGB expert in all six layers. RGB and depth
+have more distributed gate weights (normalized entropy 0.18–0.94), and depth gates include exact ties be-
+tween two experts in four of the six layers. Across the nine modality–layer pairs of each checkpoint, each
+routed expert receives the largest gate in at least one pair, indicating specialization across modalities. The
+shared-expert coefficient decreases from its initial 0.5 in every layer and grows with depth (0.20, 0.27 and 0.35
+on RoboTwin-C2R; 0.27, 0.30 and 0.36 on LIBERO). The two checkpoints share the same fixed upcycling
+perturbations, and their dominant RGB (E4/E3/E2) and semantic (E1/E2/E1) experts coincide, whereas
+their depth assignments differ. Tab. S7 reports the routing ablation.
+Parameter counts.
+The RoboTwin model contains approximately 7.258B parameters in the world–action
+network, depth/semantic interfaces and proprioceptive projection, excluding frozen encoders and codecs.
+Frozen components comprise T5 (5.681B), DINOv3 (85.697M), the RGB VAE (704.689M), depth VAE
+(704.599M) and S-VAE (33.200M).
+D
+RGB-Generation Omission: Invariance and Verification
+We establish the conditions under which RGB-generation omission preserves action predictions and evaluate
+this property on a trained checkpoint.
+The analysis follows the attention mask and modality-dependent
+routing in Sec. 3.4.
+Retained computation.
+Deployment retains the semantic and depth encoders, their world streams and the
+action tower. It omits RGB VAE operations, RGB tokens, the RGB output head and RGB scheduler updates
+while keeping all model weights fixed. RGB observations continue to supply the DINOv3 encoder.
+Proposition 1 (Omission invariance) Let B denote the RGB tokens and U the retained depth, semantic
+and action tokens. Under the attention mask of Eq. (2) and the modality-dependent routing of Eq. (3), fix the
+shared context, retained conditions, position identifiers, initial noise of U and denoising schedule. In exact
+arithmetic and without step caching, the retained trajectories and predicted action chunk are identical with
+and without B.
+Proof sketch. Every query in U attends only to keys in U. Residual connections, token-wise operations
+and modality-dependent routing introduce no dependence on B, and retained tokens keep the same position
+identifiers. Each retained operation therefore receives identical inputs with and without B. Induction over
+layers and denoising steps yields identical retained trajectories and action predictions.
+Numerical execution.
+Removing tokens can alter floating-point kernels and accumulation order.
+The
+cosine step cache compares predictions across active streams, so RGB removal can also alter cache decisions.
+17
+
+
+[PDF page 18]
+Benchmark deployment caches the retained streams. Paired consistency measurements disable caching and
+compilation and use identical initial noise for the retained streams.
+Paired checkpoint evaluation.
+Tab. S3 compares three execution modes of the same RGB-isolated
+RoboTwin checkpoint on one Open Microwave observation. Retained conditions, initial noise and the ten
+denoising steps are identical across modes. All three produce the same normalized action chunk; complete
+RGB omission reduces median latency from 1,388.7 to 960.4 ms (30.8%).
+Each mode uses one warmup
+request and ten timed requests on a single GPU with PyTorch 2.7.1+cu128. Caching and compilation are
+disabled.
+DINO, depth and text conditions are precomputed; timing includes joint denoising and RGB
+condition encoding when used. World decoding is disabled, and all model parameters remain resident during
+peak allocated-memory measurement.
+Table S3 RGB-generation omission at inference. All modes use the same retained conditions and initial noise.
+Same action: the normalized action chunk is identical to that of Full RGB.
+Execution mode
+Latency (ms/chunk)
+Speed-up
+Peak memory (GB)
+Same action
+Full RGB
+1388.7
+–
+29.249
+–
+Future RGB omitted
+1206.4
+13.1%
+29.233
+✓
+Entire RGB omitted
+960.4
+30.8%
+29.199
+✓
+E
+Evaluation Protocol
+The evaluation covers RoboTwin-C2R, RoboTwin-Full, LIBERO and LIBERO-Plus. This section specifies
+their data splits, success-rate aggregation and inference settings.
+Benchmarks and aggregation.
+RoboTwin-C2R uses 2,450 clean training episodes and 50 validation
+episodes. Evaluation comprises 100 episodes per task and condition across 50 tasks. RoboTwin-Full uses
+50 clean and 500 randomized demonstrations per task. RoboTwin success rates are averaged over tasks;
+Appendix K reports individual task results. LIBERO uses 50 trials per task. LIBERO-Plus evaluates the
+LIBERO checkpoint without additional fine-tuning and aggregates 10,030 trials across seven perturbation
+dimensions.
+Policy and scene configuration.
+Tab. S4 lists the training and inference settings. Evaluation uses model
+seed 42, scene seed 42 (10000 on LIBERO-Plus), ten denoising steps, guidance scale 1, 32 executed actions per
+chunk (10 on LIBERO and LIBERO-Plus) and action normalization fixed from the training set. Cosine step
+caching uses threshold 0.99 and at most three consecutive skips; compilation is disabled. Scene and instruction
+assignments are fixed independently of the policy, and controlled comparisons index clutter offsets by the
+global episode index. Each reported result comes from a single complete evaluation run, and success rates
+include all evaluated episodes.
+Table S4 Training and inference settings. RoboTwin-C2R and RoboTwin-Full differ only in training data: clean
+demonstrations for C2R, clean and randomized demonstrations for Full. LIBERO and LIBERO-Plus use the same
+checkpoint.
+Setting
+RoboTwin
+LIBERO
+Real world
+Epochs / global batch
+15 / 256
+30 / 256
+30 / 128
+Learning rate
+10−4
+10−4
+10−4
+Condition noise (p / αmax)
+0.1 / 0.2
+0.1 / 0.2
+0.1 / 0.2
+States / actions / frames
+33 / 32 / 9
+33 / 32 / 9
+33 / 32 / 9
+Action space
+14-D joint
+7-D end-effector
+end-effector + gripper
+Camera views
+head + two wrist
+main + wrist
+head + two wrist
+Canvas (H×W)
+384 × 320
+224 × 448
+384 × 320
+Depth source
+simulator GT
+simulator GT
+Video Depth Anything
+Semantic readout
+head view
+main view
+head view
+Denoising steps / executed actions
+10 / 32
+10 / 10
+10 / 32
+18
+
+
+[PDF page 19]
+F
+Baseline Sources and Input Modalities
+The baseline comparisons combine published results obtained under each method’s training and evaluation
+settings. We identify the sources for each benchmark and distinguish inference inputs from spatial supervision
+used during training.
+Result sources.
+RoboTwin-C2R results in Tab. 1,
+including PrismWAM, come from Table 1 of
+PrismWAM (Xin et al., 2026); LIBERO and LIBERO-Plus results in Tab. 2 come from its Table 2. The
+PrismWAM entry uses the Wan2.2-5B-based model with approximately 6B parameters.
+For RoboTwin-Full, π0.5 and FastWAM results come from Fast-WAM (Yuan et al., 2026), OpenWAM-α and
+starVLA-OFT results from OpenWAM (Wang et al., 2026b), and X-WAM and 4D-WAM results from their
+respective papers (Guo et al., 2026; Yang et al., 2026). The 4D-WAM Full and C2R results use FastWAM-
+Joint and LingBot-VA as base models, respectively. Easy and Hard values retain the reported precision; Avg.
+is their arithmetic mean, and a dash denotes an unavailable result.
+The per-task baselines in Tab. S10 come from the RoboTwin 2.0 leaderboard. Their means can differ slightly
+from the PrismWAM-reported values in Tab. 1.
+Input modalities.
+Tab. S5 distinguishes observed geometry from geometry used solely as a training target.
+Language and robot-state inputs follow each method’s evaluation protocol. In simulation, both SeGo-WAM
+and PrismWAM receive current ground-truth depth from the simulator.
+Table S5 Visual inputs and spatial supervision of the compared methods. Observed inputs are those used
+in simulation evaluation; spatial learning lists geometry used as a training target rather than as an input.
+Method
+Observed visual input
+Spatial learning
+π0.5 (Intelligence et al., 2025)
+RGB
+VLM / action pretraining
+OpenWAM-α (Wang et al., 2026b)
+RGB
+RGB world–action pretraining
+X-WAM (Guo et al., 2026)
+RGB
+Predicted depth / RGB-D reconstruction
+PrismWAM (Xin et al., 2026)
+RGB + current depth
+Depth prediction; simulator GT
+starVLA (StarVLA Community, 2026)
+RGB
+Vision-language features
+FastWAM (Yuan et al., 2026)
+RGB
+RGB prediction during training
+Spatial-Forcing (Li et al., 2025a)
+RGB
+Pretrained geometry teacher
+4D-WAM (Yang et al., 2026)
+RGB
+Trajectory-field feature alignment
+SeGo-WAM
+RGB + current depth
+DINOv3 + depth prediction; simulator GT
+G
+Inference Latency and Memory Usage
+We measure inference latency and peak allocated memory for SeGo-WAM, OpenWAM-α and PrismWAM
+on the same single-GPU hardware configuration. The comparison covers each method’s default deployment
+preset and alternative caching and compilation settings.
+Measurement protocol.
+Tab. S6 reports median, 10th–90th percentile and mean chunk latency over 100
+timed requests on five observations, together with first-call time and peak allocated memory. Per-action
+latency is the median chunk latency divided by the number of executed actions per chunk. OpenWAM-α
+uses PyTorch 2.7.1+cu128; PrismWAM and SeGo-WAM use 2.10.0+cu128.
+Execution configurations.
+Step cache reuses predictions according to cosine similarity; Step cache + com-
+pile additionally enables compilation; No cache/compile evaluates every denoising step. The SeGo-WAM
+Default and Step cache rows are separate measurements of the same configuration, with threshold 0.99 and
+at most three consecutive skips. OpenWAM-α Step cache runs 1 and 2 are also separate measurements. All
+SeGo-WAM configurations omit RGB generation. The paired experiment in Appendix D measures the effect
+of RGB omission separately.
+19
+
+
+[PDF page 20]
+Latency comparison.
+Under the default presets, SeGo-WAM requires 17.94 ms per executed action, com-
+pared with 5.58 ms for OpenWAM-α and 33.26 ms for PrismWAM. Without caching or compilation, the
+corresponding values are 42.19, 26.74 and 32.45 ms.
+Table S6 Single-GPU inference cost. Chunk and per-action latency in ms, first-call time in s and peak allocated
+memory in GB. P10–P90 is the 10th–90th percentile range; Default is each method’s deployment preset.
+Method
+Horizon
+Configuration
+Median
+P10–P90
+Mean
+Per action
+First call
+Peak
+OpenWAM-α
+(Wang et al., 2026b)
+32
+Default
+178.6
+176.5–180.2
+178.8
+5.58
+67.9
+25.2
+Step cache (run 1)
+379.3
+374.4–388.3
+380.0
+11.85
+1.8
+25.2
+Step cache (run 2)
+354.3
+351.5–364.2
+357.7
+11.07
+1.7
+25.2
+Step cache + compile
+178.0
+176.2–179.3
+177.9
+5.56
+13.6
+25.2
+No cache/compile
+855.6
+840.9–879.3
+860.9
+26.74
+2.4
+25.2
+PrismWAM
+(Xin et al., 2026)
+24
+Default
+798.1
+777.9–844.9
+805.5
+33.26
+1.2
+26.9
+Step cache
+370.7
+368.1–376.3
+372.0
+15.45
+0.8
+27.0
+Step cache + compile
+229.7
+227.0–237.3
+240.2
+9.57
+12.1
+27.0
+No cache/compile
+778.8
+771.0–834.5
+792.6
+32.45
+1.2
+26.9
+SeGo-WAM
+32
+Default
+574.2
+568.1–597.9
+578.5
+17.94
+1.2
+29.2
+Step cache
+563.0
+556.7–584.9
+566.2
+17.59
+1.2
+29.2
+Step cache + compile
+417.1
+411.5–424.8
+424.3
+13.03
+32.3
+29.3
+No cache/compile
+1350.1
+1340.6–1386.5
+1361.7
+42.19
+4.2
+29.2
+H
+Modality and MoE Ablation Studies
+The ablations examine how modality supervision, action access and expert routing affect RoboTwin-C2R
+performance. All variants use the same training protocol to isolate the changed component.
+Modality configurations.
+Tab. 3 varies one modality while preserving the roles of the other two. Removed
+excludes the stream and its prediction loss; Auxiliary retains prediction without direct action access. Read
+current and Read current + future define the token groups available to the action expert. RGB-access variants
+retain separate RGB interfaces. The semantic head-view mask follows Appendix C.
+Training protocol.
+All variants train on clean RoboTwin demonstrations for 15 epochs, with global batch
+size 256, learning rate 10−4 and seed 42. Camera layout, augmentation, initialization, normalization and
+inference horizon match SeGo-WAM. Modality removal changes the prediction targets, while action-access
+comparisons retain the same prediction tasks.
+Expert routing.
+Tab. S7 replaces the three modality-routed MoE blocks with dense FFNs while keeping
+all other architecture and training settings fixed. Dense MoE improves Easy and Hard success by 1.30 and
+3.86 percentage points, respectively, raising their mean from 70.54% to 73.12%. The larger gain on Hard is
+consistent with a greater benefit from modality-specific capacity under distribution shift.
+Table S7 MoE ablation on RoboTwin-C2R (success, %). Dense FFN replaces the three modality-routed MoE
+blocks.
+World-tower FFN
+Easy
+Hard
+Avg.
+Dense FFN
+89.74
+51.34
+70.54
+Dense MoE (SeGo-WAM)
+91.04
+55.20
+73.12
+I
+Representation Robustness and Task Execution
+We assess representation stability under appearance perturbations and compare task executions from matched
+initial scenes. The analysis combines feature visualization, task-neighborhood entropy and state retrieval on
+RoboTwin and LIBERO-Plus with paired RoboTwin rollouts.
+20
+
+
+[PDF page 21]
+I.1
+Representation Robustness
+Clean and perturbed observations of the same state allow direct comparison of input encodings and final-
+layer Video DiT features. RoboTwin uses lighting shifts, and LIBERO-Plus uses fog perturbations (Figs. 3
+and S2).
+OpenWAM
+PrismWAM
+SeGo-WAM
+RGB
+DINOv3
+Feature
+Change
+Feature
+Change
+Feature
+Change
+Clean
+Fog L2
+Fog L5
+Fog L8
+OpenWAM
+PrismWAM
+SeGo-WAM
+Input
+Video DiT
+Appearance Perturbations
+Figure S2 Representations under LIBERO-Plus fog. Top: inputs, feature maps and cosine distance to the
+clean features (brighter: larger change). Bottom: t-SNE of input encodings and final-layer features. Colors denote
+tasks; filled and open markers denote clean and fogged inputs.
+Sampling.
+Each benchmark includes ten tasks, four demonstration trajectories per task and ten sam-
+pled states per trajectory, giving 400 base states. Pairing each clean state with three perturbation levels
+yields 1,600 observations per model and benchmark. RoboTwin uses blue-cast perturbations; LIBERO uses
+LIBERO-Plus fog on the main view. LIBERO wrist images, physical states and depth inputs remain fixed.
+21
+
+
+[PDF page 22]
+Feature extraction.
+Inputs share image orientation, resizing and view composition within each benchmark,
+followed by encoder-specific normalization. OpenWAM and PrismWAM use frozen RGB VAEs that produce
+matching encodings for these inputs. SeGo-WAM uses frozen DINOv3 features compressed to S-VAE posterior
+means. Video DiT features are extracted after layer 30: current RGB tokens for OpenWAM and current
+semantic tokens for SeGo-WAM at the final denoising step, and the cached RGB observation prefix for
+PrismWAM. RoboTwin uses each model’s RoboTwin checkpoint; LIBERO-Plus uses its LIBERO checkpoint.
+Spatial pooling produces fixed-length descriptors.
+Visualization.
+Each t-SNE (van der Maaten and Hinton, 2008) fit uses all ten tasks, seed 42 and perplexity
+30. Seven tasks (1,120 points) are displayed, selected by visual inspection to reduce overlap between point
+clouds. The displayed subsets exclude roller grasping, mug hanging and pot lifting on RoboTwin, and stove-
+bowl placement, sauce placement and stove operation on LIBERO. All quantitative measurements use all ten
+tasks.
+The feature maps show microwave opening under the strongest RoboTwin blue cast (Fig. 3) and table-bowl
+placement under LIBERO fog levels 2, 5 and 8 (Fig. S2). The DINOv3 column shows normalized last-layer
+patch features before S-VAE compression.
+Feature colors use three-component PCA fitted separately to
+each representation’s clean features. Clean and perturbed views share the 1st–99th percentile color range.
+Calibration uses all 400 LIBERO states and the first state of each RoboTwin task. Change maps show per-
+location cosine distance from the clean feature on a common 0–1 scale. In the t-SNE plots, colors identify
+tasks; filled and open markers denote clean and perturbed observations.
+Quantitative measures.
+Descriptors are L2-normalized. For each observation, we find its 30 nearest neigh-
+bors by cosine distance, excluding all versions of the same base state. Mean normalized task-neighborhood
+entropy is
+Htask = −
+1
+N log 10
+N
+X
+i=1
+10
+X
+c=1
+pic log pic,
+(S2)
+where N is the number of observations and pic is the fraction of observation i’s neighbors belonging to task
+c. Lower entropy indicates less mixing between tasks. State-retrieval R@1 measures how often a descriptor
+from the strongest perturbation retrieves its matching state from the 400 clean descriptors.
+At the Video DiT output, SeGo-WAM achieves task-neighborhood entropy of 0.095 on RoboTwin and 0.123
+on LIBERO-Plus, with R@1 of 99.0% and 100.0%, respectively. OpenWAM reaches R@1 of 14.75% and
+33.0%, and PrismWAM 1.0% and 46.25% (Tab. S8). At the LIBERO input, semantic features have lower
+R@1 than RGB features (54.5% versus 82.25%). The semantic retrieval advantage therefore emerges within
+the Video DiT.
+Table S8 State retrieval under appearance perturbations. R@1 (%) of Video DiT output features against 400
+clean states, under the strongest blue cast on RoboTwin and fog on LIBERO-Plus.
+Method
+Action-read tokens
+RoboTwin
+LIBERO-Plus
+OpenWAM (Wang et al., 2026b)
+Current RGB
+14.75
+33.00
+PrismWAM (Xin et al., 2026)
+Cached RGB prefix
+1.00
+46.25
+SeGo-WAM
+Current semantics
+99.00
+100.00
+22
+
+
+[PDF page 23]
+I.2
+Paired Task Execution
+We compare four selected RoboTwin executions from matched initial scenes and instructions. Both models
+use ten denoising steps, with execution horizons of 32 actions for SeGo-WAM and 24 for PrismWAM.
+SeGo-WAM
+PrismWAM
+Laptop
+opening
+Step 12
+Step 36
+Step 131
+Step 12
+Step 384
+Step 700
+Dual-shoe
+placement
+Step 64
+Step 228
+Step 413
+Step 92
+Step 332
+Step 600
+Stapler
+pressing
+Step 20
+Step 76
+Step 93
+Step 20
+Step 224
+Step 400
+Mug
+hanging
+Step 136
+Step 496
+Step 900
+Step 136
+Step 496
+Step 900
+Figure S3 Paired RoboTwin rollouts of SeGo-WAM (left) and PrismWAM (right). Green and red shading
+denote success and failure, circles mark target objects, and frame labels give control steps.
+In Fig. S3, SeGo-WAM completes laptop opening and places both shoes in the box. PrismWAM does not
+complete laptop opening and leaves one shoe outside the box. SeGo-WAM also completes stapler pressing,
+while PrismWAM fails to establish the required contact within the episode. Mug hanging requires grasping
+and precise alignment of the handle with the rack; neither model completes placement in the displayed pair.
+J
+Real-World Evaluation and Task Executions
+Real-world evaluation measures sequential task completion in phone packing and examines executions of bowl
+stacking and test-tube transfer. We specify the demonstration data, perturbation conditions and scoring
+protocol for the results in Fig. 4 and Tab. S9.
+Demonstration data.
+The phone-packing dataset contains 305 teleoperated demonstrations, split 95/5 by
+episode with seed 42. Each recording includes one head view, two wrist views and end-effector actions with
+gripper commands. Frozen Video Depth Anything (Chen et al., 2025a) estimates depth from RGB, and the
+frozen depth VAE encodes these estimates.
+Evaluation conditions.
+SeGo-WAM and π0.5 are fine-tuned on the same demonstrations and each evaluated
+over 20 rollouts per condition. Clean follows the training distribution, Light changes illumination intensity
+and color temperature, and Object adds randomly placed distractors. A rollout receives one point for each
+completed sequential stage: picking up the phone, placing it in the box and closing the lid.
+Progress metric.
+For N rollouts with stage scores qi ∈{0, 1, 2, 3}, normalized progress is
+P = 100
+3N
+N
+X
+i=1
+qi.
+(S3)
+23
+
+
+[PDF page 24]
+Tab. S9 reports total stage points and normalized progress for each condition. The perturbed average pools
+the 40 Light and Object rollouts, with 120 possible stage points.
+Table S9 Real-world phone-packing progress. Stage points per condition (maximum 60: 20 rollouts × 3 stages)
+and normalized progress P (%). Perturbed pools the Light and Object rollouts (maximum 120).
+Stage points
+Normalized progress P (%)
+Method
+Clean
+Light
+Object
+Perturbed
+Clean
+Light
+Object
+Perturbed
+π0.5
+35
+25
+30
+55
+58.3
+41.7
+50.0
+45.8
+SeGo-WAM
+47
+34
+39
+73
+78.3
+56.7
+65.0
+60.8
+Additional task executions.
+Fig. S4 shows complete executions of phone packing, bowl stacking and test-
+tube transfer. Bowl stacking requires grasping two bowls in sequence and stacking them onto a third. Test-
+tube transfer requires grasping two tubes from a holder and inserting each into a rack. For these two tasks,
+Light uses dynamic illumination that cycles through saturated colors, and Object adds distractors such as
+bowls, tools and printed markers. Bowl stacking also combines both perturbations in Obj.+Light. Phone
+packing uses fixed illumination changes. All stages are completed in the displayed executions. The additional
+tasks are evaluated qualitatively; quantitative progress scores are computed from phone-packing trials.
+24
+
+
+[PDF page 25]
+Clean
+t = 3 s
+Start
+t = 26 s
+Pick up phone
+t = 46 s
+Place in box
+t = 71 s
+Lift lid
+t = 86 s
+Cover box
+t = 121 s
+Done
+illum.
+Light
+t = 3 s
+t = 26 s
+t = 46 s
+t = 71 s
+t = 86 s
+t = 121 s
+illum.
+Object
+t = 3 s
+t = 21 s
+t = 41 s
+t = 66 s
+t = 81 s
+t = 113 s
+illum.
+Clean
+t = 3 s
+Start
+t = 13.5 s
+Grasp bowl 1
+t = 21 s
+Stack bowl 1
+t = 43.5 s
+Grasp bowl 2
+t = 53.5 s
+Stack bowl 2
+t = 64 s
+Done
+illum.
+Light
+t = 3 s
+t = 16 s
+t = 23.5 s
+t = 46 s
+t = 56 s
+t = 66 s
+illum.
+Obj.+Light
+t = 3 s
+t = 18.5 s
+t = 26 s
+t = 56 s
+t = 71 s
+t = 84 s
+illum.
+Clean
+t = 2 s
+Start
+t = 9 s
+Grasp tube 1
+t = 18 s
+Insert tube 1
+t = 28.5 s
+Grasp tube 2
+t = 34 s
+Insert tube 2
+t = 39 s
+Done
+illum.
+Light
+t = 3 s
+t = 13.5 s
+t = 21 s
+t = 33.5 s
+t = 40 s
+t = 52 s
+illum.
+Object
+t = 5 s
+t = 34 s
+t = 48.5 s
+t = 78.5 s
+t = 97 s
+t = 104 s
+illum.
+Phone Packing
+Bowl Stacking
+Test-Tube Transfer
+Figure S4 Real-world executions. Phone packing, bowl stacking and test-tube transfer, from top to bottom. Rows
+are evaluation conditions and columns are successive keyframes labeled with elapsed time; the bar shows the current
+illumination color.
+25
+
+
+[PDF page 26]
+K
+Per-Task RoboTwin Results
+Tabs. S10 and S11 report success rates for all 50 tasks under RoboTwin-C2R and RoboTwin-Full, respectively,
+complementing the aggregate results in Tab. 1.
+On RoboTwin-C2R, SeGo-WAM exceeds, matches and falls below PrismWAM on 28/9/13 Easy tasks and
+30/0/20 Hard tasks, with mean gains of 3.06 and 2.04 percentage points. The largest Hard gains include
+Place Dual Shoes (+44 points), Handover Mic (+33), Press Stapler (+28) and Adjust Bottle (+23). The
+C2R comparison includes leaderboard methods with published per-task results; OpenWAM-α has no reported
+per-task values.
+26
+
+
+[PDF page 27]
+Table S10 Per-task success rates (%) on RoboTwin-C2R. Baseline results are taken from the RoboTwin 2.0
+leaderboard.
+π0.5
+starVLA
+FastWAM
+X-WAM
+SF
+4D-WAM
+PrismWAM SeGo-WAM
+Task
+Easy Hard Easy Hard Easy Hard Easy Hard Easy Hard Easy Hard Easy Hard
+Easy
+Hard
+Adjust Bottle
+99
+77
+84
+0
+99
+0
+92
+13
+97
+71
+80
+36
+98
+54
+100
+77
+Beat Block Hammer
+93
+23
+75
+2
+82
+0
+92
+21
+74
+13
+92
+28
+81
+48
+96
+40
+Blocks Ranking RGB
+72
+44
+39
+2
+81
+0
+85
+36
+83
+7
+88
+10
+87
+32
+91
+38
+Blocks Ranking Size
+45
+21
+14
+0
+52
+0
+33
+0
+42
+3
+54
+8
+56
+27
+69
+49
+Click Alarmclock
+65
+50
+60
+0
+99
+60
+95
+61
+89
+28
+100
+70
+100
+86
+100
+73
+Click Bell
+31
+35
+75
+7
+95
+7
+100
+52
+97
+28
+98
+77
+100
+78
+100
+68
+Dump Bin Bigbin
+92
+84
+54
+4
+94
+0
+88
+40
+83
+70
+86
+57
+84
+80
+93
+83
+Grab Roller
+99
+97
+94
+44
+100
+2
+95
+16
+98
+94
+100
+68
+100
+89
+100
+100
+Handover Block
+30
+12
+6
+0
+66
+0
+21
+21
+62
+2
+79
+25
+99
+37
+99
+10
+Handover Mic
+98
+6
+66
+1
+98
+0
+97
+8
+100
+2
+85
+13
+95
+24
+98
+57
+Hanging Mug
+17
+14
+1
+0
+14
+0
+17
+0
+17
+1
+70
+10
+38
+17
+68
+26
+Lift Pot
+98
+35
+68
+0
+91
+0
+77
+0
+98
+0
+88
+9
+99
+67
+100
+14
+Move Can Pot
+60
+10
+33
+0
+96
+0
+77
+34
+69
+1
+94
+17
+99
+19
+98
+15
+Move Pillbottle Pad
+46
+32
+40
+0
+92
+0
+78
+26
+77
+14
+89
+22
+100
+19
+100
+27
+Move Playingcard Away
+84
+65
+62
+0
+94
+0
+83
+11
+96
+15
+82
+35
+99
+65
+100
+46
+Move Stapler Pad
+20
+18
+14
+0
+33
+0
+26
+2
+31
+1
+43
+12
+33
+8
+44
+9
+Open Laptop
+93
+68
+22
+2
+84
+0
+72
+6
+89
+15
+85
+82
+91
+50
+99
+58
+Open Microwave
+86
+59
+10
+1
+17
+0
+9
+24
+66
+18
+68
+12
+57
+19
+29
+23
+Pick Diverse Bottles
+66
+42
+43
+15
+72
+0
+74
+26
+72
+38
+77
+44
+93
+78
+88
+81
+Pick Dual Bottles
+72
+57
+60
+20
+87
+1
+99
+55
+90
+47
+92
+67
+100
+96
+100
+88
+Place A2B Left
+71
+49
+24
+0
+69
+0
+70
+18
+67
+11
+71
+19
+83
+39
+95
+38
+Place A2B Right
+68
+39
+25
+1
+60
+1
+59
+21
+55
+6
+62
+42
+80
+41
+92
+52
+Place Bread Basket
+63
+60
+82
+5
+87
+0
+82
+40
+84
+53
+87
+77
+94
+77
+96
+81
+Place Bread Skillet
+76
+47
+79
+2
+85
+0
+82
+37
+82
+30
+82
+69
+90
+66
+93
+75
+Place Burger Fries
+82
+86
+85
+11
+97
+0
+93
+36
+98
+71
+86
+72
+98
+90
+98
+97
+Place Can Basket
+56
+10
+4
+0
+77
+0
+63
+15
+77
+10
+83
+51
+81
+31
+80
+35
+Place Cans Plasticbox
+31
+73
+95
+2
+98
+0
+93
+36
+94
+11
+94
+48
+100
+95
+99
+100
+Place Container Plate
+92
+72
+87
+3
+100
+0
+95
+52
+97
+54
+93
+82
+100
+68
+96
+81
+Place Dual Shoes
+70
+45
+30
+2
+67
+0
+38
+7
+83
+2
+66
+19
+73
+43
+90
+87
+Place Empty Cup
+96
+80
+85
+0
+90
+0
+93
+36
+94
+33
+99
+70
+99
+70
+100
+90
+Place Fan
+66
+26
+30
+1
+59
+0
+47
+6
+74
+7
+48
+17
+88
+42
+96
+31
+Place Mouse Pad
+34
+31
+11
+0
+55
+0
+49
+6
+35
+9
+54
+9
+89
+29
+87
+17
+Place Object Basket
+70
+29
+4
+1
+82
+0
+52
+20
+79
+16
+75
+40
+86
+44
+89
+42
+Place Object Scale
+78
+38
+20
+1
+83
+0
+66
+14
+73
+4
+79
+24
+88
+37
+94
+52
+Place Object Stand
+85
+47
+66
+0
+94
+0
+83
+28
+96
+32
+87
+42
+97
+76
+100
+82
+Place Phone Stand
+65
+37
+18
+0
+85
+0
+35
+4
+83
+1
+84
+21
+88
+47
+95
+14
+Place Shoe
+82
+50
+46
+0
+87
+0
+76
+31
+88
+61
+83
+52
+92
+55
+90
+40
+Press Stapler
+79
+63
+91
+10
+90
+3
+85
+20
+89
+55
+76
+61
+92
+50
+87
+78
+Put Bottles Dustbin
+78
+50
+11
+0
+55
+0
+71
+21
+58
+41
+68
+19
+90
+82
+90
+87
+Put Object Cabinet
+39
+22
+29
+0
+42
+0
+28
+16
+37
+1
+69
+47
+89
+28
+91
+16
+Rotate QRcode
+90
+21
+11
+0
+81
+0
+47
+2
+87
+22
+79
+67
+83
+26
+94
+9
+Scan Object
+49
+40
+63
+5
+68
+0
+32
+14
+76
+6
+73
+53
+94
+72
+93
+65
+Shake Bottle
+100
+100
+100
+5
+100
+10
+96
+67
+99
+84
+98
+72
+100
+79
+99
+97
+Shake Bottle Horizontally
+99
+100
+98
+9
+100
+9
+97
+66
+99
+87
+98
+70
+100
+80
+99
+94
+Stack Blocks Three
+77
+25
+20
+1
+89
+0
+72
+26
+75
+0
+95
+82
+90
+33
+98
+28
+Stack Blocks Two
+91
+43
+53
+1
+99
+0
+97
+76
+96
+19
+100
+34
+98
+60
+100
+69
+Stack Bowls Three
+81
+52
+46
+0
+80
+0
+69
+38
+79
+55
+82
+27
+84
+59
+84
+79
+Stack Bowls Two
+94
+70
+65
+0
+94
+0
+93
+67
+96
+79
+94
+81
+94
+74
+97
+85
+Stamp Seal
+53
+21
+12
+0
+30
+0
+58
+16
+39
+2
+74
+10
+80
+23
+95
+16
+Turn Switch
+52
+25
+16
+0
+39
+3
+68
+4
+40
+7
+86
+11
+70
+49
+63
+41
+Mean (50 tasks)
+70.66 46.00 46.52 3.16 77.76 1.92 69.98 25.84 77.18 26.74 81.50 41.80 87.98 53.16 91.04 55.20
+Note.
+Baselines: π0.5 (Intelligence et al., 2025), starVLA (StarVLA Community, 2026), FastWAM (Yuan et al., 2026), X-
+WAM (Guo et al., 2026), Spatial-Forcing (SF) (Li et al., 2025a), 4D-WAM (Yang et al., 2026) and PrismWAM (Xin et al., 2026).
+Bold: best per task and condition.
+27
+
+
+[PDF page 28]
+Table S11 Per-task success rates (%) on RoboTwin-Full. Easy and Hard denote clean and randomized evaluation
+scenes.
+π0.5
+FastWAM
+X-WAM
+SeGo-WAM
+Task
+Easy
+Hard
+Easy
+Hard
+Easy
+Hard
+Easy
+Hard
+Adjust Bottle
+100
+99
+100
+100
+100
+99
+100
+100
+Beat Block Hammer
+96
+93
+99
+97
+98
+96
+99
+96
+Blocks Ranking RGB
+92
+85
+100
+100
+99
+95
+95
+97
+Blocks Ranking Size
+49
+26
+94
+98
+76
+82
+97
+84
+Click Alarmclock
+98
+89
+100
+100
+98
+99
+94
+95
+Click Bell
+99
+66
+100
+100
+100
+100
+100
+100
+Dump Bin Bigbin
+92
+97
+97
+96
+90
+96
+97
+95
+Grab Roller
+100
+100
+100
+100
+100
+100
+100
+100
+Handover Block
+66
+57
+95
+81
+88
+79
+98
+93
+Handover Mic
+98
+97
+99
+100
+88
+89
+97
+99
+Hanging Mug
+18
+17
+58
+62
+46
+55
+57
+60
+Lift Pot
+96
+85
+100
+100
+100
+99
+100
+100
+Move Can Pot
+51
+55
+90
+88
+80
+84
+96
+100
+Move Pillbottle Pad
+84
+61
+100
+99
+96
+98
+100
+100
+Move Playingcard Away
+96
+84
+100
+100
+100
+98
+100
+100
+Move Stapler Pad
+56
+42
+77
+64
+67
+70
+84
+90
+Open Laptop
+90
+96
+98
+100
+96
+97
+100
+100
+Open Microwave
+34
+77
+62
+45
+89
+92
+55
+47
+Pick Diverse Bottles
+81
+71
+80
+85
+91
+92
+91
+91
+Pick Dual Bottles
+93
+63
+100
+96
+99
+100
+100
+100
+Place A2B Left
+87
+82
+95
+93
+90
+87
+99
+99
+Place A2B Right
+87
+84
+93
+99
+92
+89
+100
+99
+Place Bread Basket
+77
+64
+91
+93
+90
+91
+96
+97
+Place Bread Skillet
+85
+66
+90
+93
+90
+96
+98
+94
+Place Burger Fries
+94
+87
+96
+99
+97
+99
+97
+99
+Place Can Basket
+62
+62
+71
+69
+84
+82
+79
+80
+Place Cans Plasticbox
+94
+84
+99
+96
+99
+98
+100
+100
+Place Container Plate
+99
+95
+96
+100
+98
+100
+100
+100
+Place Dual Shoes
+75
+75
+94
+88
+83
+81
+92
+89
+Place Empty Cup
+100
+99
+100
+100
+98
+99
+100
+100
+Place Fan
+87
+85
+96
+96
+84
+92
+100
+95
+Place Mouse Pad
+60
+39
+83
+89
+84
+86
+85
+87
+Place Object Basket
+80
+76
+89
+88
+85
+87
+90
+92
+Place Object Scale
+86
+80
+90
+97
+93
+89
+94
+97
+Place Object Stand
+91
+85
+90
+94
+97
+96
+96
+98
+Place Phone Stand
+81
+81
+97
+99
+75
+80
+98
+99
+Place Shoe
+92
+93
+96
+99
+97
+99
+100
+100
+Press Stapler
+87
+83
+90
+97
+94
+90
+98
+94
+Put Bottles Dustbin
+84
+79
+95
+90
+85
+95
+96
+95
+Put Object Cabinet
+80
+79
+94
+89
+66
+76
+91
+80
+Rotate QRcode
+89
+87
+93
+89
+84
+83
+97
+88
+Scan Object
+72
+65
+89
+92
+86
+79
+97
+92
+Shake Bottle
+99
+97
+100
+100
+99
+99
+100
+100
+Shake Bottle Horizontally
+99
+99
+100
+100
+100
+99
+100
+100
+Stack Blocks Three
+91
+76
+95
+97
+97
+95
+100
+98
+Stack Blocks Two
+97
+100
+100
+100
+100
+100
+100
+100
+Stack Bowls Three
+77
+71
+80
+81
+88
+82
+90
+88
+Stack Bowls Two
+95
+96
+92
+98
+98
+98
+99
+94
+Stamp Seal
+79
+55
+90
+94
+93
+95
+100
+95
+Turn Switch
+62
+54
+61
+59
+61
+72
+75
+83
+Mean (50 tasks)
+82.74
+76.76
+91.88
+91.78
+89.80
+90.70
+94.54
+93.58
+Note. Published per-task baselines only. Sources: FastWAM (Yuan et al., 2026) for π0.5 and FastWAM; the original X-WAM
+paper (Guo et al., 2026) for X-WAM. X-WAM means retain reported precision. Bold: best per task and condition.
+28

@@ -1,0 +1,4215 @@
+
+[PDF page 1]
+Speculative Action Generation for World Action Models
+Lingkun Xiu1
+Xiaobo Wang2,3,†
+Bingwen Wei1
+Ruoyu Zhao4
+Jiahong Ning5
+Maoqing Li6
+Renquan Wan6
+Xiao-Ping Zhang1
+Jincheng Yu1
+Xinlei Chen1,†
+1 Tsinghua University
+2 Shenzhen University of Advanced Technology
+3 Sangfor Technologies Inc.
+4 City University of Hong Kong
+5 Infinigence AI
+6 AGIBot
+†Corresponding authors.
+Abstract
+World Action Models (WAMs) have shown strong capabil-
+ities in robotic manipulation by jointly predicting actions
+and future visual observations. However, iterative denoising
+incurs high inference latency, hindering continuous robot
+control in real time. Although recent methods have reduced
+the cost of visual prediction at inference, action denoising
+still requires multiple sequential calls to the action diffu-
+sion transformer (DiT) and accounts for over 70% of total
+inference latency. To address this bottleneck, we propose
+Speculative Action Generation (SAG), a plug-and-play spec-
+ulative sampling framework that enables multiple denoising
+steps per action DiT call without additional training or aux-
+iliary models. Specifically, SAG implements two alternative
+algorithms: (1) SAG-Residual adapts speculative sampling
+to deterministic action denoising using a local residual cri-
+terion for acceptance and Euler updates for correction. (2)
+SAG-Coupling reformulates action denoising as a stochastic
+differential equation to enable probabilistic acceptance and
+uses coupling for correction. Extensive experiments on simu-
+lated and real-world tasks demonstrate that SAG accelerates
+WAM action generation by 1.7–3.3× with comparable task
+performance and can be extended to flow-based vision lan-
+guage action (VLA) models with up to a 2.9× speedup on
+π0.5. Our project page is available at sag-wam.github.io.
+1. Introduction
+World Action Models (WAMs) learn robot policies by jointly
+predicting actions and future visual observations [3, 14,
+16, 17, 33, 40]. Mainstream WAMs couple a video diffu-
+sion transformer (DiT), which predicts future observations,
+with an action DiT conditioned on the resulting visual fea-
+tures [12, 16, 34, 37, 39]. However, both DiTs generate their
+outputs by iterative flow matching denoising and require
+multiple sequential calls, resulting in substantial inference
+latency [12, 16, 34]. Such latency can introduce delays be-
+tween consecutive action chunks, thereby hindering WAM
+deployment for real-time, continuous robot control [1, 13].
+Recent efforts have reduced this latency on the video
+side. For instance, Fast-WAM retains video prediction as a
+training objective but skips future video generation at infer-
+Success rate (%) ↑
+96
+100
+Action latency (ms) ↓
+0
+100
+200
+300
+140ms
+-55%
+63ms
++0.00
+-33%
+94ms
++0.35
+π0.5
+283ms
+-55%
+127ms
++0.35
+-51%
+140ms
++0.15
+Fast-WAM
+205ms
+-51%
+101ms
++0.10
+-47%
+109ms
++0.00
+Faster-WAM
+Action model
+SAG
+Time saved
+Baseline latency
+Baseline SR
+SAG-Residual
+SAG-Coupling
+Plug-and-play
+Figure 1. SAG: A plug-and-play framework for accelerating
+action generation. On LIBERO, both SAG variants reduce action
+generation latency by 33–55% across π0.5, Fast-WAM, and Faster-
+WAM while maintaining task success rates. Solid bars show latency
+with SAG, and hatched regions indicate time saved relative to
+each baseline. Success rate annotations report changes from each
+baseline in percentage points. Best viewed in color.
+ence [35]. Faster-WAM instead computes future visual fea-
+tures only once and reuses them at selected layers throughout
+action denoising [38]. However, with video latency reduced,
+sequential action denoising becomes the primary runtime
+bottleneck, consuming approximately 81–89% of the total
+inference time on the LIBERO benchmark (Table 1). Reduc-
+ing this latency without compromising task performance is
+challenging, since directly reducing the number of denoising
+steps can come at the cost of sample quality and each denois-
+ing step must wait for the output of the previous one [2, 27].
+Step distillation shortens the denoising chain but requires ad-
+ditional training and may degrade the policy (Sec. 2) [1, 31].
+We therefore aim to further accelerate action generation by
+reducing the number of sequential model calls per chunk,
+with no loss in task performance and no additional training.
+Speculative sampling offers a natural way to reduce se-
+quential model calls by exploiting parallel computation in-
+stead. In large language models (LLMs), a faster draft model
+generates several draft tokens, and the target model verifies
+them in one parallel call without changing its output dis-
+tribution [6, 15]. For action generation, draft states can be
+generated from the model’s past velocity predictions without
+1
+arXiv:2611.36009v1  [cs.RO]  26 Nov 2026
+
+
+[PDF page 2]
+an auxiliary model, since the velocity field learned through
+flow matching is often locally smooth [2, 10]. The action
+DiT can then verify them in one parallel call. However, de-
+terministic sampling in flow matching prevents the direct
+application of the probabilistic acceptance and correction
+rules of standard speculative sampling [9, 20].
+To this end, we propose Speculative Action Generation
+(SAG), a plug-and-play acceleration framework for WAMs
+without additional training or auxiliary models. SAG ad-
+dresses this challenge through two alternative algorithms:
+SAG-Residual adapts the speculative sampling rules to the
+original action sampling process, whereas SAG-Coupling
+reformulates action sampling as a stochastic process to retain
+the original rules. SAG-Residual extrapolates drafts along a
+recent velocity prediction, accepts drafts whose local Euler
+residuals do not exceed a tolerance, and corrects the first re-
+jected draft with an Euler update, which bounds each step’s
+deviation from an Euler step. SAG-Coupling replaces the
+ordinary differential equation (ODE) for action generation
+with an equivalent stochastic differential equation (SDE),
+whose discretization yields Gaussian transition densities for
+probabilistic acceptance [28]. It drafts from a clean action
+estimate so that drafts respond to stochastic perturbations,
+and corrects the first rejected draft with reflection maximal
+coupling [9], which preserves the distribution of the discrete
+stochastic target process. SAG-Residual is faster in most
+of our experiments, whereas SAG-Coupling provides this
+distributional guarantee.
+To evaluate SAG, we conduct extensive experiments with
+two representative WAMs, Fast-WAM and Faster-WAM,
+on three simulation benchmarks and four real robot tasks.
+Across these settings, SAG reduces the number of action
+DiT calls per chunk from 10 to as few as 3, accelerating
+action generation by 1.7–3.3× and overall inference by up
+to 2.6×, while keeping success rates within 1 percentage
+point of the original models in simulation (Fig. 1). It also
+complements step reduction, further accelerating sequential
+sampling at every tested number of denoising steps, and ab-
+lations confirm the role of each component. Beyond WAMs,
+SAG can be extended to flow-based vision language action
+(VLA) models, achieving up to a 2.9× speedup in action
+generation on π0.5 [4]. To sum up, our contributions are:
+• We propose SAG, a plug-and-play speculative action gen-
+eration framework for WAMs without additional training
+or auxiliary models.
+• We develop two alternative algorithms: SAG-Residual
+adapts the speculative sampling rules to flow matching
+inference, while SAG-Coupling reformulates the inference
+process to retain the original rules.
+• We demonstrate that SAG consistently accelerates action
+generation and maintains task performance for WAMs in
+simulation and real robot experiments. We further confirm
+that SAG can be extended to flow-based VLA models.
+2. Related Work
+2.1. World Action Models
+Building on pretrained video models, WAMs jointly pre-
+dict actions and future visual observations, demonstrating
+strong manipulation performance and generalization [3, 14,
+16, 26, 33]. Mainstream WAMs generate future observa-
+tions with a video DiT and condition an action DiT on the
+resulting visual features [12, 16, 34, 37, 39]. However, both
+DiTs require multiple sequential calls to generate their out-
+puts through iterative denoising, incurring high inference
+latency. Recent methods seek to reduce video latency by
+simplifying visual computation [22, 25]. For instance, Fast-
+WAM retains video prediction during training but skips fu-
+ture generation at inference [35]. In contrast, Faster-WAM
+caches future visual features from a single video DiT pass
+and reuses them at selected action DiT layers throughout
+action denoising [38]. Both methods retain iterative action
+denoising, which becomes the primary runtime bottleneck.
+Other methods shorten the denoising chain through distilla-
+tion. Flash-WAM distills video and action generation into
+one denoising step per modality using separate consistency
+functions [1]. AnyStep-WAM further trains a scheduler to
+adaptively choose the number of denoising steps [31]. How-
+ever, these distillation methods require additional training
+and may degrade model capabilities. Our work instead re-
+duces sequential action DiT calls without additional training
+while maintaining task performance.
+2.2. Speculative Sampling
+Speculative sampling is a technique for accelerating autore-
+gressive decoding in LLMs without changing the target dis-
+tribution [5, 6, 8, 15, 18, 19, 29, 32, 36]. A faster draft model
+proposes tokens that the target model verifies in parallel with
+probabilistic acceptance and correction [6, 15, 23, 30]. For
+continuous diffusion states, speculative sampling can retain
+probabilistic acceptance and correct rejected drafts with re-
+flection maximal coupling [9]. FlowCast extends speculative
+sampling to flow matching for image and video generation
+by extrapolating intermediate denoising states and verifying
+them using a velocity error threshold [2]. For flow-based
+VLAs, FLASH trains a draft model to generate complete
+action chunks, which the target model checks in parallel
+to decide how many initial actions to execute [24]. Unlike
+FLASH, we draft intermediate denoising states of WAMs
+from the target model’s own predictions, without an auxiliary
+model. Compared with FlowCast, SAG-Residual verifies
+drafts with step-scaled Euler residuals and reuses predictions
+across windows to avoid extra model calls. SAG-Coupling
+instead brings coupling-based correction [9] to flow match-
+ing through an SDE reformulation and clean action drafting.
+To our knowledge, this is the first application of speculative
+sampling to WAM action denoising.
+2
+
+
+[PDF page 3]
+(a) Baseline Action Generation
+Action
+DiT
+𝑣𝑛
+𝑥
+𝒏
+𝑥
+𝒏+ 𝟏
+Action
+DiT
+𝑣𝑛+1
+𝑥
+𝒏+ 𝟏
+𝑥
+𝒏+ 𝟐
+Action
+DiT
+𝑣𝑛+2
+𝑥
+𝒏+ 𝟐
+𝑥
+𝒏+ 𝟑
+(b) Speculative Action Generation (SAG)
+One Parallel Call
+Verification
+Drafting
+Action
+DiT
+𝑢𝑛
+𝑢𝑛+1
+𝑢𝑛+2
+𝑢𝑛+3
+𝑥
+𝒏
+෤𝑥
+𝒏+ 𝟏
+෤𝑥
+𝒏+ 𝟐
+෤𝑥
+𝒏+ 𝟑
+෤𝑥
+𝒏+ 𝟒
+෤𝑥
+𝒏+ 𝟏
+෤𝑥
+𝒏+ 𝟐
+෤𝑥
+𝒏+ 𝟑
+𝑥⋆
+𝒏+ 𝟑
+(b.1) SAG-Residual
+𝛿
+𝑥𝑛+1
+⋆
+𝛿
+𝑥𝑛+3
+⋆
+𝑣
+𝑣
+𝑣
+𝑥
+𝒏
+෤𝑥
+𝒏+ 𝟏
+෤𝑥
+𝒏+ 𝟐
+෤𝑥
+𝒏+ 𝟑
+𝑥⋆
+𝒏+ 𝟑
+(b.2) SAG-Coupling
+Accept
+Reject
+𝛿
+𝑥𝑛+2
+⋆
+Accept
+𝑥
+𝒏
+෤𝑥
+𝒏+ 𝟏
+෤𝑥
+𝒏+ 𝟐
+෤𝑥
+𝒏+ 𝟑
+Reflect
+𝑥⋆
+𝒏+ 𝟑
+𝐴
+𝐴
+𝐴
+Correction
+Replace
+Sequential Calls
+𝑈𝑛𝑞𝑛
+𝑝𝑛
+𝑈𝑛+1𝑞𝑛+1
+𝑝𝑛+1
+𝑈𝑛+2𝑞𝑛+2
+𝑝𝑛+2
+Accept
+Accept
+Reject
+𝑣: Velocity reference
+𝐴: Clean action reference
+Figure 2. Overview of Speculative Action Generation (SAG). (a) The baseline generates actions through sequential action DiT calls, each
+advancing one denoising step. (b) SAG generates multiple drafts through simple mathematical computations and processes them in one
+parallel call, enabling multiple denoising steps per model call. (b.1) SAG-Residual generates draft states using a fixed velocity reference ¯v,
+accepts drafts whose local Euler residuals do not exceed δ, and corrects the first rejected draft with an Euler update. (b.2) SAG-Coupling
+reconstructs the draft velocity from the clean action reference ¯A to generate draft states, uses the log density ratio for probabilistic acceptance,
+and corrects the first rejected draft using reflection maximal coupling.
+3. Preliminaries
+3.1. Flow Matching
+The action DiT trained with flow matching generates action
+chunks by integrating a learned velocity field vθ conditioned
+on c, which encodes observations and task information [20].
+With c fixed, the action state x(τ) evolves from Gaussian
+noise at τ = 1 to an action chunk at τ = 0 according to the
+deterministic ODE:
+dx(τ) = vθ(x(τ), τ; c) dτ.
+(1)
+At inference, we discretize Eq. (1) using forward Euler
+on the decreasing time grid 1 = τ0 > · · · > τK = 0, giving
+xk+1 = xk −hkvk(xk), x0 ∼N(0, I).
+(2)
+Here, xk is the intermediate action state at τk, hk = τk −
+τk+1 > 0 is the step size, and vk(x) denotes vθ(x, τk; c).
+Each velocity prediction depends on the state produced by
+the preceding update, so generating the final action chunk
+xK requires K sequential action DiT calls.
+3.2. Speculative Sampling
+Speculative sampling is a parallelizable inference strategy
+for accelerating autoregressive generation, particularly in
+LLMs [15]. For a token sequence y, we denote its joint prob-
+ability under the target model by p(y) and under the draft
+model by q(y). Speculative sampling uses a computationally
+cheaper draft model to generate multiple candidates, which
+the target model then verifies in parallel with a single call.
+Draft candidates are tested in order, and eyi at position i is
+accepted if
+Ui ≤αi(eyi) = min
+
+1, p(eyi | y<i)
+q(eyi | y<i)
+
+,
+(3)
+where y<i denotes the prefix preceding position i, and Ui ∼
+Unif(0, 1) is drawn independently for each candidate.
+At the first rejection, one needs to sample a replacement
+from the adjusted distribution:
+yi ∼norm(max (0, p(· | y<i) −q(· | y<i))) ,
+(4)
+where norm denotes normalization. With this replacement,
+the procedure discards all subsequent drafts and starts a new
+round of drafting from the corrected prefix. If all candi-
+dates are accepted, drafting instead resumes from the prefix
+extended with the full draft sequence. This procedure accel-
+erates inference by reducing sequential target model calls
+without changing the target model’s output distribution.
+3
+
+
+[PDF page 4]
+4. Speculative Action Generation
+Typically, existing WAMs generate an action chunk through
+sequential denoising, with each action DiT call depending
+on the state produced by the preceding update. To accelerate
+this process while maintaining action quality, we introduce
+two training-free algorithms based on speculative sampling
+(Sec. 3.2). SAG-Residual adapts the speculative sampling
+rules to the original action sampling process, whereas SAG-
+Coupling reformulates this process to retain the original rules.
+Both generate drafts at low computational cost without an
+auxiliary model and verify them in parallel, enabling mul-
+tiple integration steps per target model call (Fig. 2). From
+the current state xn, we generate L = min(M, K −n)
+draft states, where M is the maximum window length and
+exk denotes a draft state. We denote the predicted veloc-
+ity vθ(exk, τk; c) by uk. Appendix A of the supplementary
+material provides pseudocode for both SAG variants.
+4.1. SAG-Residual
+To adapt speculative sampling to deterministic action gen-
+eration, we replace the probabilistic acceptance rule with a
+local residual criterion and use Euler updates for correction.
+Velocity drafting.
+During training, the model vθ is super-
+vised to match a constant target velocity along each linear
+interpolation path between noise and action samples. This
+supervision encourages local smoothness of the velocity field
+in space and time. At inference, we exploit this local smooth-
+ness to generate L draft states from xn using a draft velocity
+¯v held fixed within each window:
+exk = xn −(τn −τk)¯v, k = n + 1, . . . , n + L.
+(5)
+For the first window, we obtain ¯v = v0(x0) from a single
+call to the target model, whereas subsequent windows reuse
+a prediction from the previous verification batch.
+Verification.
+We obtain velocity predictions along the
+drafted trajectory in a single batched call to the target model.
+Using these predictions, we compare each draft state exk+1
+with the corresponding Euler update x⋆
+k+1 = exk −hkuk. If
+the local Euler residual between these states does not exceed
+a predefined threshold δ ≥0, we accept the draft, i.e.,
+Rk =
+
+
+exk+1 −x⋆
+k+1
+
+
+2 = hk∥uk −¯v∥2 ≤δ.
+(6)
+Here, k = n, . . . , n + L −1 and exn = xn. Since Rk scales
+the velocity error by hk, a single δ bounds each accepted
+draft’s deviation from its Euler update, even when step sizes
+vary.
+Correction.
+We accept drafts in order and reject the first
+draft exj+1 with Rj > δ. We replace it with the corrected
+state xj+1 = x⋆
+j+1 and discard all subsequent drafts. We
+then restart drafting from xj+1 with ¯v = uj. If all drafts
+are accepted, we instead advance to xn+L = exn+L and set
+¯v = un+L−1 for the next window.
+4.2. SAG-Coupling
+To retain probabilistic acceptance and correction for action
+generation, we convert the action ODE into an SDE and ap-
+ply reflection maximal coupling to its discretized transitions.
+Action sampling reformulation.
+To apply speculative
+sampling to the action sampling process, we need a tar-
+get transition density to compute the acceptance probability
+in Eq. (3). To describe sampling with an increasing time
+variable, we set r = 1 −τ and denote vθ(xr, 1 −r; c) by
+vr. Using the relation between an SDE and its probability
+flow ODE [28], we convert the action ODE in Eq. (1) into an
+equivalent SDE by adding diffusion and correcting the drift
+to preserve the original time marginals when the velocity
+and score fields are exact,
+dxr =
+
+−vr + η2(r)
+2
+∇x log p1−r(xr)
+
+|
+{z
+}
+Corrected drift
+dr+ η(r) dBr
+|
+{z
+}
+Diffusion term
+, (7)
+where η(r) is the noise scale, ∇x log p1−r(xr) = −[xr +
+rvr]/(1 −r) is the score function of the marginal density
+p1−r (Appendix B.1), with equality for the exact velocity
+field, and Br is a standard Brownian motion.
+We apply the Euler–Maruyama method to discretize the
+SDE in Eq. (7) for action sampling. Over a step of size hk
+starting at rk = 1 −τk, the Brownian increment can be
+written as ∆Bk = Brk+hk −Brk = √hk zk, where zk ∼
+N(0, I). We choose η(r) = λ√1 −r with noise strength
+λ > 0 to cancel the 1/(1 −r) factor in the score correction.
+By substituting this schedule and the score function into
+Eq. (7) and using the Brownian increment above, we derive
+the final discrete update for action sampling:
+xk+1 = xk −hk
+
+akvk(xk) + λ2
+2 xk
+
+|
+{z
+}
+mP
+k (xk)
++σkzk,
+(8)
+where ak = 1+λ2rk/2 and σk = λ
+p
+hk(1 −rk). Since zk
+is standard Gaussian, this update defines the target transition
+Pk(· | xk) = N(mP
+k (xk), σ2
+kI), with density pk.
+Clean action drafting.
+To make drafts respond to the
+stochastic perturbations introduced by σkzk in Eq. (8), we
+cache a clean action estimate bAk(x) = x −τkvk(x). For the
+first window, we initialize the reference ¯A = bA0(x0) with a
+single target model call, whereas subsequent windows reuse
+a clean action estimate from the previous verification batch.
+We keep ¯A fixed within each window and reconstruct the
+draft velocity as evk = (exk −¯A)/τk. Thus, drafting involves
+only simple computations and requires no further calls to
+the target model. Starting from exn = xn, we generate L
+draft states by replacing the model velocity in Eq. (8) with
+evk, retaining the same coefficients and noise scale:
+exk+1 = exk −hk
+
+akevk + λ2
+2 exk
+
+|
+{z
+}
+mQ
+k
++σkzk.
+(9)
+4
+
+
+[PDF page 5]
+This
+update
+defines
+the
+Gaussian
+draft
+transition
+Qk(· | exk)
+=
+N(mQ
+k , σ2
+kI), with density qk and the
+same covariance as Pk.
+Verification.
+We obtain velocity predictions along the
+drafted trajectory in a single batched call to the target model.
+Each prediction uk gives the corresponding target mean
+mP
+k = mP
+k (exk) via Eq. (8). Since Pk and Qk are Gaussian
+with the same covariance, we compute the log density ratio
+at exk+1 as
+ℓk = log pk(exk+1)
+qk(exk+1) = −z⊤
+k ∆k −1
+2∥∆k∥2
+2,
+(10)
+where ∆k = (mQ
+k −mP
+k )/σk is the normalized mean
+difference. We verify each draft state using the specula-
+tive sampling acceptance rule in Eq. (3), accepting exk+1
+when log Uk ≤min(0, ℓk), with independent draws Uk ∼
+Unif(0, 1). We apply this criterion in order and stop at the
+first rejection.
+Correction.
+For the first rejected draft exj+1, we use reflec-
+tion maximal coupling [9] to sample a replacement from the
+distribution in Eq. (4), with p and q replaced by the densities
+pj and qj, by reflecting the noise zj used to generate exj+1,
+x⋆
+j+1 = mP
+j + σj
+
+zj −2dj(d⊤
+j zj)
+
+,
+(11)
+where dj = ∆j/∥∆j∥2 is the unit vector in the direction of
+the mean difference. We discard all subsequent drafts and
+restart drafting from xj+1 = x⋆
+j+1 with ¯A = bAj+1(exj+1).
+If all drafts are accepted, we instead advance to the final
+draft state exn+L and reuse its clean action estimate as the
+next reference.
+Together, these verification and correction steps ensure
+that SAG-Coupling preserves the joint distribution of tra-
+jectories generated by sequentially applying Eq. (8) (see
+Appendix C.3 for the proof).
+5. Experiments
+We evaluate SAG on Fast-WAM and Faster-WAM across
+simulation benchmarks and real robot experiments, measur-
+ing task success rates and inference speedups. We further
+assess its applicability to the VLA model π0.5 [4]. We keep
+model weights fixed in all comparisons, and applying SAG
+requires no additional training. Unless otherwise specified,
+all policies are evaluated with K = 10 integration steps.
+We measure action generation latency from action noise ini-
+tialization to the output action chunk and overall inference
+latency from prepared inputs to the same output. Both are
+measured using CUDA events on fixed inputs and averaged
+over ten runs after five warmup runs.
+5.1. Simulation Experiments
+All simulation evaluations are conducted on two NVIDIA
+H100 GPUs for LIBERO and LIBERO-Plus and four
+NVIDIA A800 GPUs for RoboTwin 2.0.
+5.1.1. Benchmarks
+LIBERO.
+LIBERO [21] is a robot simulation benchmark
+that consists of four distinct task suites: LIBERO-Spatial,
+LIBERO-Object, LIBERO-Goal, and LIBERO-Long, each
+containing 10 tasks. We evaluate each task over 50 rollouts
+using fixed random seeds, totaling 2,000 rollouts.
+LIBERO-Plus.
+LIBERO-Plus [11] extends LIBERO by
+introducing seven types of perturbations for robustness eval-
+uation: camera viewpoints, robot initial states, language
+instructions, lighting, backgrounds, sensor noise, and object
+layouts. We evaluate on a randomly sampled 15% subset of
+the benchmark.
+RoboTwin 2.0.
+RoboTwin 2.0 [7] is a simulation bench-
+mark with 50 bimanual manipulation tasks. We evaluate each
+task over 100 rollouts in each of the clean and randomized
+settings, totaling 10,000 rollouts.
+Table 1. Results on LIBERO. We report success rates (%), mean latencies (ms), and speedups for action generation and overall policy
+inference. Both SAG variants use M = 4. SAG-Residual uses δ = 0.05 for the WAMs and δ = 0.40 for π0.5. SAG-Coupling uses λ = 0.1.
+Success rate (%) ↑
+Action latency
+Overall latency
+Method
+Spatial
+Object
+Goal
+Long
+Avg.
+ms ↓
+Speedup ↑
+ms ↓
+Speedup ↑
+π0.5
+98.2
+98.6
+97.2
+92.4
+96.60
+140.04
+1.00×
+175.18
+1.00×
++ SAG-Residual
+99.2
+98.0
+97.0
+92.2
+96.60
+63.34
+2.21×
+98.86
+1.77×
++ SAG-Coupling
+98.6
+97.8
+96.8
+94.6
+96.95
+94.40
+1.48×
+129.72
+1.35×
+Fast-WAM
+97.2
+99.6
+95.4
+94.6
+96.70
+282.88
+1.00×
+317.36
+1.00×
++ SAG-Residual
+97.8
+99.8
+96.0
+94.6
+97.05
+127.17
+2.22×
+165.13
+1.92×
++ SAG-Coupling
+97.6
+99.4
+96.2
+94.2
+96.85
+139.85
+2.02×
+175.60
+1.81×
+Faster-WAM
+99.4
+99.6
+98.2
+98.2
+98.85
+204.88
+1.00×
+251.44
+1.00×
++ SAG-Residual
+99.0
+99.8
+98.0
+99.0
+98.95
+101.38
+2.02×
+148.11
+1.70×
++ SAG-Coupling
+98.6
+99.8
+99.2
+97.8
+98.85
+108.56
+1.89×
+157.23
+1.60×
+5
+
+
+[PDF page 6]
+Table 2. Results on LIBERO-Plus. We report success rates (%), mean latencies (ms), and speedups for action generation and overall policy
+inference. Avg. is computed as total successes divided by total trials. Both SAG variants use M = 4. SAG-Residual uses δ = 0.05 for the
+WAMs and δ = 0.40 for π0.5. SAG-Coupling uses λ = 0.1.
+Success rate (%) ↑
+Action latency
+Overall latency
+Method
+Cam.
+Robot
+Lang.
+Light Backg. Noise Layout
+Avg.
+ms ↓
+Speedup ↑
+ms ↓
+Speedup ↑
+π0.5
+65.83
+82.32
+86.48
+96.30
+94.59
+84.05
+85.45
+84.13
+139.03
+1.00×
+174.41
+1.00×
++ SAG-Residual
+68.75
+78.79
+86.48
+97.53
+98.38
+84.82
+85.45
+84.86
+59.72
+2.33×
+93.89
+1.86×
++ SAG-Coupling
+65.83
+80.30
+87.70
+98.77
+94.05
+83.27
+85.45
+84.13
+82.47
+1.69×
+119.12
+1.46×
+Fast-WAM
+16.25
+41.92
+72.13
+84.57
+47.57
+33.07
+60.00
+49.14
+280.83
+1.00×
+315.14
+1.00×
++ SAG-Residual
+17.08
+44.44
+72.95
+83.33
+48.11
+33.85
+58.64
+49.60
+126.90
+2.21×
+165.05
+1.91×
++ SAG-Coupling
+17.08
+44.95
+73.77
+82.72
+46.49
+32.68
+62.73
+49.93
+141.20
+1.99×
+177.17
+1.78×
+Faster-WAM
+54.58
+68.69
+95.08
+95.68
+58.38
+63.81
+83.18
+73.64
+205.74
+1.00×
+260.53
+1.00×
++ SAG-Residual
+54.17
+70.71
+95.49
+95.06
+58.38
+62.26
+80.45
+73.17
+118.57
+1.74×
+165.75
+1.57×
++ SAG-Coupling
+53.75
+69.19
+95.49
+94.44
+58.92
+63.81
+83.18
+73.57
+110.01
+1.87×
+159.50
+1.63×
+5.1.2. Main Results
+LIBERO.
+Both SAG variants substantially reduce action
+generation latency while maintaining comparable average
+success rates on LIBERO (Table 1). On Fast-WAM, SAG-
+Residual and SAG-Coupling achieve 2.22× and 2.02×
+speedups in action generation, respectively, with average suc-
+cess rates of 97.05% and 96.85%, compared with 96.70%
+for the baseline. These gains translate into overall inference
+speedups of 1.92× and 1.81×. On Faster-WAM, which al-
+ready simplifies visual computation, the two variants provide
+further action generation speedups of 2.02× and 1.89×, with
+average success rates of 98.95% and 98.85%, compared with
+98.85% for the baseline. These benefits also extend to the
+VLA model π0.5, with action generation speedups of 2.21×
+and 1.48× and comparable task performance. To assess the
+Table 3. Results on RoboTwin 2.0. We report success rates (%)
+and mean latencies (ms) for action generation and overall policy
+inference. SAG-Residual uses M = 8, with δ = 0.1 for the WAMs
+and δ = 0.40 for π0.5. SAG-Coupling uses M = 4 and λ = 0.1.
+At the final step, λ is set to 0.01.
+Success (%) ↑
+Latency (ms) ↓
+Method
+Clean Rand.
+Avg.
+Action
+Overall
+π0.5
+45.14 47.86 46.50
+186.14
+242.54
++ SAG-Residual
+51.18 56.22 53.70
+65.16
+122.25
++ SAG-Coupling
+44.30 46.92 45.61
+133.68
+190.23
+Fast-WAM
+90.84 89.98 90.41
+428.95
+481.69
++ SAG-Residual
+90.76 89.98 90.37
+132.53
+185.47
++ SAG-Coupling
+90.42 89.08 89.75
+201.13
+251.51
+Faster-WAM
+90.82 90.88 90.85
+286.41
+346.86
++ SAG-Residual
+91.36 91.22 91.29
+87.52
+148.19
++ SAG-Coupling
+90.92 90.40 90.66
+120.37
+180.37
+impact of the SDE reformulation in SAG-Coupling on task
+performance, we compare the serial SDE and Euler samplers
+on Faster-WAM. The SDE sampler performs comparably
+to the Euler sampler (98.65% vs. 98.85% average success;
+Table 8).
+LIBERO-Plus.
+On LIBERO-Plus, both SAG variants
+achieve aggregate success rates within 0.8 percentage points
+of the corresponding baselines across all three models (Ta-
+ble 2). SAG-Residual achieves action generation speedups
+of 1.74× to 2.33×, and SAG-Coupling achieves 1.69× to
+1.99×.
+RoboTwin 2.0.
+RoboTwin experiments use two wrist cam-
+eras and one head camera for bimanual manipulation, pro-
+cessing one additional camera view compared with LIBERO
+and thus incurring higher inference latency. SAG-Residual
+achieves higher action generation speedups of 3.24× on
+Fast-WAM and 3.27× on Faster-WAM while maintaining
+task performance (Table 3). This gain partly reflects SAG-
+Residual’s larger window on RoboTwin (M = 8). SAG-
+Coupling achieves action generation speedups of 2.13× on
+Fast-WAM and 2.38× on Faster-WAM, with success rates
+close to the corresponding baselines. Its speedup increase
+over LIBERO is smaller than that of SAG-Residual. We
+reduce λ from 0.1 to 0.01 in the final step to preserve task
+success on RoboTwin, which may limit further accelera-
+tion. On π0.5, SAG-Residual also achieves a 2.86× action
+generation speedup, while SAG-Coupling achieves a 1.39×
+speedup.
+Sources of acceleration.
+For Faster-WAM on RoboTwin
+with K = 10, serial sampling requires 10 action DiT calls
+per chunk, whereas SAG-Residual requires as few as 3 and
+SAG-Coupling 4. The measured action generation speedups
+(3.27× and 2.38×) approach these best-case ratios (3.3×
+and 2.5×), so batched verification adds little per-call latency
+6
+
+
+[PDF page 7]
+at these window sizes.
+Since SAG leaves visual processing and variational au-
+toencoder (VAE) encoding unchanged, its overall speedup is
+smaller than its action generation speedup.
+5.1.3. Effect of Sampling Steps
+SAG can adapt to different numbers of integration steps,
+allowing users to choose the sampling budget according
+to their needs. To demonstrate this adaptability, we com-
+pare serial Euler sampling with both SAG variants at K ∈
+{5, 10, 20} on LIBERO-Spatial for π0.5, Fast-WAM, and
+Faster-WAM.
+Table 4. Effect of Sampling Steps on LIBERO-Spatial. We
+report success rates (SR, %) and mean action generation latencies
+(Action, ms) for K ∈{5, 10, 20} integration steps. Other SAG
+parameters follow Table 1.
+π0.5
+Fast-WAM
+Faster-WAM
+Method
+K
+SR
+Action
+SR
+Action
+SR
+Action
+20
+99.0 294.86
+97.2 567.59
+98.8 396.87
+Serial Euler
+10
+98.2 150.82
+97.2 280.30
+99.4 205.33
+5
+97.8
+80.97
+97.0 138.33
+98.4
+99.87
+20
+99.2 101.22
+97.4 198.19
+98.6 185.38
++ SAG-Residual 10
+99.2
+69.53
+97.8 125.30
+99.0 135.32
+5
+98.4
+50.23
+97.2
+86.59
+98.6
+81.48
+20
+98.0 187.82
+97.6 204.99
+99.0 201.21
++ SAG-Coupling 10
+98.6 105.91
+97.6 132.60
+98.6 120.81
+5
+98.4
+71.99
+97.6
+99.19
+99.2
+72.51
+Compared with serial Euler sampling at the same K,
+both SAG variants reduce action generation latency for all
+three models at every tested K, with success rate differ-
+ences of at most 1 percentage point (Table 4). We report
+speedups relative to each model’s serial Euler baseline at
+the same K. At K = 20, SAG-Residual achieves 2.86×
+and 2.14× speedups on Fast-WAM and Faster-WAM, re-
+spectively, while SAG-Coupling achieves 2.77× and 1.97×.
+At K = 10, SAG-Residual achieves 2.24× and 1.52×
+speedups, while SAG-Coupling achieves 2.11× and 1.70×.
+Even at K = 5, SAG-Residual still achieves 1.60× and
+1.23× speedups, while SAG-Coupling achieves 1.39× and
+1.38×. Both variants require one target model call to ini-
+tialize the drafting reference. This fixed cost is harder to
+amortize at smaller K, contributing to lower speedups. SAG
+thus complements step reduction: with K = 5 on both
+WAMs, SAG generates actions 4.9–6.6× faster than serial
+sampling with K = 20, with success rates within 0.4 per-
+centage points.
+5.1.4. Ablation Studies
+We conduct ablation studies on Faster-WAM to investigate
+the impact of SAG hyperparameters and core components.
+69
+71
+73
+75
+Success rate (%)
+2
+4
+6
+8
+10
+100
+150
+200
+Action latency (ms)
+M
+2
+4
+6
+8
+10
+M
+SAG-Residual (δ)
+SAG-Coupling (λ)
+0.05
+0.10
+0.20
+0.05
+0.10
+0.20
+Figure 3. Ablation Study of SAG Hyperparameters. All ex-
+periments are conducted in the randomized setting. We vary M
+and δ for SAG-Residual and M and λ for SAG-Coupling, using
+Faster-WAM with K = 10. For SAG-Coupling, λ is set to 0.01 at
+the final step.
+For these studies, we select six tasks from RoboTwin 2.0 with
+substantial variation in denoising velocity, excluding tasks
+with high baseline success rates to reduce ceiling effects (see
+Appendix D.5 for details).
+Hyperparameter ablations.
+We investigate the influence
+of window length M on both SAG variants, residual thresh-
+old δ on SAG-Residual, and noise strength λ on SAG-
+Coupling, as shown in Fig. 3. For SAG-Residual, we observe
+that increasing M from 2 to 8 reduces action generation la-
+tency by allowing more integration steps per model call.
+However, latency rises slightly at M = 10, as verifying
+more draft states incurs additional costs without necessarily
+advancing more integration steps. For the residual threshold
+δ, increasing it from 0.05 to 0.1 further reduces latency by
+allowing more draft states to pass verification, particularly
+for larger windows. However, a larger threshold of 0.2 offers
+little or no further acceleration and reduces success rates in
+most tested settings, as it permits larger deviations from the
+target Euler updates.
+For SAG-Coupling, increasing M from 2 to 4 substan-
+tially reduces action generation latency. Further increasing
+M to 8 offers limited additional acceleration, but latency
+rises at M = 10, consistent with the growing cost of parallel
+verification. For the noise strength λ, increasing it from 0.05
+to 0.1 can reduce action generation latency. Larger noise
+increases the overlap between the target and draft transitions,
+so more drafts pass verification. This acceleration comes
+with a success rate decrease of at most 2 percentage points,
+so we use λ = 0.1 as the default trade-off. At λ = 0.2, la-
+tency decreases further at larger windows, but success rates
+decline in most tested settings.
+7
+
+
+[PDF page 8]
+Table 5. Ablation Study of SAG Components. We evaluate Faster-
+WAM on the six selected RoboTwin tasks in the randomized setting,
+with 100 rollouts per task. SAG parameters follow Table 3.
+Variant
+SR (%) ↑Action (ms) ↓Overall (ms) ↓
+(a) SAG-Residual
+Full method
+72.83
+87.17
+147.85
+w/o residual check
+68.83
+88.38
+150.52
+w/o Euler correction
+70.50
+87.53
+149.98
+(b) SAG-Coupling
+Full method
+70.50
+133.31
+199.06
+Constant-velocity draft
+69.17
+240.77
+302.17
+w/o reference reuse
+69.83
+183.33
+244.48
+Component ablations.
+We further evaluate the contribu-
+tions of the core components in both SAG variants (Table 5).
+For SAG-Residual, removing the residual check and Euler
+correction individually reduces success rates by 4.00 and
+2.33 percentage points, respectively, while action genera-
+tion latency remains nearly unchanged. This suggests that
+both components help maintain task performance by limiting
+deviations from the target Euler updates.
+For SAG-Coupling, replacing clean action drafting with
+constant velocity drafting increases action generation la-
+tency by 80.6%, and removing reference reuse increases it
+by 37.5%. These results indicate that adapting draft veloci-
+ties to the current noisy state and reusing predictions from
+previous verification batches both contribute to efficient ac-
+tion generation.
+5.2. Real-World Experiments
+5.2.1. Setup and Tasks
+We further evaluate the performance of SAG on four tabletop
+manipulation tasks in the real world: (T1) a banana pick-
+and-place task, (T2) a block stacking task, (T3) a toy storage
+task, and (T4) a shuttlecock stacking task. We use a Franka
+single-arm robot with a Robotiq 2F-85 gripper. Visual obser-
+vations comprise a wrist RGB view and a third-person RGB
+view of the workspace. For each task, we collect 50 demon-
+strations via VR-based teleoperation using a PICO headset
+and its handheld controllers. The state and action spaces are
+consistent with the configuration in the LIBERO benchmark.
+We finetune a Faster-WAM [38] checkpoint on each task for
+30 epochs using four NVIDIA A800 GPUs, with a batch size
+of 8 per GPU. For each task, we deploy the finetuned model
+on an NVIDIA RTX 4090 GPU and evaluate the success rate
+and inference latency over 20 trials. We show snapshots of
+these task executions in Fig. 4, numbered in execution order.
+Tasks T1 and T2 involve grasping and placement, while T3
+additionally requires closing the drawer after placing the
+toy inside. The three snapshots for T4 illustrate successive
+T1
+1
+2
+0
+160 ms
+95% 95% 95%
+T2
+1
+2
+90% 90% 95%
+T3
+1
+2
+3
+90% 95% 90%
+T4
+1
+2
+3
+80% 70% 75%
+Faster-WAM
++ SAG-Residual
++ SAG-Coupling
+Figure 4. Results on Real Robot Tasks. Tasks are (T1) banana
+pick-and-place, (T2) block stacking, (T3) toy storage and drawer
+closing, and (T4) shuttlecock stacking. Upper lines show success
+rates (%) and bars show inference latency (ms). Dotted bases show
+remaining latency, including VAE encoding and visual processing,
+while solid segments show action latency. Full bar heights represent
+overall latency. Hatched extensions show action time saved relative
+to Faster-WAM. Percentages inside the hatching report the action
+latency reduction. Image numbers indicate execution order.
+stages of shuttlecock stacking. Additional task details are
+provided in Appendix E.
+5.2.2. Results
+We present the quantitative results in Fig. 4. Compared with
+the Faster-WAM baseline, both SAG variants achieve com-
+parable average success rates and reduce inference latency
+on all four real-world tasks. On average, SAG-Residual
+and SAG-Coupling accelerate action generation by 2.33×
+and 2.03×, respectively, with corresponding overall infer-
+ence speedups of 1.71× and 1.59×. SAG-Residual achieves
+lower action generation latency because it advances an aver-
+age of 4.00 integration steps per full window, compared with
+3.42 for SAG-Coupling (Table 17, Appendix E). These re-
+sults show that the speedups of SAG carry over to real-world
+manipulation.
+6. Conclusion
+We introduced SAG, a plug-and-play speculative sampling
+framework for accelerating action generation in WAMs with-
+out additional training or auxiliary models. SAG drafts
+multiple intermediate action states from previous model pre-
+dictions and verifies them in parallel, reducing sequential
+model calls. Specifically, SAG-Residual adapts the specula-
+tive sampling rules to deterministic action sampling, whereas
+SAG-Coupling reformulates action sampling as a stochas-
+tic process to retain probabilistic verification and correc-
+tion. Extensive experiments in simulation and on real robots
+demonstrate that SAG reduces inference latency while main-
+taining task performance. Results on π0.5 further support its
+applicability to VLAs.
+8
+
+
+[PDF page 9]
+LLM Usage Statement
+We used OpenAI Codex to assist with writing and polishing
+this manuscript. It also assisted with writing project code
+and plotting code. The authors reviewed and verified all
+LLM-assisted text and code and take full responsibility for
+the content of the manuscript.
+References
+[1] Arman Akbari, Ci Zhang, Arash Akbari, Lin Zhao, Yixiao
+Chen, Weiwei Chen, Xuan Zhang, Geng Yuan, and Yanzhi
+Wang. Flash-WAM: Modality-aware distillation for world
+action models. arXiv preprint arXiv:2606.05254, 2026. 1, 2
+[2] Divya Jyoti Bajpai, Shubham Agarwal, Apoorv Saxena,
+Kuldeep Sharad Kulkarni, Subrata Mitra, and Manjesh Ku-
+mar Hanawal. FlowCast: Trajectory forecasting for scalable
+zero-cost speculative flow matching. In Proceedings of the In-
+ternational Conference on Learning Representations (ICLR),
+2026. 1, 2
+[3] Hongzhe Bi, Hengkai Tan, Shenghao Xie, Zeyuan Wang,
+Shuhe Huang, Haitian Liu, Ruowen Zhao, Yao Feng, Chen-
+dong Xiang, Yinze Rong, Hongyan Zhao, Hanyu Liu,
+Zhizhong Su, Lei Ma, Hang Su, and Jun Zhu.
+Motus:
+A unified latent action world model.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2026. 1, 2
+[4] Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia,
+Danny Driess, Adnan Esmail, Michael Robert Equi, Chelsea
+Finn, Niccolo Fusai, Manuel Y. Galliker, Dibya Ghosh, Lachy
+Groom, Karol Hausman, Brian Ichter, Szymon Jakubczak,
+Tim Jones, Liyiming Ke, Devin LeBlanc, Sergey Levine,
+Adrian Li-Bell, Mohith Mothukuri, Suraj Nair, Karl Pertsch,
+Allen Z. Ren, Lucy Xiaoyang Shi, Laura Smith, Jost Tobias
+Springenberg, Kyle Stachowicz, James Tanner, Quan Vuong,
+Homer Walke, Anna Walling, Haohuan Wang, Lili Yu, and
+Ury Zhilinsky. π0.5: A vision-language-action model with
+open-world generalization. In Proceedings of the Conference
+on Robot Learning (CoRL), 2025. 2, 5
+[5] Tianle Cai, Yuhong Li, Zhengyang Geng, Hongwu Peng, Ja-
+son D. Lee, Deming Chen, and Tri Dao. Medusa: Simple
+LLM inference acceleration framework with multiple decod-
+ing heads. In Proceedings of the International Conference on
+Machine Learning (ICML), 2024. 2
+[6] Charlie Chen, Sebastian Borgeaud, Geoffrey Irving, Jean-
+Baptiste Lespiau, Laurent Sifre, and John Jumper. Accelerat-
+ing large language model decoding with speculative sampling.
+arXiv preprint arXiv:2302.01318, 2023. 1, 2
+[7] Tianxing Chen, Zanxin Chen, Baijun Chen, Zijian Cai, Yibin
+Liu, Zixuan Li, Qiwei Liang, Xianliang Lin, Yiheng Ge,
+Zhenyu Gu, Weiliang Deng, Yubin Guo, Tian Nian, Xuan-
+bing Xie, Qiangyu Chen, Kailun Su, Tianling Xu, Guodong
+Liu, Mengkang Hu, Huan-Ang Gao, Kaixuan Wang, Zhixuan
+Liang, Yusen Qin, Xiaokang Yang, Ping Luo, and Yao Mu.
+RoboTwin 2.0: A scalable data generator and benchmark with
+strong domain randomization for robust bimanual robotic ma-
+nipulation. In Proceedings of the International Conference
+on Machine Learning (ICML), 2026. 5
+[8] Zhuoming Chen, Avner May, Ruslan Svirschevski, Yuhsun
+Huang, Max Ryabinin, Zhihao Jia, and Beidi Chen. Sequoia:
+Scalable and robust speculative decoding. In Advances in
+Neural Information Processing Systems (NeurIPS), 2024. 2
+[9] Valentin De Bortoli, Alexandre Galashov, Arthur Gretton, and
+Arnaud Doucet. Accelerated diffusion models via speculative
+sampling. In Proceedings of the International Conference on
+Machine Learning (ICML), 2025. 2, 5
+[10] Yingying Deng, Xiangyu He, Changwang Mei, Peisong Wang,
+and Fan Tang. FireFlow: Fast inversion of rectified flow for
+image semantic editing. In Proceedings of the International
+Conference on Machine Learning (ICML), 2025. 2
+[11] Senyu Fei, Siyin Wang, Junhao Shi, Zihao Dai, Jikun Cai,
+Pengfang Qian, Li Ji, Xinzhe He, Shiduo Zhang, Zhaoye Fei,
+Jinlan Fu, Jingjing Gong, and Xipeng Qiu. LIBERO-Plus: A
+progressive robustness benchmark for visual-language-action
+models. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), 2026. 5
+[12] Wei Huang, Bohan Zhang, Chenzhi Liu, Isabella Liu, Shuai
+Yang, Weian Mao, Luozhou Wang, Yicheng Xiao, Weifeng
+Lin, Qixin Hu, Bryan Chu, Sifei Liu, Linxi Fan, Xiao-
+juan Qi, Song Han, and Yukang Chen. Long-WAM: Scal-
+ing the context of world-action models.
+arXiv preprint
+arXiv:2610.10528, 2026. 1, 2
+[13] Xuyao Huang,
+Yixuan Wang,
+Zengyao Ye,
+Boyuan
+Zhao, Chenyang Yu, Haoran Wen, and Zhijie Deng.
+Streaming-WAM: Action-conditioned world-action model
+for asynchronous robot manipulation.
+arXiv preprint
+arXiv:2609.28927, 2026. 1
+[14] Moo Jin Kim, Yihuai Gao, Tsung-Yi Lin, Yen-Chen Lin,
+Yunhao Ge, Grace Lam, Percy Liang, Shuran Song, Ming-Yu
+Liu, Chelsea Finn, and Jinwei Gu. Cosmos Policy: Fine-
+tuning video models for visuomotor control and planning.
+In Proceedings of the International Conference on Learning
+Representations (ICLR), 2026. 1, 2
+[15] Yaniv Leviathan, Matan Kalman, and Yossi Matias. Fast infer-
+ence from transformers via speculative decoding. In Proceed-
+ings of the International Conference on Machine Learning
+(ICML), 2023. 1, 2, 3
+[16] Lin Li, Qihang Zhang, Yiming Luo, Shuai Yang, Ruilin
+Wang, Luyao Zhang, Mingrui Yu, Zelin Gao, Nan Xue, Boyu
+Zhou, Xing Zhu, Mingyu Ding, Yujun Shen, and Yinghao Xu.
+Causal world modeling for robot control. In Proceedings of
+Robotics: Science and Systems (RSS), 2026. 1, 2
+[17] Shuang Li, Yihuai Gao, Dorsa Sadigh, and Shuran Song.
+Unified video action model. In Proceedings of Robotics:
+Science and Systems (RSS), 2025. 1
+[18] Yuhui Li, Fangyun Wei, Chao Zhang, and Hongyang Zhang.
+EAGLE: Speculative sampling requires rethinking feature
+uncertainty. In Proceedings of the International Conference
+on Machine Learning (ICML), 2024. 2
+[19] Yuhui Li, Fangyun Wei, Chao Zhang, and Hongyang Zhang.
+EAGLE-3: Scaling up inference acceleration of large lan-
+guage models via training-time test. In Advances in Neural
+Information Processing Systems (NeurIPS), 2025. 2
+[20] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxi-
+milian Nickel, and Matt Le. Flow matching for generative
+9
+
+
+[PDF page 10]
+modeling. In Proceedings of the International Conference on
+Learning Representations (ICLR), 2023. 2, 3
+[21] Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu,
+Yuke Zhu, and Peter Stone. LIBERO: Benchmarking knowl-
+edge transfer for lifelong robot learning. In Advances in
+Neural Information Processing Systems (NeurIPS), 2023. 5
+[22] Teli Ma, Jia Zheng, Zifan Wang, Chunli Jiang, Andy Cui,
+Junwei Liang, and Shuo Yang. DiT4DiT: Jointly modeling
+video dynamics and actions for generalizable robot control.
+arXiv preprint arXiv:2603.10448, 2026. 2
+[23] Xupeng Miao, Gabriele Oliaro, Zhihao Zhang, Xinhao Cheng,
+Zeyu Wang, Zhengxin Zhang, Rae Ying Yee Wong, Alan Zhu,
+Lijie Yang, Xiaoxiang Shi, Chunan Shi, Zhuoming Chen,
+Daiyaan Arfeen, Reyna Abhyankar, and Zhihao Jia. SpecIn-
+fer: Accelerating large language model serving with tree-
+based speculative inference and verification. In Proceedings
+of the ACM International Conference on Architectural Sup-
+port for Programming Languages and Operating Systems
+(ASPLOS), 2024. 2
+[24] Jiahui Niu, Kefan Gu, Yucheng Zhao, Shengwen Liang, Tian-
+cai Wang, Xing Hu, Ying Wang, and Huawei Li. Realtime-
+VLA FLASH: Speculative inference framework for diffusion-
+based VLAs. arXiv preprint arXiv:2605.13778, 2026. 2
+[25] Jonas Pai, Liam Achenbach, Oliver Sanchez, Stefanos Char-
+alambous, Victoriano Montesinos, Benedek Forrai, Oier
+Mees, and Elvis Nava. mimic-video: Video-action models
+for generalizable robot control beyond VLAs. In Proceedings
+of Robotics: Science and Systems (RSS), 2026. 2
+[26] Yichao Shen, Fangyun Wei, Zhiying Du, Yaobo Liang,
+Yan Lu, Jiaolong Yang, Nanning Zheng, and Baining Guo.
+VideoVLA: Video generators can be generalizable robot ma-
+nipulators. In Advances in Neural Information Processing
+Systems (NeurIPS), 2025. 2
+[27] Andy Shih, Suneel Belkhale, Stefano Ermon, Dorsa Sadigh,
+and Nima Anari. Parallel sampling of diffusion models. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+2023. 1
+[28] Yang Song, Jascha Sohl-Dickstein, Diederik P. Kingma, Ab-
+hishek Kumar, Stefano Ermon, and Ben Poole. Score-based
+generative modeling through stochastic differential equations.
+In Proceedings of the International Conference on Learning
+Representations (ICLR), 2021. 2, 4
+[29] Ziteng Sun, Ananda Theertha Suresh, Jae Hun Ro, Ahmad
+Beirami, Himanshu Jain, and Felix Yu. SpecTr: Fast specula-
+tive decoding via optimal transport. In Advances in Neural
+Information Processing Systems (NeurIPS), 2023. 2
+[30] Ziteng Sun, Uri Mendlovic, Yaniv Leviathan, Asaf Aharoni,
+Jae Hun Ro, Ahmad Beirami, and Ananda Theertha Suresh.
+Block verification accelerates speculative decoding. In Pro-
+ceedings of the International Conference on Learning Repre-
+sentations (ICLR), 2025. 2
+[31] Rui Wang, Xiangyu Wang, Donglin Yang, Yibo Li, Canyang
+Chen, Zhongrui Wang, and Xiaojuan Qi. AnyStep-WAM:
+Budget-aligned distillation and adaptive inference for world
+action models. arXiv preprint arXiv:2609.33748, 2026. 1, 2
+[32] Heming Xia, Zhe Yang, Qingxiu Dong, Peiyi Wang, Yongqi
+Li, Tao Ge, Tianyu Liu, Wenjie Li, and Zhifang Sui. Unlock-
+ing efficiency in large language model inference: A compre-
+hensive survey of speculative decoding. In Findings of the
+Association for Computational Linguistics: ACL, 2024. 2
+[33] Seonghyeon Ye, Yunhao Ge, Kaiyuan Zheng, Shenyuan Gao,
+Sihyun Yu, George Kurian, Suneel Indupuru, You Liang Tan,
+Chuning Zhu, Jiannan Xiang, Ayaan Malik, Kyungmin Lee,
+William Liang, Nadun Ranawaka, Jiasheng Gu, Yinzhen Xu,
+Guanzhi Wang, Fengyuan Hu, Avnish Narayan, Johan Bjorck,
+Jing Wang, Gwanghyun Kim, Dantong Niu, Ruijie Zheng,
+Yuqi Xie, Jimmy Wu, Qi Wang, Ryan Julian, Danfei Xu,
+Yilun Du, Yevgen Chebotar, Scott Reed, Jan Kautz, Yuke
+Zhu, Linxi Fan, and Joel Jang. World action models are zero-
+shot policies. arXiv preprint arXiv:2602.15922, 2026. 1,
+2
+[34] Heng Yu, David D. Yuan, Juze Zhang, Changan Chen, Yao
+Feng, Michelle Baldonado, Steve Cousins, Li Fei-Fei, Ji-
+ajun Wu, and Ehsan Adeli. OpenWAM: An open frame-
+work for composable world-action models. arXiv preprint
+arXiv:2610.07922, 2026. 1, 2
+[35] Tianyuan Yuan, Zibin Dong, Yicheng Liu, and Hang Zhao.
+Fast-WAM: Do world action models need test-time future
+imagination? arXiv preprint arXiv:2603.16666, 2026. 1, 2
+[36] Jun Zhang, Jue Wang, Huan Li, Lidan Shou, Ke Chen, Gang
+Chen, and Sharad Mehrotra. Draft & verify: Lossless large
+language model acceleration via self-speculative decoding.
+In Proceedings of the Annual Meeting of the Association for
+Computational Linguistics (ACL), 2024. 2
+[37] Qihang Zhang, Lin Li, Luyao Zhang, Shuai Yang, Yim-
+ing Luo, Shuaiting Li, Ruilin Wang, Junke Wang, Jiahao
+Shao, Gangwei Xu, Jiaming Zhou, Yishu Shen, Yudong Jin,
+Fangyi Xu, Shuailei Ma, Jiaqi Liao, Guanxing Lu, Zifan Shi,
+Yongkun Wen, Yujie Zhao, Weixuan Tang, Xinyang Wang,
+Chaojian Li, Jiapeng Zhu, Ka Leong Cheng, Nan Xue, Xing
+Zhu, Yujun Shen, and Yinghao Xu.
+Native video-action
+pretraining for generalizable robot control. arXiv preprint
+arXiv:2607.08639, 2026. 1, 2
+[38] Weiheng Zhao, Haoyi Jiang, Xin Shi, Liu Liu, Fan Huang,
+Zhizhong Su, Wei Sui, and Xinggang Wang. Faster-WAM:
+Efficient inference-time future conditioning for robust world
+action models. arXiv preprint arXiv:2608.04404, 2026. 1, 2,
+8
+[39] Jiaming Zhou, Qihang Zhang, Gangwei Xu, Cunxin Fan,
+Yujie Zhao, Ruilin Wang, Yiming Luo, Shuai Yang, Xing Zhu,
+Yujun Shen, Junwei Liang, and Yinghao Xu. Zero-WAM: In-
+context world-action modeling from human videos for open-
+ended task generalization. arXiv preprint arXiv:2608.26103,
+2026. 1, 2
+[40] Chuning Zhu, Raymond Yu, Siyuan Feng, Benjamin Burch-
+fiel, Paarth Shah, and Abhishek Gupta. Unified world models:
+Coupling video and action diffusion for pretraining on large
+robotic datasets. In Proceedings of Robotics: Science and
+Systems (RSS), 2025. 1
+10
+
+
+[PDF page 11]
+Appendix
+A. Sampling Algorithms
+We follow the notation of Sec. 4, with vk(x) = vθ(x, τk; c)
+and hk = τk −τk+1.
+A.1. SAG-Residual
+Algorithm 1 summarizes the sampling procedure for SAG-
+Residual, including velocity drafting, batched verification,
+acceptance based on the local residual criterion, and Euler
+correction.
+Algorithm 1 SAG-Residual
+Require: Target model vθ, condition c, initial state x0, grid
+{τk}K
+k=0, M ≥1, δ ≥0
+Ensure: Final action chunk xK
+▷Initialization
+1: n ←0; ¯v ←v0(x0)
+▷One model call
+2: while n < K do
+▷Drafting
+3:
+L ←min(M, K −n); exn ←xn
+4:
+for k = n, . . . , n + L −1 do
+5:
+exk+1 ←exk −hk¯v
+6:
+end for
+▷Batched verification
+7:
+(un, . . . , un+L−1) ←
+▷One batch call
+ vn(exn), . . . , vn+L−1(exn+L−1)
+
+8:
+Compute the following for k = n, . . . , n + L −1:
+x⋆
+k+1 ←exk −hkuk, Rk ←∥exk+1 −x⋆
+k+1∥2.
+▷Acceptance and correction
+9:
+Accept drafts in order while Rk ≤δ.
+10:
+j ←first rejected index, or n + L if none
+11:
+if j < n + L then
+12:
+xn+1:j ←exn+1:j
+13:
+xj+1 ←x⋆
+j+1
+▷Discard later drafts
+14:
+¯v ←uj; n ←j + 1
+15:
+else
+16:
+xn+1:n+L ←exn+1:n+L
+17:
+¯v ←un+L−1; n ←n + L
+18:
+end if
+19: end while
+20: return xK
+We reuse a velocity prediction from the verification batch
+to update ¯v for the next window, without an additional model
+call.
+A.2. SAG-Coupling
+Algorithm 2 summarizes the sampling procedure for SAG-
+Coupling, including clean action drafting, batched verifica-
+tion, probabilistic acceptance, and correction via reflection
+maximal coupling. We use the coefficients ak and σk defined
+in Eq. (8).
+Algorithm 2 SAG-Coupling
+Require: Target model vθ, condition c, initial state x0, grid
+{τk}K
+k=0, M ≥1, λ > 0
+Ensure: Final action chunk xK
+▷Initialization
+1: n ←0; u0 ←v0(x0)
+▷One model call
+2: ¯A ←x0 −τ0u0
+3: while n < K do
+▷Drafting
+4:
+L ←min(M, K −n); exn ←xn
+5:
+for k = n, . . . , n + L −1 do
+6:
+evk ←(exk −¯A)/τk
+7:
+Draw fresh zk ∼N(0, I).
+8:
+mQ
+k ←exk −hk[akevk + λ2exk/2]
+9:
+exk+1 ←mQ
+k + σkzk
+10:
+end for
+▷Batched verification
+11:
+I ←{n, . . . , min(n + L, K −1)}, excluding
+n if un is already available at xn.
+12:
+If I̸ = ∅:
+▷One batch call
+(uk)k∈I ←
+ vk(exk)
+
+k∈I
+13:
+Compute the following for k = n, . . . , n + L −1:
+mP
+k ←exk −hk[akuk + λ2exk/2],
+∆k ←(mQ
+k −mP
+k )/σk; ℓk ←−z⊤
+k ∆k −1
+2∥∆k∥2
+2.
+▷Acceptance and correction
+14:
+Accept drafts in order while log Uk ≤min(0, ℓk),
+with independent Uk ∼Unif(0, 1).
+15:
+j ←first rejected index, or n + L if none
+16:
+if j < n + L then
+17:
+xn+1:j ←exn+1:j; dj ←∆j/∥∆j∥2
+18:
+xj+1 ←mP
+j + σj[zj −2dj(d⊤
+j zj)]
+19:
+m ←j + 1
+▷Discard later drafts
+20:
+else
+21:
+xn+1:n+L ←exn+1:n+L; m ←n + L
+22:
+end if
+▷Reference update
+23:
+if m < K then
+24:
+¯A ←exm −τmum
+25:
+Retain um after full acceptance and invalidate
+it after rejection.
+26:
+end if
+27:
+n ←m
+28: end while
+29: return xK
+The verification batch includes the nonterminal draft end-
+point to update ¯A. In the first window and after full accep-
+tance, we use the target velocity already evaluated at xn as
+the first draft velocity. After rejection, ¯A is computed from
+the rejected draft, while sampling resumes from the corrected
+state. The velocity at that corrected state is evaluated in the
+next verification batch.
+11
+
+
+[PDF page 12]
+B. From the Action ODE to a Stochastic Target
+B.1. Reformulating the Action ODE as an SDE
+This section derives the stochastic reformulation in Sec. 4.2,
+starting from the action ODE in Eq. (1). We first express
+the score required for the drift correction through the exact
+flow matching velocity, then construct the SDE in Eq. (7)
+and prove preservation of the ODE’s time marginals. Fix
+the conditioning c and suppress it throughout this subsection.
+We flatten each action chunk into Rd, where d = HD for a
+chunk of shape H × D.
+Lemma B.1 (Score from the flow matching velocity). Let
+A ∼µ be a clean action chunk satisfying E∥A∥2
+2 < ∞,
+and let ε ∼N(0, Id) be independent of A. For the linear
+interpolation
+Xτ = (1 −τ)A + τε,
+(B.1)
+let pτ denote its density for 0 < τ ≤1 and define the exact
+velocity
+v⋆(x, τ) = E[ε −A | Xτ = x].
+(B.2)
+The score, the gradient of the log density with respect to x,
+satisfies
+∇x log pτ(x) = −x + (1 −τ)v⋆(x, τ)
+τ
+.
+(B.3)
+Proof. Conditioned on A = a, the interpolation is Gaussian
+with mean (1−τ)a and covariance τ 2Id. Writing φτ for the
+density of N(0, τ 2Id) gives
+pτ(x) =
+Z
+φτ(x −(1 −τ)a) µ(da).
+(B.4)
+For τ > 0, this density is strictly positive and smooth in x.
+The Gaussian kernel bounds and the finite moment assump-
+tion justify spatial and time differentiation under the integral
+on intervals bounded away from τ = 0. Differentiating with
+respect to x and dividing by pτ(x) yields
+∇x log pτ(x) = −1
+τ 2 E[x −(1 −τ)A | Xτ = x]
+= −1
+τ E[ε | Xτ = x].
+(B.5)
+Finally, the identity ε = Xτ + (1 −τ)(ε −A) and Eq. (B.2)
+give
+E[ε | Xτ = x] = x + (1 −τ)v⋆(x, τ),
+which proves Eq. (B.3).
+Setting τ = 1 −r recovers the score expression stated
+after Eq. (7). With this expression available, we next deter-
+mine the drift correction that allows diffusion to be added
+while preserving the ODE’s marginals. Let η(r) ≥0 be a
+deterministic continuous noise scale on [0, 1).
+Proposition B.1 (Marginal preservation). Consider the exact
+action ODE dxr = −v⋆(xr, 1 −r) dr and the SDE
+dxr = b⋆(xr, r) dr + η(r) dBr,
+(B.6)
+with corrected drift
+b⋆(x, r) = −v⋆(x, 1 −r) + η(r)2
+2
+∇x log p1−r(x)
+|
+{z
+}
+Score
+. (B.7)
+Both processes start from N(0, Id), with the SDE’s initial
+state independent of future Brownian increments. On every
+[0, T] with T < 1, assume that both processes admit nonex-
+plosive solutions. For each process, assume that its forward
+equation has a unique solution with this initial law among
+weakly continuous probability laws with an integrable ex-
+pected drift norm. Assume that the corresponding process
+marginals belong to this class. Then both processes have
+density p1−r for 0 ≤r < 1, and these common marginals
+converge weakly to µ as r ↑1.
+Proof. We first identify the density evolution to be preserved.
+The conditional Gaussian path given A = a has velocity (x−
+a)/τ. Averaging its continuity equation over µ gives ∂τpτ =
+−∇x · (pτv⋆), using Eq. (B.2), as in the flow matching
+construction [20]. Under r = 1 −τ, this becomes
+∂rp1−r = ∇x · (p1−rv⋆(x, 1 −r)) ,
+(B.8)
+the forward equation of the exact action ODE.
+Adding diffusion while retaining the drift −v⋆introduces
+an additional term in the density evolution. Specifically, the
+SDE with drift b(x, r) has the Fokker–Planck equation [28]
+∂rρr = −∇x · (b(·, r)ρr) + η(r)2
+2
+∆xρr.
+(B.9)
+We therefore need a drift correction whose contribution can-
+cels the diffusion term when ρr = p1−r. One sufficient
+choice is Eq. (B.7), since p1−r∇x log p1−r = ∇xp1−r gives
+−∇x · (b⋆(·, r)p1−r) + η(r)2
+2
+∆xp1−r
+= ∇x · (p1−rv⋆(x, 1 −r)) .
+Thus, the candidate density satisfies both forward equations.
+To apply uniqueness, we verify the required integrability
+under the candidate marginals. Conditional Jensen’s inequal-
+ity in Eqs. (B.2) and (B.5) gives
+E∥v⋆(Xτ, τ)∥2 ≤E∥ε −A∥2,
+E∥∇x log pτ(Xτ)∥2 ≤E∥ε∥2
+τ
+.
+Consequently,
+E∥b⋆(X1−r, r)∥2 ≤E∥ε −A∥2 +
+η(r)2
+2(1 −r)E∥ε∥2.
+12
+
+
+[PDF page 13]
+These bounds are uniform on each [0, T], T < 1, since η is
+bounded there and 1 −r ≥1 −T. The interpolation laws
+are weakly continuous and have initial distribution N(0, Id).
+The uniqueness assumptions therefore imply that the ODE
+and SDE marginals equal p1−r on [0, T]. Since T < 1 is
+arbitrary, this proves marginal preservation for all r < 1 and
+establishes Eq. (7) for the exact field.
+It remains to identify the terminal marginal. Indepen-
+dence and Eε = 0 imply
+E∥Xτ −A∥2
+2 = τ 2  d + E∥A∥2
+2
+
+−−→
+τ↓0 0.
+(B.10)
+Hence Xτ converges to A in mean square, and the common
+ODE and SDE marginals converge weakly to µ.
+This result establishes the continuous reformulation for
+the exact velocity field. We next derive the discrete target
+used in sampling with the learned model.
+B.2. Discretization of the SDE
+On the time grid of the main text, set rk = 1 −τk, with
+0 = r0 < · · · < rK = 1 and hk = rk+1 −rk > 0. For
+each k < K, prescribe a noise strength λk > 0 and set
+η(rk) = λk
+√1 −rk.
+To construct a score approximation, we replace v⋆(x, τk)
+in Lemma B.1 with the learned velocity vk(x) = vθ(x, τk; c).
+Substituting this approximation and the prescribed noise
+scale into Eq. (B.7) cancels the explicit 1/(1 −rk) factor,
+giving the drift at the grid point:
+bθ(x, rk) = −vk(x) −λ2
+k
+2 [x + rkvk(x)] .
+(B.11)
+Euler–Maruyama evaluates both coefficients at rk and
+uses ∆Bk = √hk zk, with independent zk ∼N(0, Id) also
+independent of x0. The drift increment hkbθ(xk, rk) and
+noise increment η(rk)∆Bk yield
+xk+1 = xk −hk
+
+akvk(xk) + λ2
+k
+2 xk
+
+|
+{z
+}
+mP
+k (xk)
++σkzk,
+(B.12)
+where ak = 1 + λ2
+krk/2 and σk = λk
+p
+hk(1 −rk). Since
+xk depends only on x0 and earlier increments, zk is indepen-
+dent of xk. For a fixed deterministic model, the conditional
+update therefore has the Gaussian law
+Pk(· | x) = N
+ mP
+k (x), σ2
+kId
+
+.
+(B.13)
+When λk ≡λ, this recovers Eq. (8). The default RoboTwin
+schedule uses λk = 0.1 for k < K −1 and λK−1 = 0.01.
+For every k < K, hk > 0 and τk > 0, so σ2
+k > 0. This
+includes the final transition to τK = 0, whose coefficients
+are evaluated at τK−1 > 0. No score or velocity evaluation
+at the clean endpoint is required, and the final transition still
+has a nondegenerate Gaussian density.
+The Gaussian kernel is exact for the defined discrete up-
+date, which approximates the continuous dynamics. The
+score inferred from vθ need not equal the score of the learned
+ODE’s own marginals, so Proposition B.1 does not imply
+equality between this finite-step chain and the original Euler
+sampler. This discrete Gaussian chain is the target of SAG-
+Coupling. Appendix C proves that speculative acceptance
+and correction preserve its joint law under the stated model
+and arithmetic assumptions.
+C. Speculative Sampling on the Stochastic Ac-
+tion Chain
+We prove the joint-distribution statement for SAG-Coupling
+in Sec. 4.2. We specialize the Gaussian reflection maximal
+coupling of De Bortoli et al. [9] to our transitions and show
+that parallel verification and reference reuse preserve the
+joint law of the discrete target chain. Finally, we derive the
+conditional acceptance probability and its dependence on the
+reference.
+C.1. Conditional draft and target densities
+Fix the conditioning c, the learned model, the time grid,
+and the prescribed noise schedule defining Pk in Eq. (B.13).
+The strengths λk > 0 may vary across steps, with λk ≡λ
+recovering Eq. (8). The target and draft use the same σk > 0
+at each step. We assume exact arithmetic and a deterministic,
+statewise model: at a fixed state and time, individual and
+batched evaluations return the same velocity.
+At logical step k, let Hk denote the information gener-
+ated by the confirmed states x0:k, the active reference ¯A,
+and the proposal and acceptance variables revealed before
+this transition. The actual mean mQ
+k used to generate the
+current draft is measurable with respect to Hk. The current
+draws zk ∼N(0, Id) and Uk ∼Unif(0, 1) are independent
+of this history and of each other. This history describes a
+logical reveal of random variables; it excludes unused future
+draws even if the implementation computes the window in
+advance. Section C.3 verifies that the algorithm admits this
+representation.
+Write mP
+k = mP
+k (xk) for the target mean at the con-
+firmed predecessor. Conditioned on Hk, the draft and target
+densities are
+qk(y | Hk) = N(y; mQ
+k , σ2
+kId),
+pk(y | xk) = N(y; mP
+k , σ2
+kId).
+(C.1)
+For exk+1 = mQ
+k + σkzk and ∆k = (mQ
+k −mP
+k )/σk, the
+standardized residuals are
+exk+1 −mQ
+k
+σk
+= zk, exk+1 −mP
+k
+σk
+= zk + ∆k.
+The common Gaussian normalizer (2πσ2
+k)−d/2 cancels in
+13
+
+
+[PDF page 14]
+the density ratio, leaving
+ℓk = log pk(exk+1 | xk)
+qk(exk+1 | Hk)
+= −∥exk+1 −mP
+k ∥2
+2 −∥exk+1 −mQ
+k ∥2
+2
+2σ2
+k
+= −1
+2∥zk + ∆k∥2
+2 + 1
+2∥zk∥2
+2
+= −z⊤
+k ∆k −1
+2∥∆k∥2
+2.
+(C.2)
+Thus Eq. (3) accepts the candidate exactly when
+log Uk ≤min{0, ℓk},
+(C.3)
+Here ℓk is exactly the log density ratio in Eq. (10) of the
+main text. The denominator must use the mean that actually
+generated this candidate, including when the reference was
+obtained from an earlier rejected draft. Updating the refer-
+ence affects only subsequent windows and cannot change
+the proposal density used to generate an existing candidate.
+C.2. Correctness and maximality
+Lemma C.1 (Gaussian acceptance and reflection). Let q
+and p be the densities of N(mQ, σ2Id) and N(mP , σ2Id),
+respectively, with σ > 0. Draw independent Z ∼N(0, Id)
+and U ∼Unif(0, 1), and set eY = mQ + σZ. If U ≤
+min{1, p(eY )/q(eY )}, output Y = eY . Otherwise, output
+Y = mP +σ(Id−2ee⊤)Z, where e = (mQ−mP )/∥mQ−
+mP ∥2. Then Y has density p. When mQ = mP , acceptance
+is unconditional and e need not be defined.
+Proof. If the means coincide, p = q and the accepted pro-
+posal already has the target density. Suppose henceforth that
+mQ̸ = mP .
+Reflection and density exchange. Set R = Id −2ee⊤and
+define
+T(y) = mP + R(y −mQ).
+(C.4)
+Since e⊤e = 1, we have
+R⊤= R, R2 = Id −4ee⊤+ 4ee⊤ee⊤= Id.
+Thus R is orthogonal, | det R| = 1, and R(mQ −mP ) =
+−(mQ −mP ). Applying T twice gives
+T(T(y)) = y −(Id + R)(mQ −mP ) = y.
+Consequently, T −1 = T and | det DT| = 1. The differences
+from the two means satisfy
+T(y) −mP = R(y −mQ),
+T(y) −mQ = R(y −mP ).
+Orthogonality preserves their squared norms, while the com-
+mon covariance gives the same normalizing constant in both
+densities. Therefore,
+p(T(y)) = q(y), q(T(y)) = p(y).
+(C.5)
+Probability mass in the two branches. Because U is in-
+dependent of the candidate, the accepted branch contributes
+the unnormalized output density
+a(y) = q(y) min{1, p(y)/q(y)} = min{q(y), p(y)}.
+The unnormalized density of rejected candidates is
+r(y) = q(y) −a(y) = [q(y) −p(y)]+,
+where [b]+ = max(b, 0). On rejection, Eq. (C.4) maps the
+candidate to T(eY ) = mP + σRZ, exactly the correction
+in the lemma. The change-of-variables formula, the iden-
+tity T −1 = T, and Eq. (C.5) give its unnormalized output
+density:
+r(T −1(y))| det DT −1(y)| = r(T(y))
+= [q(T(y)) −p(T(y))]+
+= [p(y) −q(y)]+.
+Summing the accepted and corrected branches yields
+min{q(y), p(y)} + [p(y) −q(y)]+ = p(y).
+(C.6)
+Hence the final output has density p. Furthermore, the re-
+jection probability is 1 −
+R
+min(p, q), which equals both
+R
+(q −p)+ and
+R
+(p −q)+ because p and q each integrate
+to one. Conditioned on rejection, the corrected density is
+therefore
+[p(y) −q(y)]+
+R
+[p(u) −q(u)]+ du,
+as required by Eq. (4).
+At a rejected step j, the direction e is precisely dj in
+Eq. (11). The proof uses the original rejected candidate’s
+noise: reflecting an independently redrawn Gaussian would
+instead produce the full target density on the rejection branch,
+rather than the required normalized residual.
+Maximality.
+For any coupling (eY , Y ) with marginal den-
+sities q and p, define the diagonal subprobability measure
+ν(E) = P(eY = Y ∈E) for measurable sets E. It is domi-
+nated by both marginal measures, so it has a density bounded
+by both q and p. It follows that
+P(eY = Y ) ≤
+Z
+min{p(y), q(y)} dy.
+The accepted branch of Lemma C.1 leaves the candidate
+unchanged with exactly this probability. Together with the
+upper bound, this establishes maximality of the coupling.
+14
+
+
+[PDF page 15]
+C.3. From a single corrected step to the complete
+path
+Proposition C.1 (Exactness of the discrete speculative
+chain). Under the model and arithmetic assumptions of
+Sec. C.1, SAG-Coupling has the same joint law of x1:K
+as serial sampling from Pk, conditional on any fixed ini-
+tial state x0. This holds for a prescribed positive noise
+schedule and history-dependent references, provided that
+verification uses the actual proposal density and each new
+proposal and acceptance test uses fresh independent ran-
+domness. Consequently, for any common initial distribution
+µ0, both samplers also have the same joint law of x0:K.
+Proof of Proposition C.1. We first verify that batched com-
+putation and reference reuse meet the conditions of the
+single-step lemma, then identify the joint law.
+Logical reveal of a verification window. At a window
+beginning at step n, the reference ¯A is fixed before the win-
+dow’s random draws. The recursion in Eq. (9) makes each
+draft depend only on its predecessor, this reference, and its
+own Gaussian draw. Consequently, the drafts can be gen-
+erated with an independent sequence of Gaussian variables
+and tested with an independent sequence of uniform vari-
+ables. The statewise model assumption ensures that a target
+prediction at one draft does not depend on the other rows of
+the verification batch. Precomputing later drafts and predic-
+tions therefore leaves every earlier candidate and acceptance
+decision unchanged.
+Reveal the candidates and their acceptance variables in
+logical order. At each tested transition k, all earlier candi-
+dates in the current window have been accepted, so exk = xk.
+The precomputed target mean is thus evaluated at the correct
+confirmed predecessor. At the first rejection j, reflection
+uses this same predecessor and the noise zj of the rejected
+candidate, committing the corrected state xj+1. Later drafts
+are discarded, and the next window uses new independent
+random variables. Unconsumed future draws are excluded
+from Hk and cannot be used to choose or revise the cur-
+rent draft mean. This gives the same output path as batch
+computation while preserving the independence needed by
+Lemma C.1.
+Measurability of reused references. Initially, ¯A = bA0(x0)
+is a deterministic function of the initial state. After full accep-
+tance, the endpoint satisfies xn+L = exn+L, and its cached
+prediction is a deterministic function of this confirmed state.
+If n+L < K, its clean action estimate can therefore become
+the next reference without using any new-window random-
+ness.
+After rejection at step j, let m = j + 1 < K and write
+y = exm for the rejected candidate. The new confirmed state
+is the reflected xm, whereas the reference specified in the
+main text is
+¯A = bAm(y) = y −τmvm(y).
+(C.7)
+The candidate y has already been revealed, and vm(y) is
+a deterministic function of y. Thus, this reference is mea-
+surable with respect to the history at the start of the next
+window, even though it may differ from bAm(xm). Fresh
+noise makes the new proposal conditionally Gaussian with
+its actual recorded mean. Its target mean is computed from
+vm(xm) at the corrected state; the cached vm(y) supplies
+only the reference and cannot replace that target evaluation.
+Including the nonterminal draft endpoint in the verification
+batch makes Eq. (C.7) available even when the last candidate
+of a window is rejected. Predictions from discarded later
+candidates are not used to choose this reference. If m = K,
+sampling has ended and no new reference is required.
+Conditional transition kernel. The preceding arguments
+show that, given Hk, the current means are determined be-
+fore the fresh Gaussian and uniform variables are revealed.
+The two conditional densities are therefore exactly those in
+Eq. (C.1). Applying Lemma C.1 conditionally gives, for
+every bounded measurable function f,
+E[f(xk+1) | Hk] =
+Z
+f(y) Pk(dy | xk).
+(C.8)
+The right-hand side depends on the internal history only
+through xk. Because the confirmed path x0:k is contained in
+Hk, the tower property gives
+E[f(xk+1) | x0:k] = E[E[f(xk+1) | Hk] | x0:k]
+=
+Z
+f(y) Pk(dy | xk).
+Induction over the confirmed path. For any bounded mea-
+surable g of the prefix x0:k, the preceding identity implies
+E[g(x0:k)f(xk+1)]
+= E
+
+g(x0:k)
+Z
+f(y) Pk(dy | xk)
+
+.
+If the prefix has the serial target law, the right-hand side is
+precisely its extension by one transition Pk. Products of such
+test functions determine the joint distribution, so induction
+from the initial law µ0 yields
+L(x0:K) = µ0(dx0)
+K−1
+Y
+k=0
+Pk(dxk+1 | xk).
+(C.9)
+Each window commits at least one transition, including the
+corrected transition on rejection, so the algorithm reaches
+all K steps. Taking µ0 to be the point mass at a prescribed
+x0 proves the conditional statement; integrating over any
+initial distribution proves the corresponding unconditional
+statement.
+The proposition concerns the discrete Gaussian chain
+defined by the learned velocity, time grid, and prescribed
+15
+
+
+[PDF page 16]
+noise schedule. It requires neither an exact score nor an
+accurate reference, and does not equate this chain with the
+continuous-time SDE or the original deterministic Euler
+sampler. Its exact-arithmetic, statewise-model assumptions
+do not cover discrepancies caused by finite precision or
+batch-dependent predictions.
+C.4. Acceptance probability and the clean action
+reference
+We next quantify how the clean action reference affects
+the probability of accepting a draft. Conditioned on Hk,
+the standardized mean distance D = ∥∆k∥2 is fixed. For
+D > 0, set e = ∆k/D and S = e⊤zk. Then S ∼N(0, 1)
+and Eq. (C.2) becomes ℓk = −DS −D2/2. The candidate
+is accepted with probability one when S ≤−D/2 and with
+probability e−DS−D2/2 otherwise. Writing ϕ and Φ for the
+standard normal density and cumulative distribution function,
+completing the square gives
+ϕ(s)e−Ds−D2/2 = ϕ(s + D).
+Integrating the two regions and substituting u = s + D
+therefore yields
+P(accept | Hk) =
+Z −D/2
+−∞
+ϕ(s) ds
++
+Z ∞
+−D/2
+ϕ(s)e−Ds−D2/2 ds
+= Φ(−D/2) +
+Z ∞
+D/2
+ϕ(u) du
+= 2Φ(−D/2).
+(C.10)
+For D = 0, the means coincide and the same expression
+equals one.
+To relate this probability to clean action drafting, consider
+the common predecessor exk = xk of a tested transition. Us-
+ing the estimate bAk(x) = x−τkvk(x) and the reconstructed
+draft velocity from the main text gives
+evk −vk(exk) = exk −¯A
+τk
+−vk(exk)
+=
+bAk(exk) −¯A
+τk
+.
+(C.11)
+With the step coefficients defined in Appendix B.2, sub-
+tracting the target mean from the draft mean cancels their
+common state term, giving
+mQ
+k −mP
+k = −hkak[evk −vk(exk)]
+= −hkak
+τk
+[ bAk(exk) −¯A].
+Dividing by σk and taking norms, with hk, ak, τk, σk > 0,
+gives
+∥∆k∥2 = hkak
+τkσk
+∥bAk(exk) −¯A∥2.
+(C.12)
+At fixed step coefficients, a smaller discrepancy between the
+current clean action estimate and the reference gives a higher
+conditional acceptance probability. Reference accuracy thus
+affects acceptance, while the distribution-preservation proof
+remains valid for any reference satisfying the stated history
+conditions. Equation (C.10) describes a single transition
+conditioned on its history; it does not assert independence
+of acceptance events within a window.
+D. Additional Simulation Results
+D.1. Implementation and evaluation details
+Models and inherited settings.
+We use the official Fast-
+WAM [35] and Faster-WAM [38] checkpoints released by
+their authors. For π0.5 [4], we use the official LIBERO
+checkpoint released by Physical Intelligence. As Physical
+Intelligence has not publicly released a π0.5 checkpoint for
+RoboTwin, we use the checkpoint released by the Motus
+authors [3]. This checkpoint was fine-tuned jointly on clean
+and randomized RoboTwin demonstrations, matching the
+task coverage and data composition used to train Fast-WAM
+and Faster-WAM. We evaluate all three models on LIBERO-
+Plus using the same checkpoints as on LIBERO. We retain all
+settings from each model’s original release for the baseline.
+When applying SAG, all other settings remain unchanged
+apart from SAG-specific sampling settings. Table 6 summa-
+rizes the action configurations.
+Table 6. Inherited action configurations: chunk length H, sampler
+action dimension D, and executed length E. Quantile normaliza-
+tion uses the 1st and 99th percentiles.
+Model
+H×D
+E
+Normalization
+LIBERO / LIBERO-Plus
+π0.5
+10×32
+5
+Quantile
+Fast-WAM
+32×7
+10
+Min–max
+Faster-WAM
+32×7
+10
+Min–max
+RoboTwin
+π0.5
+32×32
+32
+Quantile
+Fast-WAM
+32×14
+24
+Z-score
+Faster-WAM
+32×14
+28
+Z-score
+Sampler implementation.
+We use each model’s original
+time grid for both the baseline and SAG: a shifted grid with
+a shift parameter of 5 for the WAMs and a uniform grid for
+π0.5,
+τk =
+
+
+
+5(1 −k/K)
+1 + 4(1 −k/K),
+Fast-WAM / Faster-WAM,
+1 −k/K,
+π0.5,
+k = 0, . . . , K.
+(D.1)
+For SAG-Residual, we compute the L2 norm in Eq. (6) after
+flattening the H × D difference tensor in normalized action
+16
+
+
+[PDF page 17]
+Table 7. LIBERO inference latency (ms) by task suite. Avg. denotes the arithmetic mean across the four suites. Sampling parameters follow
+Table 1.
+Method
+Stage
+Spatial
+Object
+Goal
+Long
+Avg.
+π0.5
+Baseline
+Action
+150.82
+145.44
+131.65
+132.25
+140.04
+Overall
+188.04
+181.39
+165.36
+165.92
+175.18
++ SAG-Residual
+Action
+69.53
+65.06
+59.27
+59.49
+63.34
+Overall
+107.96
+101.18
+93.02
+93.29
+98.86
++ SAG-Coupling
+Action
+105.91
+86.84
+79.87
+104.96
+94.40
+Overall
+142.82
+123.41
+114.75
+137.91
+129.72
+Fast-WAM
+Baseline
+Action
+280.30
+282.13
+283.09
+286.01
+282.88
+Overall
+314.36
+316.51
+317.13
+321.42
+317.36
++ SAG-Residual
+Action
+125.30
+114.81
+134.84
+133.72
+127.17
+Overall
+162.10
+149.90
+174.80
+173.70
+165.13
++ SAG-Coupling
+Action
+132.60
+129.30
+142.30
+155.20
+139.85
+Overall
+166.70
+165.90
+177.50
+192.30
+175.60
+Faster-WAM
+Baseline
+Action
+205.33
+202.30
+208.16
+203.74
+204.88
+Overall
+250.89
+247.44
+257.41
+250.03
+251.44
++ SAG-Residual
+Action
+135.32
+103.42
+80.41
+86.35
+101.38
+Overall
+185.46
+149.37
+125.09
+132.52
+148.11
++ SAG-Coupling
+Action
+120.81
+107.42
+109.26
+96.76
+108.56
+Overall
+170.29
+153.71
+160.49
+144.41
+157.23
+Table 8. Success rates and inference latencies of the Euler (ODE) baseline and serial SDE sampler for Faster-WAM on LIBERO.
+Success rate (%) ↑
+Latency (ms) ↓
+Sampler
+Spatial
+Object
+Goal
+Long
+Avg.
+Action
+Overall
+Serial Euler (ODE)
+99.4
+99.6
+98.2
+98.2
+98.85
+204.88
+251.44
+Serial SDE
+98.4
+99.8
+98.4
+98.0
+98.65
+206.19
+253.01
+space, without dimension normalization. The WAMs use
+their native action dimensions without padding. For π0.5, all
+32 action dimensions are included without masking. Padded
+coordinates can contribute to the residual at intermediate
+denoising steps. All models use BF16 model computation.
+For the WAMs, sampling states use BF16 for the baseline
+and SAG-Residual, and FP32 for SAG-Coupling and the
+serial SDE control. For π0.5, the baseline and both SAG
+variants maintain sampling states in FP32.
+Evaluation protocol.
+We follow the evaluation settings in
+each model’s official release. On LIBERO, we use the offi-
+cial initial states. For the WAMs, episode limits are 400 steps
+(700 for Long). For π0.5, the limits are 220, 280, 300, and
+520 steps for Spatial, Object, Goal, and Long, respectively.
+The WAMs also retain 30 initial steps for the environment to
+settle. Following Faster-WAM [38], we evaluate on a fixed,
+randomly sampled 15% subset of LIBERO-Plus (1,506 task
+instances), with one rollout per instance. On RoboTwin, we
+retain the original evaluation setup with unseen language
+instructions and report the arithmetic mean of the clean and
+randomized success rates.
+Timing details.
+We measure latency on a single GPU us-
+ing one model instance in eager mode, with requests pro-
+cessed sequentially. Each request contains one observation
+(batch size 1), while SAG batches candidate states internally
+for verification. Text embeddings are cached before timing,
+and measurements exclude image preprocessing, text encod-
+ing, action denormalization, and gripper postprocessing.
+Profiling inputs.
+We profile latency separately from suc-
+cess rate evaluation, using saved observations shared across
+samplers within each model. On LIBERO, all three models
+use the same four initial observations, one per suite from the
+first task and its first official initial state. The baseline and
+SAG-Residual use one random stream per observation, while
+17
+
+
+[PDF page 18]
+Table 9. Action deviations for Faster-WAM on LIBERO. Both
+panels report mean L2 distances between flattened, normalized
+action chunks, with Avg. denoting the mean across the four suites.
+(a) Comparison of both SAG variants with the baseline during
+evaluation. (b) Comparison of the baseline and both SAG variants
+with the ground truth on the dataset.
+Method
+Spatial
+Object
+Goal
+Long
+Avg.
+(a) Deviation from the baseline
+SAG-Residual
+0.0534
+0.0308
+0.0298
+0.0269
+0.0352
+SAG-Coupling
+0.5500
+0.5330
+0.5381
+0.5346
+0.5389
+(b) Deviation from dataset ground truth
+Baseline
+1.8545
+1.5305
+1.6350
+1.9237
+1.7359
+SAG-Residual
+1.8505
+1.5270
+1.6364
+1.9254
+1.7348
+SAG-Coupling
+1.9134
+1.6434
+1.7204
+2.0075
+1.8212
+SAG-Coupling uses eight. We average repeated measure-
+ments within each stream, then across streams, and finally
+equally across the four suites. LIBERO-Plus latency is mea-
+sured separately using the same protocol.
+On RoboTwin, all three models use nine observations
+from selected tasks, six clean and three randomized, col-
+lected at the first policy request of the first episode. We
+average repeated measurements within each observation and
+then equally across the nine observations.
+D.2. Additional LIBERO results
+Latency by task suite.
+To complement Table 1, Table 7
+reports action generation and overall inference latency for
+each LIBERO task suite.
+ODE-to-SDE conversion.
+SAG-Coupling first converts
+the action ODE into an SDE and then applies speculative
+sampling to its discretized transitions. To assess the impact
+of this reformulation on task performance and latency, we
+disable speculation in SAG-Coupling and retain all other
+settings. Table 8 compares this serial SDE sampler with the
+original Euler (ODE) baseline for Faster-WAM on LIBERO.
+The two samplers have comparable average success rates
+and similar action generation and overall inference latencies.
+Action deviations.
+To further assess the impact of SAG
+on action quality, we compare the action chunks generated
+by both variants with the baseline outputs. We evaluate
+Faster-WAM on 16 observations collected during evaluation
+near the initial state of the first task in each LIBERO suite,
+using the same observations and initial action noise for all
+methods. As shown in Table 9(a), both SAG variants exhibit
+only minor deviations from the baseline action outputs. In a
+separate experiment on the LIBERO dataset, we compare the
+generated action chunks with the corresponding ground truth
+actions. Table 9(b) shows that both SAG variants introduce
+only minor changes in action prediction error.
+D.3. RoboTwin task-level results
+The
+main
+paper
+reports
+average
+success
+rates
+on
+RoboTwin 2.0 under the clean and randomized evaluation
+settings. Here, we provide the corresponding per-task suc-
+cess rates for all three baselines and their SAG variants.
+Detailed results for π0.5, Fast-WAM, and Faster-WAM are
+presented in Tables 10–12, respectively.
+D.4. Component-wise inference latency
+To complement the latency results in the main paper, we re-
+port component-wise inference latency for all three baselines
+and their SAG variants. Tables 13 and 14 present the results
+on LIBERO and RoboTwin 2.0, respectively, including VAE
+encoding, visual processing, and action generation alongside
+overall inference latency.
+D.5. Ablation Studies
+Task selection.
+We conduct ablation studies in the more
+challenging randomized setting of RoboTwin 2.0 to examine
+the effects of SAG hyperparameters and core components.
+To this end, we select six challenging tasks with substan-
+tial variation in denoising velocity, while limiting ceiling
+effects from high baseline success rates. For each of the 50
+RoboTwin 2.0 tasks, we sample 20 episodes from the offline
+dataset and use the first observation of each episode. We run
+the Faster-WAM baseline on these observations and record
+the denoising velocities v(e)
+k . We score task T by the mean
+relative change between consecutive velocities,
+C(T ) = meane,k
+∥v(e)
+k+1 −v(e)
+k ∥2
+∥v(e)
+k+1∥2
+,
+(D.2)
+where the mean is taken over sampled episodes e and adja-
+cent integration steps k. We then rank these tasks by decreas-
+ing score, exclude those with baseline success rates of 90%
+or higher, and select the first six remaining tasks. Table 15
+summarizes the resulting task selection.
+All other evaluation settings follow those in the main
+paper. We repeat the evaluation on the six selected tasks for
+all compared configurations, measuring both success rate
+and latency.
+Table 16 reports the detailed results of the hyperparameter
+ablations shown in Fig. 3.
+We detail the component ablations in Table 5 relative
+to the full samplers. For SAG-Residual, the variant with-
+out residual checking accepts the entire window without
+correction, whereas the variant without Euler correction re-
+tains residual checking but commits the first failed draft
+unchanged. For SAG-Coupling, constant velocity drafting
+replaces clean action drafting with a target velocity fixed at
+the window start and reevaluated at the reflected state after
+rejection. Its latency increase includes the cost of reevaluat-
+ing the velocity after rejection. The variant without reference
+18
+
+
+[PDF page 19]
+Table 10. Per-task success rates (%) for π0.5 and its SAG variants
+on RoboTwin 2.0 under the clean and randomized settings. Avg.
+denotes the mean across all 50 tasks.
+π0.5
++ SAG-
+Residual
++ SAG-
+Coupling
+Task
+Clean Rand.
+Clean Rand.
+Clean Rand.
+Adjust Bottle
+95
+95
+98
+96
+95
+88
+Beat Block Hammer
+56
+65
+91
+91
+72
+68
+Blocks Ranking RGB
+43
+44
+60
+69
+42
+43
+Blocks Ranking Size
+22
+23
+23
+24
+18
+22
+Click Alarmclock
+68
+63
+71
+69
+71
+59
+Click Bell
+55
+53
+44
+65
+61
+59
+Dump Bin Bigbin
+70
+61
+74
+78
+59
+56
+Grab Roller
+88
+89
+97
+98
+82
+87
+Handover Block
+11
+8
+15
+21
+8
+12
+Handover Mic
+62
+51
+61
+54
+63
+49
+Hanging Mug
+5
+4
+9
+5
+2
+5
+Lift Pot
+29
+23
+33
+27
+28
+20
+Move Can Pot
+29
+33
+34
+54
+31
+39
+Move Pillbottle Pad
+32
+40
+36
+54
+30
+45
+Move Playingcard Away
+78
+87
+80
+84
+76
+74
+Move Stapler Pad
+14
+19
+23
+27
+10
+13
+Open Laptop
+38
+39
+43
+44
+38
+31
+Open Microwave
+60
+46
+59
+51
+45
+48
+Pick Diverse Bottles
+35
+31
+56
+56
+42
+33
+Pick Dual Bottles
+38
+40
+53
+56
+31
+35
+Place A2B Left
+56
+61
+58
+68
+58
+57
+Place A2B Right
+63
+68
+64
+62
+51
+67
+Place Bread Basket
+38
+62
+44
+66
+34
+57
+Place Bread Skillet
+29
+27
+32
+38
+27
+31
+Place Burger Fries
+62
+55
+60
+75
+57
+71
+Place Can Basket
+20
+32
+45
+33
+35
+26
+Place Cans Plasticbox
+20
+32
+22
+37
+28
+36
+Place Container Plate
+71
+83
+80
+91
+73
+83
+Place Dual Shoes
+21
+32
+35
+41
+25
+29
+Place Empty Cup
+54
+67
+26
+35
+53
+62
+Place Fan
+37
+49
+38
+56
+29
+47
+Place Mouse Pad
+24
+24
+18
+27
+13
+28
+Place Object Basket
+39
+50
+56
+51
+38
+49
+Place Object Scale
+40
+54
+48
+70
+50
+49
+Place Object Stand
+63
+77
+82
+82
+65
+69
+Place Phone Stand
+46
+49
+46
+58
+48
+55
+Place Shoe
+55
+59
+62
+70
+50
+49
+Press Stapler
+58
+49
+65
+70
+58
+52
+Put Bottles Dustbin
+24
+27
+32
+37
+22
+25
+Put Object Cabinet
+20
+17
+34
+32
+19
+19
+Rotate QR Code
+37
+35
+46
+47
+41
+39
+Scan Object
+17
+23
+28
+30
+16
+17
+Shake Bottle
+96
+96
+97
+98
+95
+95
+Shake Bottle Horizontally
+95
+97
+98
+100
+93
+93
+Stack Blocks Three
+19
+20
+27
+42
+18
+28
+Stack Blocks Two
+52
+47
+62
+71
+49
+53
+Stack Bowls Three
+34
+38
+53
+46
+42
+34
+Stack Bowls Two
+74
+82
+77
+82
+74
+79
+Stamp Seal
+42
+37
+37
+37
+33
+30
+Turn Switch
+23
+30
+27
+36
+17
+31
+Avg.
+45.14 47.86
+51.18 56.22
+44.30 46.92
+reuse retains clean action drafting but recomputes its refer-
+ence at the reflected state after rejection.
+Table 11. Per-task success rates (%) for Fast-WAM and its SAG
+variants on RoboTwin 2.0 under the clean and randomized settings.
+Avg. denotes the mean across all 50 tasks.
+Fast-WAM
++ SAG-
+Residual
++ SAG-
+Coupling
+Task
+Clean Rand.
+Clean Rand.
+Clean Rand.
+Adjust Bottle
+100
+100
+100
+100
+100
+100
+Beat Block Hammer
+100
+98
+98
+98
+99
+99
+Blocks Ranking RGB
+100
+99
+100
+100
+100
+99
+Blocks Ranking Size
+92
+94
+95
+96
+94
+91
+Click Alarmclock
+100
+100
+100
+100
+100
+100
+Click Bell
+100
+100
+100
+100
+100
+100
+Dump Bin Bigbin
+97
+98
+96
+98
+97
+95
+Grab Roller
+100
+100
+100
+100
+100
+100
+Handover Block
+91
+83
+93
+82
+94
+78
+Handover Mic
+99
+100
+100
+100
+98
+98
+Hanging Mug
+59
+58
+64
+58
+59
+65
+Lift Pot
+100
+100
+99
+100
+99
+100
+Move Can Pot
+92
+87
+90
+91
+87
+90
+Move Pillbottle Pad
+98
+99
+99
+99
+99
+99
+Move Playingcard Away
+100
+100
+100
+100
+100
+100
+Move Stapler Pad
+77
+75
+81
+72
+80
+64
+Open Laptop
+53
+58
+53
+58
+53
+58
+Open Microwave
+84
+53
+83
+47
+84
+57
+Pick Diverse Bottles
+84
+85
+84
+84
+83
+84
+Pick Dual Bottles
+100
+97
+100
+96
+99
+97
+Place A2B Left
+97
+96
+96
+95
+94
+93
+Place A2B Right
+98
+94
+97
+94
+98
+93
+Place Bread Basket
+90
+94
+92
+95
+87
+92
+Place Bread Skillet
+94
+93
+95
+93
+94
+88
+Place Burger Fries
+98
+99
+96
+95
+97
+98
+Place Can Basket
+68
+60
+68
+64
+62
+55
+Place Cans Plasticbox
+98
+99
+99
+97
+99
+98
+Place Container Plate
+100
+99
+97
+97
+98
+95
+Place Dual Shoes
+92
+90
+88
+88
+91
+88
+Place Empty Cup
+100
+100
+100
+100
+100
+100
+Place Fan
+95
+94
+95
+93
+93
+91
+Place Mouse Pad
+84
+90
+85
+89
+91
+86
+Place Object Basket
+82
+85
+85
+90
+81
+91
+Place Object Scale
+97
+94
+94
+95
+92
+92
+Place Object Stand
+89
+87
+88
+91
+88
+88
+Place Phone Stand
+98
+99
+99
+98
+98
+98
+Place Shoe
+97
+98
+95
+99
+95
+99
+Press Stapler
+91
+97
+92
+97
+93
+97
+Put Bottles Dustbin
+94
+87
+94
+87
+93
+90
+Put Object Cabinet
+46
+49
+46
+49
+47
+46
+Rotate QR Code
+92
+88
+93
+91
+96
+86
+Scan Object
+91
+88
+90
+92
+92
+93
+Shake Bottle
+100
+100
+100
+100
+100
+100
+Shake Bottle Horizontally
+100
+100
+100
+100
+100
+100
+Stack Blocks Three
+96
+96
+96
+96
+98
+95
+Stack Blocks Two
+100
+100
+100
+100
+99
+99
+Stack Bowls Three
+82
+84
+79
+84
+77
+77
+Stack Bowls Two
+93
+97
+93
+96
+95
+95
+Stamp Seal
+88
+94
+90
+93
+90
+93
+Turn Switch
+66
+64
+61
+62
+58
+64
+Avg.
+90.84 89.98
+90.76 89.98
+90.42 89.08
+19
+
+
+[PDF page 20]
+Table 12. Per-task success rates (%) for Faster-WAM and its SAG
+variants on RoboTwin 2.0 under the clean and randomized settings.
+Avg. denotes the mean across all 50 tasks.
+Faster-WAM
++ SAG-
+Residual
++ SAG-
+Coupling
+Task
+Clean Rand.
+Clean Rand.
+Clean Rand.
+Adjust Bottle
+100
+99
+100
+99
+100
+99
+Beat Block Hammer
+100
+99
+100
+98
+100
+98
+Blocks Ranking RGB
+99
+100
+100
+99
+99
+100
+Blocks Ranking Size
+79
+92
+78
+92
+77
+91
+Click Alarmclock
+100
+100
+99
+100
+100
+100
+Click Bell
+100
+100
+100
+100
+100
+100
+Dump Bin Bigbin
+99
+96
+98
+98
+98
+96
+Grab Roller
+100
+100
+100
+100
+100
+100
+Handover Block
+94
+91
+93
+90
+92
+88
+Handover Mic
+100
+99
+100
+100
+100
+99
+Hanging Mug
+51
+50
+57
+50
+52
+49
+Lift Pot
+100
+100
+100
+100
+100
+100
+Move Can Pot
+96
+98
+97
+97
+97
+97
+Move Pillbottle Pad
+96
+99
+98
+99
+99
+99
+Move Playingcard Away
+100
+99
+100
+99
+100
+99
+Move Stapler Pad
+80
+79
+79
+72
+79
+76
+Open Laptop
+53
+55
+53
+55
+53
+55
+Open Microwave
+78
+74
+79
+78
+77
+62
+Pick Diverse Bottles
+90
+88
+88
+88
+89
+89
+Pick Dual Bottles
+99
+95
+99
+95
+99
+95
+Place A2B Left
+95
+97
+96
+95
+94
+94
+Place A2B Right
+94
+94
+96
+95
+96
+96
+Place Bread Basket
+92
+96
+92
+96
+92
+95
+Place Bread Skillet
+92
+87
+97
+91
+95
+94
+Place Burger Fries
+100
+98
+99
+99
+98
+98
+Place Can Basket
+65
+68
+76
+74
+72
+66
+Place Cans Plasticbox
+99
+94
+99
+96
+97
+97
+Place Container Plate
+99
+99
+100
+98
+95
+98
+Place Dual Shoes
+89
+90
+88
+88
+90
+84
+Place Empty Cup
+100
+100
+100
+100
+100
+100
+Place Fan
+99
+100
+97
+96
+97
+97
+Place Mouse Pad
+86
+95
+86
+93
+87
+92
+Place Object Basket
+80
+83
+82
+88
+85
+82
+Place Object Scale
+96
+98
+96
+99
+96
+98
+Place Object Stand
+98
+94
+97
+97
+96
+92
+Place Phone Stand
+99
+94
+100
+94
+100
+95
+Place Shoe
+96
+98
+96
+98
+95
+99
+Press Stapler
+92
+94
+93
+95
+93
+94
+Put Bottles Dustbin
+96
+87
+95
+89
+93
+91
+Put Object Cabinet
+44
+46
+43
+45
+45
+45
+Rotate QR Code
+92
+88
+91
+90
+93
+92
+Scan Object
+88
+90
+88
+92
+86
+91
+Shake Bottle
+100
+100
+100
+100
+100
+100
+Shake Bottle Horizontally
+100
+100
+100
+100
+100
+100
+Stack Blocks Three
+98
+98
+97
+97
+97
+97
+Stack Blocks Two
+100
+100
+100
+100
+100
+100
+Stack Bowls Three
+78
+79
+87
+88
+83
+78
+Stack Bowls Two
+95
+96
+94
+93
+99
+97
+Stamp Seal
+91
+90
+92
+91
+87
+89
+Turn Switch
+74
+78
+73
+75
+74
+77
+Avg.
+90.82 90.88
+91.36 91.22
+90.92 90.40
+Table 13. Component-wise inference latency on LIBERO (ms).
+Settings follow Table 1. Overall is timed from prepared inputs to
+the output action chunk. A dash indicates that the model has no
+VAE encoding stage.
+Method
+VAE enc.
+Visual
+Action
+Overall
+π0.5
+Baseline
+—
+34.99
+140.04
+175.18
++ SAG-Residual
+—
+35.40
+63.34
+98.86
++ SAG-Coupling
+—
+35.19
+94.40
+129.72
+Fast-WAM
+Baseline
+5.68
+28.42
+282.88
+317.36
++ SAG-Residual
+6.18
+31.40
+127.17
+165.13
++ SAG-Coupling
+5.78
+29.68
+139.85
+175.60
+Faster-WAM
+Baseline
+6.48
+32.29
+204.88
+251.44
++ SAG-Residual
+6.21
+32.80
+101.38
+148.11
++ SAG-Coupling
+6.57
+33.97
+108.56
+157.23
+Table 14. Component-wise inference latency on RoboTwin 2.0
+(ms). Settings follow Table 3. Overall is timed from prepared
+inputs to the output action chunk. A dash indicates that the model
+has no VAE encoding stage.
+Method
+VAE enc.
+Visual
+Action
+Overall
+π0.5
+Baseline
+—
+56.29
+186.14
+242.54
++ SAG-Residual
+—
+56.96
+65.16
+122.25
++ SAG-Coupling
+—
+56.42
+133.68
+190.23
+Fast-WAM
+Baseline
+8.90
+43.45
+428.95
+481.69
++ SAG-Residual
+8.93
+43.64
+132.53
+185.47
++ SAG-Coupling
+8.27
+41.79
+201.13
+251.51
+Faster-WAM
+Baseline
+8.67
+43.06
+286.41
+346.86
++ SAG-Residual
+8.52
+43.52
+87.52
+148.19
++ SAG-Coupling
+8.74
+42.54
+120.37
+180.37
+20
+
+
+[PDF page 21]
+Table 15. Task selection for the ablation studies. The top 11 ranked
+tasks are shown, with the six selected tasks in bold.
+Rank
+Task
+Score
+SR (%)
+1
+Pick dual bottles
+0.0103
+97.0
+2
+Open microwave
+0.0102
+76.0
+3
+Pick diverse bottles
+0.0099
+89.0
+4
+Open laptop
+0.0096
+54.0
+5
+Grab roller
+0.0094
+100.0
+6
+Adjust bottle
+0.0094
+99.5
+7
+Turn switch
+0.0094
+76.0
+8
+Put bottles dustbin
+0.0094
+91.5
+9
+Scan object
+0.0093
+89.0
+10
+Rotate qrcode
+0.0091
+90.0
+11
+Hanging mug
+0.0090
+50.5
+Table 16. Hyperparameter ablation results for Faster-WAM on the
+six selected tasks. Rand. denotes the randomized setting. Pooled
+is the mean of the clean and randomized success rates. Bold rows
+indicate the configurations used in the main experiments.
+Success rate (%) ↑
+Latency (ms) ↓
+M
+δ / λ
+Clean
+Rand.
+Pooled
+Action
+Overall
+SAG-Residual (δ)
+2
+0.05
+73.17
+74.17
+73.67
+181.49
+244.38
+2
+0.1
+73.50
+71.17
+72.33
+180.58
+244.51
+2
+0.2
+73.33
+69.33
+71.33
+176.49
+241.36
+4
+0.05
+73.17
+73.17
+73.17
+122.54
+189.16
+4
+0.1
+73.00
+70.83
+71.92
+118.67
+182.78
+4
+0.2
+73.00
+69.00
+71.00
+120.44
+183.01
+8
+0.05
+72.83
+72.83
+72.83
+125.92
+190.71
+8
+0.1
+73.00
+72.83
+72.92
+87.17
+147.85
+8
+0.2
+73.17
+72.50
+72.83
+92.99
+158.08
+10
+0.05
+72.83
+72.33
+72.58
+125.95
+191.32
+10
+0.1
+72.50
+72.33
+72.42
+89.64
+151.02
+10
+0.2
+72.00
+74.17
+73.08
+93.05
+157.85
+SAG-Coupling (λ)
+2
+0.05
+72.67
+70.83
+71.75
+218.67
+281.26
+2
+0.1
+72.67
+70.17
+71.42
+182.78
+250.92
+2
+0.2
+73.50
+71.83
+72.67
+186.69
+253.52
+4
+0.05
+72.67
+72.17
+72.42
+186.97
+249.33
+4
+0.1
+71.83
+70.50
+71.17
+133.31
+199.06
+4
+0.2
+72.33
+69.83
+71.08
+123.62
+184.92
+8
+0.05
+73.67
+70.83
+72.25
+160.95
+224.74
+8
+0.1
+72.50
+71.00
+71.75
+126.90
+189.34
+8
+0.2
+72.33
+70.33
+71.33
+100.70
+166.82
+10
+0.05
+72.50
+73.00
+72.75
+161.22
+225.80
+10
+0.1
+74.17
+71.00
+72.58
+156.37
+221.81
+10
+0.2
+72.83
+70.67
+71.75
+127.64
+190.52
+E. Real-World Experimental Details
+For the real-world experiments in Fig. 4, we use D435 cam-
+eras to capture RGB images at a resolution of 640 × 480.
+Actions are executed at 20 Hz, with chunk length H = 32
+and executed length E = 20. The instructions for the four
+tasks are as follows:
+T1: Banana pick-and-place. Place a banana in a blue
+plastic box.
+T2: Block stacking. Stack a blue block on a green block.
+T3: Toy storage. Place a toy inside a drawer, then close the
+drawer.
+T4: Shuttlecock stacking. Stack three shuttlecocks.
+Table 17 summarizes the sampler statistics for both SAG
+variants on the four real-world tasks, including integration
+steps advanced per full window, forward calls per action
+chunk, and target state evaluations per action chunk. Both
+variants use K = 10 and M = 4, with δ = 0.1 for SAG-
+Residual and λ = 0.1 for SAG-Coupling.
+Table 17. Sampler statistics on real-world tasks. Steps denote the
+mean number of integration steps advanced per full window of
+planned length M = 4, including the correction step after rejection.
+Calls count action DiT forward passes, including initialization, with
+each batched pass counted once. States sum the batch sizes across
+calls. Calls and states are averaged per action chunk over inputs
+and random streams. Average rows report the unweighted mean
+across the four tasks.
+Task
+Method
+Steps /
+window
+Calls /
+chunk
+States /
+chunk
+Banana
+SAG-Residual
+4.00
+4.11
+11.11
+SAG-Coupling
+3.44
+4.33
+12.42
+Blocks
+SAG-Residual
+4.00
+4.22
+11.22
+SAG-Coupling
+3.41
+4.64
+12.75
+Drawer
+SAG-Residual
+4.00
+4.00
+11.00
+SAG-Coupling
+3.38
+4.31
+12.64
+Shuttlecocks
+SAG-Residual
+4.00
+4.00
+11.00
+SAG-Coupling
+3.43
+4.42
+13.33
+Average
+SAG-Residual
+4.00
+4.08
+11.08
+SAG-Coupling
+3.42
+4.42
+12.78
+21

@@ -1,0 +1,2143 @@
+
+[PDF page 1]
+MemJev: Training Jev for Hierarchical Action Policy
+with Recurrent Visual Memory
+Jangho Park1
+Beomsu Kim1
+Gihyun Kwon2,∗,†
+Jong Chul Ye1,†
+1KAIST AI
+2Amazon
+https://memjev.github.io/
+Abstract
+History-dependent embodied tasks require robots to remem-
+ber past observations when choosing the next subgoal and
+target object. Once such a decision is made, a pretrained
+action policy can execute it from the current observation
+without retraining. The remaining challenge is to maintain
+and efficiently query a compact representation of the grow-
+ing visual history at bounded cost. We present MemJev, a
+high-level memory system built on an open-source vision-
+language variant of Jev, a decision-making model. We train
+it to keep the visual history in a fixed-size recurrent state,
+and it scores candidate subgoals and objects in a single
+forward pass. Decision questions read temporary copies
+of this state alongside recent frames, keeping persistent
+history separate from decision queries. With fixed recent-
+window and candidate budgets, history storage and history-
+dependent computation per decision remain bounded inde-
+pendently of episode length. We train the model on decision
+questions and memory questions derived from RoboMME
+demonstrations.
+Across all 16 RoboMME tasks with a
+frozen low-level policy, MemJev achieves 57.3% mean suc-
+cess over three seeds, compared with 33.8% for Qwen-VL
+subgoals and 42.5% for MemER under the same policy and
+test episodes, while taking a median of 158 ms per decision,
+against more than 1 s for both methods, and keeping the
+history in a fixed-size memory as the episode grows longer.
+1. Introduction
+Vision-language-action (VLA) models have broadened the
+range of embodied tasks that robots can perform from lan-
+guage instructions [4, 6, 18, 25]. Many of these policies
+nevertheless rely on the current observation or a short visual
+history, limiting their use when the information needed for a
+decision is no longer visible. For example, a cube is initially
+∗Work done outside of Amazon.
+†Co-corresponding authors.
+(a) Memory-augmented action policy
+History
+Policy memory
+Action policy
+Memory-conditioned actions
+(b) Keyframe-retention planner
+History
+Selected
+keyframes
+VLM subgoal
+generation
+Action policy
+Retain frames; generate subgoals
+(c) MemJev (ours)
+Recurrent
+state
+Jev subgoal
+scoring
+History
+Action policy
+Compress history; score subgoals
+High-level memory model
+Trainable module
+Frozen module
+Figure 1. Memory interfaces for action policies. Policy-level
+memory conditions action generation; keyframe planners retain
+observations for subgoal prediction. MemJev compresses history
+recurrently and scores candidates above a frozen policy.
+hidden beneath one of several identical cups, which are then
+shuffled while the cube remains concealed. To retrieve the
+cube, the robot must remember which cup originally cov-
+ered it and track that cup through the shuffle. Likewise,
+deciding whether to repeat an action or proceed to the next
+step can depend on how many repetitions have already been
+completed. The current observation alone may therefore be
+insufficient to determine the correct action: the robot must
+retain relevant information from earlier events [8].
+Memory-augmented policies condition action genera-
+tion on historical information through recurrent states,
+retrieved memory representations, or multimodal sum-
+maries.
+Examples include recurrent fast-weight memory
+in RoboTTT [16] and T2Mem [24], perceptual-cognitive
+memory banks in MemoryVLA [27], and complemen-
+tary short-term visual and long-term language memory in
+MEM [31]. These methods train memory jointly with ac-
+tion generation, requiring substantial computation and time
+arXiv:2611.35688v1  [cs.AI]  26 Nov 2026
+
+
+[PDF page 2]
+to update a large action policy. However, when history af-
+fects high-level decisions rather than action generation, the
+action policy itself need not be updated. In the shuffled-
+cup example, history identifies which cup should be lifted,
+and this high-level decision can be passed to a pretrained
+action policy as an instruction and its current image loca-
+tion. This motivates a hierarchical interface that separates
+history-dependent subgoal selection from low-level execu-
+tion [8, 14, 28], allowing supervision to focus on memory
+and high-level decisions while keeping the policy fixed.
+When the low-level policy acts without access to history,
+the planner must retain the information needed to select suc-
+cessive grounded subgoals. MemER [29] learns to nom-
+inate and retain keyframes for subsequent subtask predic-
+tion, while PrediMem [22] maintains recent and keyframe
+buffers and uses a predictive-coding objective. These ap-
+proaches use a high-level VLM to predict the current sub-
+task from visual memory. In MemER, the high-level model
+runs at approximately 1 Hz, compared with approximately
+2 Hz for the action policy [29]. On RoboMME, external-
+VLM inference also introduces substantial overhead: gener-
+ating subgoals with Qwen-VL requires roughly three times
+the computation of π0.5, while MemER requires nearly five
+times [8]. Keyframe-based memory also introduces a rep-
+resentational limitation: it encodes task history as sparse
+snapshots. Reconstructing progress from these snapshots
+can be difficult when repeated steps appear visually similar.
+A recurrent state offers an alternative by incrementally sum-
+marizing observations. Separately, direct candidate scoring
+avoids generating each subgoal token by token. Taken to-
+gether, these observations raise two questions. Can we keep
+the action policy frozen and improve success on history-
+dependent tasks by training a high-level model with fixed-
+size recurrent memory? Can a vision-language model drive
+the policy by selecting among candidate decisions instead
+of generating each subgoal as full text?
+We introduce MemJev, a high-level memory system built
+on an open-source decision-making VLM [34], a variant of
+Jev [32]. MemJev answers the first question with recurrent
+visual memory and a training pipeline for it, and the sec-
+ond with non-autoregressive candidate scoring (Fig. 2). The
+recurrent visual memory compresses each incoming frame
+into a fixed-size recurrent state, so neither the memory nor
+the computation per decision grows with the episode, while
+the action policy stays frozen. We also propose a training
+pipeline that enables a decision-making model to operate
+on memory-dependent embodied tasks by converting robot
+demonstrations into decision questions and memory ques-
+tions without manual labeling.
+Because attention covers
+only the most recent frames, questions about earlier events
+can be answered only through the recurrent state. At each
+decision, MemJev scores all candidate subgoals and target
+objects in one forward pass per question instead of generat-
+ing the subgoal as text, making most decisions several times
+faster than text generation. Our contributions are as follows.
+• We propose MemJev, in which a decision-making VLM
+with recurrent visual memory selects grounded subgoals
+for a frozen low-level policy.
+• We propose a training method that gives a decision-
+making model memory, with decision and memory ques-
+tions built from robot demonstrations.
+• MemJev reaches 57.3% mean success on RoboMME,
+14.8 points above the best method with the same low-level
+policy, and its per-decision memory cost stays constant
+while theirs grows with the episode.
+2. Related Work
+Memory-augmented action policies.
+Historical infor-
+mation can condition action generation through explicit
+visual context [15, 20], memory banks, semantic sum-
+maries, recurrent states, or previously predicted actions [5,
+21, 23, 37].
+SAM2Act+ [9] and MemoryVLA [27] use
+memory banks for spatial and perceptual-cognitive infor-
+mation, respectively, while MEM [31] combines short-
+term visual history with long-term language memory.
+Embodied-SlotSSM [7] maintains object-centric histories
+through slot-state-space modeling, while RoboTTT [16]
+and T2Mem [24] incorporate fast-weight memory into ac-
+tion prediction. RoboMME [8] compares memory represen-
+tations and integration strategies on a shared policy back-
+bone. When history determines the next subgoal and its tar-
+get object, grounded subgoals can convey this information
+to a pretrained policy. MemJev learns memory for these
+decisions while preserving action capability.
+Memory-augmented hierarchical control.
+Hierarchical
+systems connect high-level decisions to low-level execution
+through language instructions [14, 28] or intermediate lan-
+guage motions [3]. History-dependent planners must re-
+tain evidence for subsequent subtasks and targets. Inner
+Monologue [13] accumulates scene descriptions and exe-
+cution feedback in a language-model planning context, pro-
+viding an explicit semantic history. MemER [29] and Pred-
+iMem [22] instead learn to retain historical keyframes and
+use them alongside recent observations for subtask predic-
+tion. Keyframes preserve visual evidence for later reason-
+ing, and the context of the planner grows with the evidence
+that is kept. Our method compresses observations into a
+fixed-size recurrent state trained for grounded subgoal se-
+lection.
+Recurrent memory.
+Linear attention admits a recurrent
+formulation [17], while selective state-space models such
+as Mamba [10] use input-dependent dynamics to propagate
+or forget information without retaining the token history.
+
+
+[PDF page 3]
+(a) Observation stream
+“press the button, then pick up the container hiding 
+the blue cube”
+⋯
+x1
+x2
+xt−1
+xt
+past frames
+last W frames
+(b) Questions
+1 Which subgoal now?
+A press the button
+B pick up the container hiding the blue cube
+2 Which marked object?
+A
+B
+C
+D
+E
+marks: pointing model
+MemJev
+S
+Recurrent
+memory
+⋯
+Decision-making VLM
+write
+read
+read
+(c) Decision
+A
+B
+“pick up the container
+hiding the blue cube”
+A
+B
+C
+D
+E
+B at E
+grounded subgoal
+Low-level
+policy
+Next frame
+= ℓ
+candidates C
+t
+ct
+ut
+gt =
+Figure 2. Overview of MemJev. (a) Every frame updates the recurrent state St, and only the last W frames stay visible to attention; (b) a
+subgoal question and, when a changed subgoal requires a target, an object question read temporary state copies; (c) the selected subgoal ct
+and object location ut form the grounded subgoal gt for the frozen low-level policy.
+Delta-rule models maintain a matrix-valued associative
+memory for each recurrent layer and head, which incoming
+keys and values update and queries read, so the state size
+does not depend on sequence length [35, 36]. DeltaNet [35]
+revises key–value associations with error-correcting up-
+dates, and Gated DeltaNet [36], Kimi Delta Attention [19],
+and Gated DeltaNet-2 [11] add forgetting, channel-wise
+decay, and separate erase and write gates, respectively,
+whereas test-time training [30] and MesaNet [33] update the
+state by optimizing an objective on the incoming sequence.
+We apply recurrent sequence modeling to visual history at
+the high-level decision interface.
+Subgoal generation and selection.
+High-level decisions
+can be obtained through candidate selection or instruction
+generation.
+SayCan [14] selects predefined skills using
+language-model likelihoods and affordance scores, whereas
+MemER [29] and PrediMem [22] generate subtask instruc-
+tions from visual history.
+MemJev utilizes a decision-
+making VLM to score candidate subgoals and objects con-
+ditioned on recurrent visual memory in a single forward
+pass per question, avoiding autoregressive instruction de-
+coding.
+3. MemJev
+MemJev separates the use of visual history from low-level
+action prediction. A decision-making VLM with recurrent
+memory selects a subgoal at every decision step and passes
+it to a frozen low-level policy for execution (Fig. 2). Two
+further components supply the options of its decisions: a
+subgoal predictor ρψ lists the candidate subgoals C of an
+instruction, and a pointing model proposes the object loca-
+tions in the current frame.
+3.1. Preliminaries
+Problem
+formulation.
+We
+consider
+language-
+conditioned robot tasks in which the correct action
+depends on events that are no longer visible, such as which
+container was placed over a cube or how many times
+a motion has already been performed [8].
+We adopt a
+hierarchical formulation [8, 28, 29]. The instruction ℓis a
+text prompt that states the goal of the task. A subgoal c is a
+text that describes one of the steps required to accomplish
+ℓ. A grounded subgoal g = (c, u) is a subgoal together
+with the image location u = ⟨y, x⟩of the object it refers to;
+u = ∅when the subgoal refers to no object. Given ℓand
+the frames x1:t observed up to step t, a high-level model
+selects a grounded subgoal gt, and a frozen low-level policy
+(Sec. 5.1) executes it from the current observation ot,
+At ∼πlow( · | ot, ℓ, gt) ,
+(1)
+where At is the action chunk executed until the next deci-
+sion. The policy receives both ℓand gt as text: ℓis the same
+throughout the episode, and gt specifies the step to execute
+now. The low-level policy sees only the current observa-
+tion, so information from earlier frames can reach it only
+through gt. The high-level model therefore has to select gt
+from the whole history x1:t, which grows with the length of
+the episode.
+Decision-making model.
+Jev [32] is a language-model-
+based decision-making model: given a question and a set
+of options, it returns a probability for each option instead
+of generating text. We use an open-source vision-language
+variant of Jev [34], which we refer to as the decision-
+making VLM. Given a context X of images and text, a
+
+
+[PDF page 4]
+question q and a set of options Y, it returns
+pθ(y | X, q, Y) ,
+y ∈Y,
+(2)
+in one forward pass, as a softmax over the logits of the op-
+tion letters at the last token. Used directly for our problem,
+the model would be given the instruction and the whole his-
+tory, X = (ℓ, x1:t), at every step, so the cost of a decision
+grows with the length of the episode.
+Fast-weight memory.
+A fast-weight memory [1, 26]
+stores a sequence in matrices of fixed size instead of keep-
+ing its tokens. Each input writes to these matrices with a
+learned update rule and later inputs read from them. We use
+such a memory for the frames of an episode and write St
+for its content after frame xt, which we call the state:
+St = fθ(St−1, xt),
+(3)
+where S0 is the state after the instruction. The update rule
+fθ is Gated DeltaNet [36] (Appendix A.1), and the size of
+St does not depend on t. MemJev uses this state in place of
+the growing history in Eq. (2): Sec. 3.2 trains the decision-
+making VLM to read frames older than a short window from
+St, and Sec. 3.3 uses the trained model online to select gt.
+3.2. Recurrent visual memory
+When every frame is visible to attention, a decision can be
+made from the frames directly, so nothing requires the state
+to hold earlier frames and the cost of a decision grows with
+the length of the episode. In MemJev, the fast-weight state
+serves as a recurrent visual memory: frames older than a
+short window can influence a decision only through St, and
+the model is trained to answer under this constraint.
+Temporally local attention.
+We make the attention of the
+decision-making VLM temporally local: a decision attends
+only to the instruction and the most recent W frames, and
+all earlier frames are masked. The fast-weight update, in
+contrast, receives every frame of the episode sequentially,
+so each frame is written to the state regardless of the win-
+dow. The update St = fθ(St−1, xt) in Eq. (3) processes
+the m tokens of frame xt through a recurrent update rule.
+Specifically, having initialized M0 = St−1, the recurrent
+memory matrix is updated via
+Mi = αiMi−1 + βi ki
+ vi −αiM⊤
+i−1ki
+⊤,
+(4)
+for i = 1, . . . , m, after which St = Mm.
+This recur-
+rence applies to the corresponding matrix in each recurrent
+layer and head, whose indices are omitted. The key ki,
+value vi and gates αi, βi ∈(0, 1) are computed from to-
+ken i of frame xt (Appendix A.1). A frame older than W
+Algorithm 1 Training of MemJev
+Require: training questions (ℓ, x1:t, q, Y, y⋆) (Sec. 4); window W
+1: train ρψ separately: minimize −log ρψ(C | ℓ)
+▷subgoal predictor
+2: for each training step do
+▷decision-making VLM
+3:
+sample (ℓ, x1:t, q, Y, y⋆)
+4:
+S0 ←state after reading ℓ
+5:
+for τ = 1, . . . , t do
+▷all t frames update the state
+6:
+Sτ ←fθ(Sτ−1, xτ), with attention on ℓand xτ−W +1:τ
+7:
+L ←−log pθ(y⋆| St, xt−W +1:t, ℓ, q, Y)
+▷Eq. (6)
+8:
+update the LoRA parameters of θ with ∇θL, backpropagated
+through S1, . . . , St
+frames therefore reaches a decision only through the state,
+and Eq. (2) becomes
+pθ(y | St, xt−W +1:t, ℓ, q, Y) ,
+y ∈Y,
+(5)
+whose input has a fixed size.
+Training objective.
+A training example (ℓ, x1:t, q, Y, y⋆)
+consists of the instruction ℓ, the frames x1:t of a training
+episode up to frame t, a question q asked at that frame, its
+options Y, and the correct option y⋆∈Y (Sec. 4). We
+minimize the cross-entropy of the correct option,
+L(θ) = −log pθ(y⋆| St, xt−W +1:t, ℓ, q, Y) .
+(6)
+Here St is the state after all frames x1:t, and xt−W +1:t are
+the last W frames, which are the only frames visible to at-
+tention. As summarized in Algorithm 1, each example is
+processed in one forward pass over x1:t and the question:
+the fast-weight update runs over all frames from the first
+one, and the attention layers apply the mask. The gradi-
+ent of L is backpropagated through all states S1, . . . , St, so
+the update at every frame is trained and not only the one
+at frame t. A question whose evidence lies more than W
+frames back can only be answered through the state, so the
+model learns to store in the state what later questions will
+need. We fine-tune the decision-making VLM with LoRA
+adapters [12] on its language backbone and keep the vision
+encoder frozen (Appendix A.2). The subgoal predictor ρψ
+of Sec. 3.3 is trained separately on the instructions and sub-
+goals of the training episodes, and the pointing model and
+the low-level policy are pretrained and kept frozen.
+3.3. Task execution with MemJev
+At inference, MemJev processes an episode online: each
+incoming frame updates the state, and the subgoal at every
+decision step is obtained by evaluating Eq. (5) on the current
+state and the most recent W frames (Algorithm 2).
+Episode
+initialization.
+The
+decision-making
+VLM
+scores a given set of options, so at the start of an episode
+
+
+[PDF page 5]
+the subgoal predictor ρψ reads the instruction and returns
+the unordered set of subgoals that the episode may require,
+C = ρψ(ℓ) = {c1, . . . , cN},
+(7)
+where a superscript indexes the elements of a set and a
+subscript indexes time. When a task begins with a video
+demonstration, we sample one frame every H control steps
+to obtain x1:D.
+These frames update the state through
+Eq. (3) before the robot acts; D = 0 for a task without a
+demonstration.
+Episode execution.
+During execution, the model receives
+a front-camera frame xt every H control steps. After each
+frame, the robot executes H actions, one per control step,
+before the next frame xt+1 arrives. Every later frame xt,
+t > D, is a decision step: the frame updates the state, our
+model selects the grounded subgoal gt, and the low-level
+policy is called once and executes the H control steps of its
+action chunk At, after which the next frame arrives. The
+episode ends when the environment reports success or fail-
+ure, or when the limit on control steps is reached (Sec. 5.1).
+Streaming inference.
+Between decisions MemJev keeps
+only St and the attention cache of the instruction and the last
+W frames. If the tokens of a question were written to the
+state, every question would alter the memory that later de-
+cisions read. A question is therefore a read-only query: its
+tokens are processed on a copy of the state and of the atten-
+tion cache, and the copy is discarded after the answer. The
+persistent state thus contains only the instruction and the
+frames, and the questions of one decision do not affect each
+other or later decisions. Streaming inference is equivalent to
+the masked forward pass used in training, because the atten-
+tion cache holds the tokens that the mask leaves visible. The
+memory kept by our model therefore stays constant regard-
+less of the length of the episode (Tab. 6). Decision latency
+is compared with other high-level models in Sec. 5.3.
+Subgoal selection and object grounding.
+At every de-
+cision step t > D, MemJev selects the grounded subgoal
+gt = (ct, ut) with multiple-choice questions of the form of
+Eq. (5). The first question, qsub, asks which subgoal the
+robot should be executing now, with the candidates as op-
+tions:
+ct = arg max
+cn∈C
+pθ
+ cn | St, xt−W +1:t, ℓ, qsub, C
+
+.
+(8)
+The answer depends on the history: which steps have al-
+ready been completed, how many times a step has been re-
+peated, and in which order earlier events occurred.
+If the selected subgoal is unchanged, ct = ct−1, the
+grounded subgoal is kept, gt = gt−1, and no second ques-
+tion is asked. If ct is a new subgoal that refers to an object,
+Algorithm 2 Inference pipeline
+Require: instruction ℓ; demonstration video (optional)
+1: C ←ρψ(ℓ)
+▷subgoal candidates, once
+2: S0 ←state after reading ℓ
+3: if a demonstration video is given then
+4:
+x1:D ←frames of the video
+▷one every H control steps
+5:
+St ←fθ(St−1, xt) for t = 1, . . . , D
+▷no action
+6: else
+7:
+D ←0
+8: cD ←∅; gD ←∅
+9: for t = D + 1, D + 2, . . . do
+10:
+receive ot with front frame xt
+11:
+St ←fθ(St−1, xt)
+▷recurrent memory update
+12:
+ct ←Eq. (8)
+▷subgoal selection via VLM
+13:
+if ct = ct−1 then
+14:
+gt ←gt−1
+▷location kept
+15:
+else
+16:
+gt ←(ct, ut), with ut from Eq. (10) or ∅
+17:
+execute the H control steps of At ∼πlow(· | ot, ℓ, gt)
+18:
+stop if the episode has ended
+▷success, failure or step limit
+such as “lift the cup at ⟨y, x⟩,” a second question asks the
+decision-making VLM to select its location ut. Specifically,
+a pointing model (Appendix A.3) proposes candidate object
+locations in the current frame,
+Ut = Point(xt) = {u1
+t, u2
+t, . . . },
+(9)
+and each uk
+t is drawn on the frame with a letter, which
+gives a marked frame ˜xt. The question qobj(ct) asks which
+marked object the subgoal ct refers to:
+ut = arg max
+uk
+t ∈Ut
+pθ
+ uk
+t | ˜St, ˜xt−W +1:t, ℓ,
+qobj(ct), Ut
+
+,
+(10)
+where the tilde indicates that the current frame is replaced
+by ˜xt on the copy that reads the question, so that ˜St =
+fθ(St−1, ˜xt) and the persistent state is updated with xt. The
+pointing model sees a single frame and proposes every ob-
+ject in it; which of them ct means, for example the con-
+tainer that hides the blue cube, is decided by MemJev from
+its memory.
+The location ut is a coordinate in the image of step t and
+is kept until the selected subgoal changes. Over an episode
+with T decision steps, the decision-making VLM therefore
+processes D + T frames and answers T subgoal questions,
+plus one object question each time the selected subgoal
+changes to one that refers to an object; with cD = ∅, the
+first decision step always selects a new subgoal.
+4. Training Data
+The decision-making VLM answers a question by scoring a
+given set of options (Eq. (2)), so a training example needs a
+question, its options and the correct option in addition to the
+instruction and the frames. Manipulation datasets provide
+
+
+[PDF page 6]
+Table 1. Success rates (%) on the 16 RoboMME test tasks. Bold denotes the highest score and underline the second-best among non-
+oracle methods. †Ground-truth subgoals. ‡Numbers from the original papers [8, 24], as no public checkpoint is available.
+Counting
+Permanence
+Reference
+Imitation
+Bin
+Pick
+Swing
+Stop Video Button Video
+Button
+Pick
+Video
+Video
+Video Move Insert Pattern Route
+Method
+Fill Xtimes Xtimes Cube Umsk Umsk UmskS UmskS HighL Repick PlcBtn PlcOrd Cube
+Peg
+Lock
+Stick Avg.
+Frozen GroundSG policy
+Oracle subgoals†
+83.3
+100.0
+99.3
+34.0
+99.3
+96.7
+98.7
+77.3
+54.7
+98.0
+100.0
+98.7
+88.0
+20.7
+94.7
+58.0
+81.3
+Gemini subgoals [8]‡
+26.0
+18.0
+4.0
+3.0
+36.0
+14.0
+13.0
+0.0
+9.0
+17.0
+12.0
+7.0
+17.0
+0.0
+7.0
+2.0
+11.6
+Qwen-VL subgoals [8] 60.0
+92.7
+6.0
+0.0
+88.0
+22.7
+28.7
+16.7
+24.7
+33.3
+48.0
+36.0
+67.3
+2.0
+8.0
+6.7
+33.8
+MemER [29]
+62.7
+77.3
+59.3
+2.7
+84.0
+77.3
+30.7
+20.0
+72.0
+29.3
+24.7
+30.7
+78.7
+8.0
+17.3
+4.7
+42.5
+Policies trained on RoboMME
+π0.5 [25]
+28.7
+36.0
+34.0
+8.7
+21.3
+20.7
+20.7
+9.3
+17.3
+0.7
+32.7
+28.0
+28.7
+2.7
+4.7
+8.7
+18.9
+SAM2Act+ [8]‡
+40.0
+76.0
+25.3
+0.0
+27.3
+32.0
+18.0
+26.7
+17.3
+5.3
+24.7
+20.0
+29.3
+0.0
+0.0
+0.0
+21.4
+TokenDrop+Modul [8]
+31.3
+86.7
+88.0
+5.3
+27.3
+24.7
+27.3
+20.0
+25.3
+24.0
+49.3
+42.0
+62.7
+6.0
+33.3
+53.3
+37.9
+FrameSamp+Modul [8] 43.3
+91.3
+92.0
+46.0
+32.7
+22.0
+25.3
+17.3
+22.0
+30.0
+56.0
+42.0
+81.3
+5.3
+54.7
+65.3
+45.4
+TTT+Expert [8]
+27.3
+35.3
+36.7
+4.0
+34.7
+22.0
+17.3
+20.7
+20.7
+8.0
+24.7
+24.7
+41.3
+1.3
+2.0
+2.7
+20.2
+RMT+Modul [8]‡
+33.3
+60.8
+37.8
+4.7
+31.1
+11.8
+17.8
+2.4
+17.1
+4.2
+32.0
+31.1
+24.7
+2.2
+3.8
+8.0
+20.2
+T2Mem [24]‡
+60.7
+91.3
+90.7
+70.0
+88.0
+59.3
+29.3
+20.0
+50.7
+38.7
+35.3
+30.0
+80.7
+36.0
+50.0
+78.7
+56.8
+MemJev (ours)
+75.3
+83.3
+87.3
+22.0
+85.3
+45.3
+52.0
+15.3
+82.0
+16.0
+80.7
+82.7
+74.0
+8.0
+67.3
+40.7
+57.3
+instructions, observations and actions, but not decisions
+in this form; we propose a procedure that converts robot
+demonstrations into such multiple-choice decision data and
+describe it below.
+We use the 1,600 demonstrations of the RoboMME
+training split [8], which annotates every demonstration with
+the subgoal that is being executed at each control step.
+We generate the questions from these annotations by fixed
+rules, without manual labeling: for a frame sampled from
+a demonstration, a sentence template is filled with the op-
+tions and the correct answer that the annotations give at
+that frame. For instance, the template “Has the robot al-
+ready finished this step: c?” receives the answer “yes” when
+the annotated interval of subgoal c ends before the sampled
+frame. The annotations and simulator records are used only
+to construct the questions and their answers; the model re-
+ceives the instruction, the frames up to the sampled one, and
+the question. Validation episodes are used only to measure
+question accuracy, and test episodes only for closed-loop
+evaluation. The questions fall into two groups: decision
+questions, which are the questions asked during execution,
+and memory questions, which ask about events that are no
+longer visible.
+Decision questions.
+The first group contains the two
+questions that MemJev answers at deployment (Sec. 3.3),
+asked along the demonstrations: 29.5K subgoal questions,
+whose answer is the subgoal annotated for that step, and
+4.0K object questions, whose answer is the marked object at
+the target position recorded by the simulator (Appendix B).
+Memory questions.
+The second group asks about events
+that are no longer visible, so that the state has to carry them.
+It contains 12.3K questions about the video demonstration,
+such as which movement was shown first, on which target
+the cube was placed the second time, or which cube was
+picked up, and 1.8K object questions asked after the con-
+tainers have been swapped. In addition, questions about
+the progress of the episode are not stored in advance but
+sampled anew at every training step from the subgoal an-
+notations: which subgoal is due, whether a given step is
+finished, how many times a step has been completed, which
+step was finished most recently, and which step the demon-
+stration showed first.
+Question sampling.
+The stored decision and memory
+questions form a pool of 47.6K questions. Training samples
+are drawn from this pool and from the generated progress
+questions; half of the generated questions are chosen so
+that the event that determines the answer lies at least W
+frames before the question. The question templates and the
+counts by suite are given in the supplementary material (Ap-
+pendix B).
+5. Experiments
+We evaluate MemJev on three questions: whether it raises
+closed-loop success over existing methods (Sec. 5.2), what
+a decision costs compared with other high-level models
+(Sec. 5.3), and whether the recurrent state is used as mem-
+ory (Sec. 5.4). Comparisons of recurrent update rules and of
+training duration are given in the supplementary material.
+5.1. Experimental setup
+Benchmark and metrics.
+RoboMME [8] contains 16
+manipulation tasks organized into Counting, Permanence,
+
+
+[PDF page 7]
+1st target
+2nd target
+3rd target
+Qwen-VL subgoals
+chooses the 2nd target
+MemER
+chooses an unused target
+MemJev (ours)
+chooses the 3rd target
+Demonstration video
+Execution: place the cube on the third target of the demonstration
+Figure 3. Qualitative comparison on a VideoPlaceOrder test episode. The instruction asks for the third target of the demonstration
+(white rings); each high-level model chooses a target (solid ring; dashed: correct) and the same low-level policy places the cube there, so
+both failures come from the high-level choice.
+Reference, and Imitation suites.
+We evaluate 50 test
+episodes per task, with a maximum of 1,300 control steps
+per episode, and report success rates by suite and averaged
+across tasks. Our results in Tab. 1 are averaged over three
+seeds. Baselines with released checkpoints are evaluated in
+the same environment as MemJev. Beyond RoboMME, we
+also evaluate MemJev on a real robot; the setup and results
+are given in Appendix D.
+Models and execution.
+All evaluations of MemJev use
+the released GroundSG checkpoint with fixed weights,
+a π0.5 [25] policy fine-tuned on RoboMME to follow
+grounded subgoals [8]. The high-level model has 9B pa-
+rameters and selects subgoals and target objects, with pre-
+trained Qwen3-VL models [2] supplying candidate points
+without fine-tuning (Appendix A.3). A frame is taken ev-
+ery H = 16 control steps, in the demonstration video and
+during execution, and a decision is made at every frame of
+the execution using the recurrent state and the last W = 8
+frames. The high-level modules use camera images, the in-
+struction, and a demonstration video when provided, with-
+out access to simulator state during evaluation.
+Baselines.
+We distinguish systems that use the frozen
+GroundSG policy from methods that train their own
+memory-conditioned policies. In the first group only the
+source of the grounded subgoal changes, which isolates the
+high-level decisions: Oracle subgoals passes the ground-
+truth subgoal and gives the success that the policy reaches
+with correct decisions, Gemini and Qwen-VL subgoals gen-
+erate the subgoal with a VLM, and MemER generates it
+from retained keyframes. The second group provides con-
+text for the broader benchmark. Rows marked with ‡ in
+Tab. 1 are taken from the original papers; all other rows are
+evaluated by us. For TokenDrop, TTT and RMT we show
+the variant with the highest average in [8].
+5.2. Comparison with baselines
+Table 1 reports 57.3% mean success for MemJev over three
+seeds, against 33.8% for Qwen-VL subgoals and 42.5% for
+MemER with the same low-level policy and test episodes;
+Table 2. Decision latency. Memory: memory computation of one
+decision (ms), and Late mem. the same at the end of an episode;
+Decision: all model calls of one decision (median, ms); Episode:
+all model calls of one episode (s); Succ.: test success (%).
+Method
+Memory Late mem. Decision Episode (s) Succ.
+Qwen-VL subgoals
+1,193
+1,757
+1,161
+25.3
+33.8
+MemER
+1,752
+2,387
+1,797
+39.4
+42.5
+MemJev (ours)
+113
+111
+158
+19.7
+57.3
+our method ranks first or second on 8 of the 16 tasks
+among the non-oracle methods. The gain over MemER,
+the stronger of the two baselines, is largest in the Refer-
+ence, Imitation and Counting suites (26.2, 20.3 and 16.5
+points), whose decisions depend on events that lie many
+frames back, such as the order of the demonstrated place-
+ments, a demonstrated pattern or the number of repeated
+motions. These are also the suites in which rebuilding the
+state from the recent frames lowers success most (Sec. 5.4),
+which indicates that the gain comes from the history car-
+ried in the recurrent state. Figure 3 shows such an episode,
+where the correct target depends on the order of placements
+in the demonstration: Qwen-VL subgoals and MemER se-
+lect other targets, and ours selects the correct one.
+The
+policy-training results are reported as context because their
+architectures, supervision, and adapted parameters differ
+from ours.
+5.3. Decision latency
+Table 2 times all models of a method on one GPU: the
+memory computation of one decision (Memory), the same
+in the last 100 control steps of an episode (Late mem.),
+and all model calls of one decision (Decision, median)
+and of one episode. The memory computation of Mem-
+Jev takes 113 ms per decision and does not grow over an
+episode, whereas the subgoal calls of Qwen-VL subgoals
+and MemER grow with the episode. Our median decision
+takes 158 ms, 7.3 and 11.4 times less than those of Qwen-
+VL subgoals and MemER. Object questions occur in about
+12% of the decisions and call the pointing models; summed
+over an episode, all model calls of MemJev take 19.7 s on
+average, the lowest of the three methods.
+
+
+[PDF page 8]
+Table 3. Memory interventions on the final model. Test success
+(%), averaged over the 16 tasks (Avg.) and per suite; Full is the
+unchanged state.
+Condition
+Avg.
+Counting
+Permanence
+Reference
+Imitation
+Full (Ours)
+57.3
+67.0
+49.5
+65.3
+47.5
+No memory
+26.8
+16.0
+39.0
+26.0
+26.0
+Memory frozen
+39.5
+13.0
+42.0
+57.0
+46.0
+Swap
+36.6
+42.0
+45.0
+28.0
+31.5
+5.4. Is the recurrent state used as memory?
+Interventions on the state.
+Question accuracy and task
+success alone do not establish which historical information
+the model uses. We therefore change what the recurrent
+state contains during evaluation of the final model, keep-
+ing its weights, the frozen policy, and the 800 test episodes
+unchanged (Tab. 3). We test three interventions:
+• No memory.
+At every decision, the recurrent state is
+cleared and rebuilt from only the most recent eight
+frames. The model therefore keeps the recent window
+but no earlier history.
+• Memory frozen. Execution frames are not written into the
+state, so the state holds only the demonstration. The last
+seven executed frames remain visible through the atten-
+tion window.
+• Swap. Before each decision, the state is replaced by the
+state of a different episode of the same task, taken at the
+corresponding point.
+All three interventions lower mean success, and for
+each of them the episodes solved only by the full model
+outnumber those solved only under the intervention (Ap-
+pendix C.1). Resetting the state at each decision lowers suc-
+cess from 57.3% to 26.8%, with lower scores in every suite.
+Removing executed frames lowers Counting from 67.0% to
+13.0%, whereas the other three suites decrease less. Replac-
+ing the state with that of another episode lowers success to
+36.6%. These measurements show that changing the con-
+tents of the state lowers closed-loop success and that the
+affected suites depend on which frames are removed.
+Memory training and the recurrent state.
+Table 4 trains
+the 9B model for 20,000 steps with the recurrent memory
+on or off and with or without the memory questions, keep-
+ing the schedule and the number of questions per step fixed;
+with memory off, every question sees only the last eight
+frames, in training and at test. Training without the recur-
+rent memory lowers test success from 57.3% to 38.2%, with
+the largest drop in Reference (65.3% to 38.0%). Remov-
+ing the memory questions lowers success by 9.7 points with
+memory and by 4.7 points without it, so these questions help
+mainly when the state can carry the events they ask about.
+The model without memory is tested in the condition it was
+trained for, so its lower success is not a mismatch between
+Table 4. Training with and without memory. Test success (%)
+when the model is trained with or without the recurrent memory
+(Memory) and with or without the memory questions (Mem. Q.);
+without memory, every question sees only the last eight frames.
+Memory Mem. Q. Avg. Counting Permanence Reference Imitation
+✓
+✓
+57.3
+67.0
+49.5
+65.3
+47.5
+✓
+–
+47.6
+68.0
+41.0
+42.5
+39.0
+–
+✓
+38.2
+41.5
+38.5
+38.0
+35.0
+–
+–
+33.5
+39.0
+35.5
+30.0
+29.5
+0
+10
+20
+30
+40
+50
+60
+Time (s)
+0
+20
+40
+60
+80
+100
+Decision accuracy (%)
+Attention window
+MemJev
+Memory frozen
+No memory
+Figure 4. Decision accuracy over time. Once the evidence is
+outside the attention window, MemJev still selects the correct sub-
+goal in most decisions, while accuracy falls when the state is not
+updated during execution (Memory frozen) or is rebuilt from the
+last eight frames (No memory).
+training and test; without the memory questions, Reference
+falls the most.
+Retention of past evidence.
+We ask whether the state
+holds old frames: for the nine tasks whose evidence is
+shown in a video before the robot acts, Fig. 4 groups the
+decisions of the test episodes by the time since that video
+ended and reports how often the selected subgoal matches
+the simulator’s. While the end of the video is inside the
+eight-frame window, the first 6.4 s, MemJev and Memory
+frozen select the correct subgoal in at least 94.0% of the de-
+cisions. Beyond the window, No memory falls to 30.6% at
+51 to 65 s after the video, whereas MemJev stays at 70.6%
+and Memory frozen at 50.6%.
+Memory frozen matches
+MemJev for the first 12 s and then falls behind, so later de-
+cisions also depend on the frames written during execution.
+6. Conclusion
+We introduced MemJev, in which a decision-making VLM
+with recurrent visual memory selects grounded subgoals
+for a frozen low-level policy. We also proposed a train-
+ing pipeline that gives this model memory with decision
+
+
+[PDF page 9]
+and memory questions built from robot demonstrations. On
+RoboMME, MemJev reaches 57.3% mean success, 14.8
+points above the best method with the same policy, while
+its memory cost per decision stays constant and its median
+decision takes 158 ms. Memory for history-dependent tasks
+can thus be learned at the high-level decision interface with-
+out changing low-level control.
+References
+[1] Jimmy Ba, Geoffrey Hinton, Volodymyr Mnih, Joel Z.
+Leibo, and Catalin Ionescu. Using fast weights to attend to
+the recent past. In Advances in Neural Information Process-
+ing Systems (NeurIPS), 2016. 4
+[2] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-VL technical report.
+arXiv
+preprint arXiv:2511.21631, 2025. 7, 1, 5
+[3] Suneel Belkhale, Tianli Ding, Ted Xiao, Pierre Sermanet,
+Quan Vuong, Jonathan Tompson, Yevgen Chebotar, De-
+bidatta Dwibedi, and Dorsa Sadigh. RT-H: Action hierar-
+chies using language. In Proceedings of Robotics: Science
+and Systems, 2024. 2
+[4] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, Lachy Groom,
+Karol Hausman, Brian Ichter, Szymon Jakubczak, Tim
+Jones, Liyiming Ke, Sergey Levine, Adrian Li-Bell, Mohith
+Mothukuri, Suraj Nair, Karl Pertsch, Lucy Xiaoyang Shi,
+James Tanner, Quan Vuong, Anna Walling, Haohuan Wang,
+and Ury Zhilinsky. π0: A vision-language-action flow model
+for general robot control. In Robotics: Science and Systems
+(RSS), 2025. arXiv:2410.24164. 1
+[5] Kevin Black, Manuel Galliker, and Sergey Levine.
+Real-
+time execution of action chunking flow policies. Advances
+in Neural Information Processing Systems, 38:33383–33407,
+2025. 2
+[6] Anthony Brohan, Noah Brown, Justice Carbajal, Yevgen
+Chebotar, Xi Chen, Krzysztof Choromanski, Tianli Ding,
+Danny Driess, Avinava Dubey, Chelsea Finn, et al. RT-2:
+Vision-language-action models transfer web knowledge to
+robotic control. arXiv preprint arXiv:2307.15818, 2023. 1
+[7] Nhat Chung, Taisei Hanyu, Toan Nguyen, Huy Le, Fred-
+erick Bumgarner, Duy Minh Ho Nguyen, Khoa Vo, Kashu
+Yamazaki, Chase Rainwater, Tung Kieu, Anh Nguyen, and
+Ngan Le. Rethinking progression of memory state in robotic
+manipulation: An object-centric perspective.
+In Proceed-
+ings of the AAAI Conference on Artificial Intelligence, pages
+3407–3415, 2026. 2
+[8] Yinpei Dai, Hongze Fu, Jayjun Lee, Yuejiang Liu, Hao-
+ran Zhang, Jianing Yang, Chelsea Finn, Nima Fazeli, and
+Joyce Chai.
+RoboMME: Benchmarking and understand-
+ing memory for robotic generalist policies.
+In Interna-
+tional Conference on Machine Learning (ICML), 2026.
+arXiv:2603.04639. 1, 2, 3, 6, 7, 5
+[9] Haoquan Fang, Markus Grotz, Wilbert Pumacay, Yi Ru
+Wang, Dieter Fox, Ranjay Krishna, and Jiafei Duan.
+SAM2Act: Integrating visual foundation model with a mem-
+ory architecture for robotic manipulation.
+In Proceedings
+of the 42nd International Conference on Machine Learning,
+pages 15925–15942. PMLR, 2025. 2
+[10] Albert Gu and Tri Dao. Mamba: Linear-time sequence mod-
+eling with selective state spaces. In Conference on Language
+Modeling (COLM), 2024. 2
+[11] Ali Hatamizadeh, Yejin Choi, and Jan Kautz.
+Gated
+DeltaNet-2:
+Decoupling erase and write in linear atten-
+tion. arXiv preprint arXiv:2605.22791, 2026. Accepted at
+NeurIPS 2026. 3
+[12] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. arXiv
+preprint arXiv:2106.09685, 2021. 4, 1
+[13] Wenlong Huang, Fei Xia, Ted Xiao, Harris Chan, Jacky
+Liang, Pete Florence, Andy Zeng, Jonathan Tompson, Igor
+Mordatch, Yevgen Chebotar, Pierre Sermanet, Tomas Jack-
+son, Noah Brown, Linda Luu, Sergey Levine, Karol Haus-
+man, and Brian Ichter. Inner monologue: Embodied reason-
+ing through planning with language models. In Proceedings
+of The 6th Conference on Robot Learning, pages 1769–1782.
+PMLR, 2023. 2
+[14] Brian Ichter, Anthony Brohan, Yevgen Chebotar, Chelsea
+Finn, Karol Hausman, Alexander Herzog, Daniel Ho, Julian
+Ibarz, Alex Irpan, Eric Jang, Ryan Julian, Dmitry Kalash-
+nikov, Sergey Levine, Yao Lu, Carolina Parada, Kanishka
+Rao, Pierre Sermanet, Alexander T Toshev, Vincent Van-
+houcke, Fei Xia, Ted Xiao, Peng Xu, Mengyuan Yan, Noah
+Brown, Michael Ahn, Omar Cortes, Nicolas Sievers, Clay-
+ton Tan, Sichun Xu, Diego Reyes, Jarek Rettinghouse, Jor-
+nell Quiambao, Peter Pastor, Linda Luu, Kuang-Huei Lee,
+Yuheng Kuang, Sally Jesmonth, Nikhil J. Joshi, Kyle Jeffrey,
+Rosario Jauregui Ruano, Jasmine Hsu, Keerthana Gopalakr-
+ishnan, Byron David, Andy Zeng, and Chuyuan Kelly Fu.
+Do as I can, not as I say: Grounding language in robotic af-
+fordances. In Proceedings of The 6th Conference on Robot
+Learning, pages 287–318. PMLR, 2023. 2, 3
+[15] Huiwon Jang, Sihyun Yu, Heeseung Kwon, Hojin Jeon,
+Younggyo Seo, and Jinwoo Shin.
+ContextVLA: Vision-
+language-action model with amortized multi-frame context.
+arXiv preprint arXiv:2510.04246, 2025. 2
+[16] Yunfan Jiang, Yevgen Chebotar, Ruijie Zheng, Fengyuan
+Hu, Yunhao Ge, Jimmy Wu, Tianyuan Dai, Scott Reed, Li
+Fei-Fei, Yuke Zhu, and Linxi Fan. RoboTTT: Context scal-
+ing for robot policies.
+arXiv preprint arXiv:2607.15275,
+2026. 1, 2
+[17] Angelos Katharopoulos, Apoorv Vyas, Nikolaos Pappas, and
+François Fleuret. Transformers are RNNs: Fast autoregres-
+sive transformers with linear attention. In Proceedings of the
+37th International Conference on Machine Learning, pages
+5156–5165. PMLR, 2020. 2
+[18] Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti, Ted Xiao,
+Ashwin Balakrishna, Suraj Nair, Rafael Rafailov, Ethan Fos-
+ter, Grace Lam, Pannag Sanketi, Quan Vuong, Thomas Kol-
+lar, Benjamin Burchfiel, Russ Tedrake, Dorsa Sadigh, Sergey
+Levine, Percy Liang, and Chelsea Finn.
+OpenVLA: An
+open-source vision-language-action model. arXiv preprint
+arXiv:2406.09246, 2024. 1
+
+
+[PDF page 10]
+[19] Kimi Team, Yu Zhang, Zongyu Lin, Xingcheng Yao, Jiaxi
+Hu, Fanqing Meng, Chengyin Liu, Xin Men, Songlin Yang,
+Zhiyuan Li, et al. Kimi linear: An expressive, efficient atten-
+tion architecture. arXiv preprint arXiv:2510.26692, 2025. 3
+[20] Myungkyu Koo, Daewon Choi, Taeyoung Kim, Kyungmin
+Lee, Changyeon Kim, Younggyo Seo, and Jinwoo Shin.
+HAMLET: Switch your vision-language-action model into a
+history-aware policy. In International Conference on Learn-
+ing Representations, pages 101537–101558, 2026. 2
+[21] Taesung Kwon, Jangho Park, Sunwoo Park, Youngmin Kim,
+Seonghyun Jin, Youngjun Jun, Kyumin Choi, and Jong Chul
+Ye. Don’t throw away the tail: Action upcycling for policy
+acceleration. arXiv preprint arXiv:2609.34911, 2026. 2
+[22] Huashuo Lei, Wenxuan Song, Huarui Zhang, Jieyuan Pei,
+Jiayi Chen, Haodong Yan, Han Zhao, Pengxiang Ding,
+Zhipeng Zhang, Lida Huang, Donglin Wang, Yan Wang,
+and Haoang Li.
+RoboMemArena: A comprehensive and
+challenging robotic memory benchmark.
+arXiv preprint
+arXiv:2605.10921, 2026. 2, 3
+[23] Yuejiang Liu, Jubayer Hamid, Annie Xie, Yoonho Lee, Max
+Du, and Chelsea Finn.
+Bidirectional decoding: Improv-
+ing action chunking via guided test-time sampling. In In-
+ternational Conference on Learning Representations, pages
+4594–4627, 2025. 2
+[24] Yize Liu, Huang Huang, Yining Hong, Zijian Du, Zhi Cao,
+Li Fei-Fei, and Jiajun Wu. T2Mem: Learning test-time mem-
+ory for robotics. arXiv preprint arXiv:2609.36720, 2026. 1,
+2, 6
+[25] Physical Intelligence, Kevin Black, Noah Brown, James
+Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, Manuel Y. Gal-
+liker, Dibya Ghosh, Lachy Groom, Karol Hausman, Brian
+Ichter, Szymon Jakubczak, Tim Jones, Liyiming Ke, Devin
+LeBlanc, Sergey Levine, Adrian Li-Bell, Mohith Mothukuri,
+Suraj Nair, Karl Pertsch, Allen Z. Ren, Lucy Xiaoyang Shi,
+Laura Smith, Jost Tobias Springenberg, Kyle Stachowicz,
+James Tanner, Quan Vuong, Homer Walke, Anna Walling,
+Haohuan Wang, Lili Yu, and Ury Zhilinsky.
+π0.5:
+a
+vision-language-action model with open-world generaliza-
+tion. arXiv preprint arXiv:2504.16054, 2025. 1, 6, 7, 4
+[26] Imanol Schlag, Kazuki Irie, and Jürgen Schmidhuber. Linear
+transformers are secretly fast weight programmers. In Inter-
+national Conference on Machine Learning (ICML), 2021. 4
+[27] Hao Shi, Bin Xie, Yingfei Liu, Lin Sun, Fengrong Liu, Tian-
+cai Wang, Erjin Zhou, Haoqiang Fan, Xiangyu Zhang, and
+Gao Huang. MemoryVLA: Perceptual-cognitive memory in
+vision-language-action models for robotic manipulation. In
+ICLR, 2026. arXiv:2508.19236. 1, 2
+[28] Lucy Xiaoyang Shi, Brian Ichter, Michael Equi, Liyiming
+Ke, Karl Pertsch, Quan Vuong, James Tanner, Anna Walling,
+Haohuan Wang, Niccolo Fusai, Adrian Li-Bell, Danny
+Driess, Lachy Groom, Sergey Levine, and Chelsea Finn. Hi
+robot: Open-ended instruction following with hierarchical
+vision-language-action models. In International Conference
+on Machine Learning (ICML), 2025. arXiv:2502.19417. 2,
+3
+[29] Ajay Sridhar, Jennifer Pan, Satvik Sharma, and Chelsea
+Finn. Scaling up memory for robotic control via experience
+retrieval. In International Conference on Learning Repre-
+sentations (ICLR), 2026. 2, 3, 6
+[30] Yu Sun, Xinhao Li, Karan Dalal, Jiarui Xu, Arjun Vikram,
+Genghan Zhang, Yann Dubois, Xinlei Chen, Xiaolong Wang,
+Sanmi Koyejo, Tatsunori Hashimoto, and Carlos Guestrin.
+Learning to (learn at test time): RNNs with expressive hid-
+den states. In Proceedings of the 42nd International Con-
+ference on Machine Learning, pages 57503–57522. PMLR,
+2025. 3
+[31] Marcel Torne, Karl Pertsch, Homer Walke, Kyle Vedder,
+Suraj Nair, Brian Ichter, Allen Z. Ren, Haohuan Wang, Ji-
+aming Tang, Kyle Stachowicz, Karan Dhabalia, Michael
+Equi, Quan Vuong, Jost Tobias Springenberg, Sergey
+Levine, Chelsea Finn, and Danny Driess. MEM: Multi-scale
+embodied memory for vision language action models. arXiv
+preprint arXiv:2603.03596, 2026. 1, 2
+[32] TypeSafe AI.
+Introducing system one models & Jev.
+https : / / typesafe . ai / blog / introducing -
+system-one-models-and-jev, 2026.
+Accessed:
+2026-11-14. 2, 3
+[33] Johannes von Oswald, Nino Scherrer, Seijin Kobayashi,
+Luca Versari, Songlin Yang, Sarthak Mittal, Maximilian
+Schlegel, Kaitlin Maile, Yanick Schimpf, Oliver Sieberling,
+Alexander Meulemans, Rif A. Saurous, Guillaume Lajoie,
+Charlotte Frenkel, Razvan Pascanu, Blaise Agüera y Ar-
+cas, and João Sacramento.
+MesaNet: Sequence model-
+ing by locally optimal test-time training.
+In ICLR, 2026.
+arXiv:2506.05233. 3
+[34] Xiaolong Wang. Vev: Jev-like decision models that can also
+see images.
+https://github.com/Xiaooolong/
+vev, 2026. Software and model release. 2, 3
+[35] Songlin Yang, Bailin Wang, Yu Zhang, Yikang Shen, and
+Yoon Kim. Parallelizing linear transformers with the delta
+rule over sequence length. In Advances in Neural Informa-
+tion Processing Systems, 2024. 3
+[36] Songlin Yang, Jan Kautz, and Ali Hatamizadeh. Gated delta
+networks: Improving Mamba2 with delta rule.
+In ICLR,
+2025. arXiv:2412.06464. 3, 4, 1
+[37] Tony Z Zhao, Vikash Kumar, Sergey Levine, and Chelsea
+Finn.
+Learning fine-grained bimanual manipulation with
+low-cost hardware. arXiv preprint arXiv:2304.13705, 2023.
+2
+
+
+[PDF page 11]
+Supplementary Material
+A. Implementation Details
+A.1. Recurrent update
+MemJev keeps the recurrent state of the 24 Gated DeltaNet
+layers [36] in the decision-making VLM, and the other 8
+of the 32 decoder layers, every fourth layer, use full atten-
+tion. A 256×256 frame occupies 64 visual tokens. Each
+Gated DeltaNet layer keeps, for each of its 32 heads, a ma-
+trix M ∈Rdk×dv with dk = dv = 128 that stores key–
+value associations. For the i-th token, with query qi, key ki
+and value vi computed from its hidden state hi (queries and
+keys are ℓ2-normalized), the layer computes
+¯Mi = αi Mi−1,
+(11)
+Mi = ¯Mi + βi ki
+ vi −¯M⊤
+i ki
+⊤,
+(12)
+ri = M⊤
+i qi /
+p
+dk,
+(13)
+where αi = exp
+ −ea softplus(w⊤
+a hi + b)
+
+∈(0, 1) is a
+decay gate with one learned pair (a, b) per head and βi =
+σ(w⊤
+b hi) is a write strength. Equation (11) forgets, Eq. (12)
+moves the value stored under key ki toward vi, and Eq. (13)
+is the output of the layer for this token. The state St of
+Eq. (3) is the collection of these matrices over all layers
+and heads after the last token of frame xt, and fθ applies
+Eqs. (11) and (12) once per token of the frame. The state
+has 24·32·128·128 ≈1.26×107 entries, 48.00 MiB in 32-
+bit floats. The attention cache of the instruction and the last
+W frames occupies about 20.7 MiB. The decay parameters
+(a, b) are trained directly (Appendix A.2).
+A.2. Training details
+Trained parameters.
+The rank-16 LoRA adapters [12]
+(α = 32, dropout 0.05) are placed on the projection matri-
+ces of all layers of the language model: the input, gate and
+output projections of the recurrent layers, the query, key,
+value and output projections of the full-attention layers, and
+the projections of the feed-forward blocks. The decay pa-
+rameters (a, b) of the recurrent layers (Appendix A.1) are
+trained directly, and the vision encoder and all other weights
+are frozen.
+Optimization.
+We use AdamW without weight decay, a
+learning rate of 10−4 with linear warm-up over the first 100
+steps and cosine decay, and gradient clipping at norm 1.
+Training runs for 20,000 steps of 16 questions. Examples
+of similar length are processed together with right padding,
+which leaves the answer of each example unchanged. A
+batch holds at most 12,288 tokens per GPU. The model runs
+in bfloat16, with the recurrence and the decay parameters in
+32-bit floats. Training takes 7.3 hours on four B300 GPUs.
+A.3. Subgoal candidates and object selection
+Subgoal predictor.
+The subgoal predictor ρψ is a Qwen3-
+VL model [2] with rank-16 LoRA, initialized from the
+grounded-subgoal predictor released with RoboMME and
+trained for five epochs on the 1,600 instruction–plan pairs
+of the training episodes. For a step that the instruction does
+not determine, such as which demonstrated motion comes
+next, it lists every subgoal that can fill the step, and we dis-
+card the order of its output.
+Pointing model.
+The object question is defined in Sec. 3.3
+(Eqs. (9) and (10)). Point uses pretrained Qwen3-VL mod-
+els [2] without fine-tuning and runs only when the selected
+subgoal changes to one that refers to an object, which is the
+case in about 12% of the decisions and 3.1 times per episode
+on average on the test split. Point upscales the frame from
+256 to 512 pixels, proposes a point for every object, drops
+a proposal that lies within 10 pixels of a point already kept,
+orders the points from left to right and keeps at most 26. The
+selected location ut is written into the subgoal sentence as
+⟨y, x⟩in the coordinates of the 256×256 frame.
+B. Question Construction
+Table 5 lists the training questions, which are built from
+episodes of the RoboMME training split. Each question
+starts with the sentence “The images are the robot’s front-
+camera views so far, one every 16 control steps, oldest first;
+the last one is the current view.”
+Labels of decision questions.
+The RoboMME training
+set labels each step of a demonstration with its subgoal, and
+we use this label as the ground-truth answer to the subgoal
+question at that step. Episodes whose instruction has only
+one candidate subgoal are not used for subgoal questions,
+since every such question would have a single option. For
+an object question, the pointing model marks the frame, and
+the answer is the mark within 12 pixels of the target position
+recorded by the simulator. A question without such a mark
+is not used.
+Labels of memory questions.
+For an object question af-
+ter a swap, the episode is replayed in the simulator to re-
+cover the position of each container, and the answer is the
+mark within 12 pixels of the container that the subgoal
+refers to. For the question about the robot’s movement in the
+demonstration video, the answer is the k-th demonstrated
+subgoal in the RoboMME annotations, with consecutive re-
+peats merged. For the questions about objects in the demon-
+stration video, the episode is replayed in the simulator to
+
+
+[PDF page 12]
+Table 5. Training questions. The first two groups form the pool of 47,619 questions, and the third group is generated during training. The
+ordinal in the demonstration questions varies.
+Group
+Question
+Text
+Options
+Count
+Decision
+Subgoal
+Which subgoal should the robot be executing now?
+candidates C
+29,487
+Object
+In the last image the objects are marked with letters. The robot’s
+next subgoal is “c”. Which marked object does this subgoal refer
+to?
+marks
+4,030
+Memory (stored)
+Object after a swap
+The object question, asked after the containers have been swapped
+marks
+1,792
+Demonstrated movement
+In the demonstration video shown at the beginning, what was the
+robot’s first movement?
+movements
+9,910
+Demonstrated object
+In the demonstration video shown at the beginning, which marked
+cube did the robot pick up? / . . . on which marked target was the
+cube placed the second time?
+marks
+2,400
+Memory
+Current subgoal
+Which subgoal should the robot be executing now?
+all subgoals
+–
+(generated)
+Completion
+Has the robot already finished this step: “c”?
+yes / no
+–
+Count
+How many times has the robot finished the step “c” so far?
+0–5
+–
+Previous step
+Which step did the robot finish most recently?
+all subgoals
+–
+Demonstration order
+In the demonstration video shown at the beginning, which step
+was shown first?
+all subgoals
+–
+find which cube was picked up or on which target the cube
+was placed, and the answer is the mark within 12 pixels
+of that object in the current frame. The memory questions
+generated during training are derived from the subgoal an-
+notations of the episode.
+Composition.
+By suite, the pool contains 13,954 ques-
+tions from Counting tasks, 8,204 from Permanence, 10,688
+from Reference and 14,773 from Imitation. During training
+a sample is drawn from the pool with probability 0.7 and
+is a generated question otherwise, and half of the generated
+questions are chosen so that the event that determines the
+answer lies at least W = 8 frames before the question.
+C. Additional Evaluation
+All closed-loop results in this section use the RoboMME
+test split: 16 tasks with 50 episodes each and at most 1,300
+control steps per episode. The low-level policy is the frozen
+GroundSG checkpoint, and question accuracy is measured
+on 1,566 validation questions. C, P, R, and I denote the
+Counting, Permanence, Reference, and Imitation suites, and
+Avg. is the mean success rate over the 16 tasks. The inter-
+vention rows of Tab. 3, the ablation rows of Tab. 4 and the
+training-duration results of Fig. 5 are single evaluation runs.
+In this run, the final model reaches 56.9%, and the 57.3% of
+Tabs. 1, 3 and 4 is its mean over three seeds.
+C.1. Memory interventions
+No memory, Memory frozen and Swap are defined in
+Sec. 5.4, and a fourth condition, No demo, does not write the
+frames of the demonstration video into the state. Every con-
+dition lowers the mean success of the full model (Tab. 3).
+Under No demo, success is 33.9%: Counting, whose tasks
+have no demonstration video, stays at 68.5%, while Perma-
+nence falls to 21.5%, Reference to 35.0% and Imitation to
+10.5%. For every condition, the episodes solved only by
+the full model outnumber those solved only under the con-
+dition (259 against 18 for No memory, 153 against 14 for
+Memory frozen, 187 against 25 for Swap and 224 against
+40 for No demo). When attention covers only the current
+frame, the model trained on our memory questions answers
+91.1% of the memory questions with the recurrent state and
+33.7% without it, whereas the public checkpoint answers
+35.7% and 31.2%, so the state carries the history only after
+our training.
+C.2. Latency and memory footprint
+Table 2 is measured with one process on one RTX PRO
+6000 GPU at batch size 1, with warm-up calls excluded, on
+two test episodes of each of the 16 tasks. Writing a frame
+into the state and answering a question on the copied state
+each take about 55 ms, so the memory computation of a de-
+cision takes about 110 ms. A decision that asks an object
+question also calls the pointing models, and the subgoal pre-
+dictor runs once per episode. FrameSamp+Modul, which
+keeps its memory inside the policy and makes no high-level
+decision, takes 207 ms per decision on average and reaches
+45.4% success.
+Table 6 times one 4B model on one B300 GPU as the
+episode grows. Answering a question from the state and
+the last 8 frames takes 44 ms at 128 frames, against 303 ms
+when every frame is read again for the question, and the
+
+
+[PDF page 13]
+Table 6. Cost of keeping the state. One 4B model on one B300
+GPU, batch 1, warm-up excluded. Re-read: the frames are pro-
+cessed again for each question. Time per question: answering one
+question once the episode’s frames have been read. Kept (MB)
+and Peak (GB): the state carried between questions and the peak
+GPU memory, at 128 frames. Val acc.: validation accuracy (%) of
+the same condition.
+Time per question (ms)
+Kept
+Peak
+Val
+Frames in the episode
+16 32
+64
+128
+(MB) (GB)
+acc.
+Last 8 frames, re-read
+40 40
+39
+39
+0
+9.4
+75.9
+All frames, re-read
+61 92 157
+303
+0
+11.0
+90.5
+All frames, KV kept
+39 39
+41
+44
+362
+10.1
+90.5
+MemJev (state + last 8) 42 39
+41
+44
+73
+9.4
+89.6
+state carried between questions stays at 73 MB, which is
+the recurrent state plus the cache of the eight frames in the
+window. Keeping every frame’s KV instead answers in the
+same 44 ms but grows to 362 MB at 128 frames and takes
+7.3 s instead of 5.1 s to read them.
+C.3. Training ablation of memory and memory
+questions
+This section gives the details of Tab. 4. With memory off,
+both training and test use only the last eight frames for each
+question, so a model trained without memory is tested in the
+condition it was trained for. Without the memory questions,
+training uses only the subgoal and object questions asked
+during execution, with the same number of questions per
+step. Removing the recurrent memory lowers success by
+19.1 points when the memory questions are used (57.3%
+to 38.2%) and by 14.1 points when they are not (47.6% to
+33.5%). Accuracy on the 1,566 validation questions follows
+the same order as test success (90.3%, 87.5%, 83.9% and
+82.7% for the four rows of the table). Without the memory
+questions, Reference falls the most (65.3% to 42.5%). The
+first row is the final model.
+C.4. Effect of the recurrent update
+The recurrent layers of the backbone use the Gated DeltaNet
+(GDN) update [36]. To examine the recurrent update sep-
+arately from the rest of the system, we replace this up-
+date fθ in Eq. (3) with Gated DeltaNet-2 (GDN-2) [11] or
+Kimi Delta Attention (KDA) [19], while keeping the train-
+ing questions, learning-rate schedule, and 5,000-step train-
+ing budget fixed. We measure accuracy on 1,566 validation
+questions and task success on the test split. This compari-
+son tests whether a better fit to recorded questions also pro-
+duces more successful control. At initialization, the GDN-2
+and KDA models reproduce the answers of the GDN model
+at initialization, with a KL divergence of 0.0002 between
+their answer distributions. Summed over the 24 recurrent
+layers, the persistent recurrent state occupies 48.00 MiB for
+Table 7. Recurrent updates after 5,000 training steps. Q. acc. is
+accuracy (%) on 1,566 validation questions, averaged over the 16
+tasks. Success is the test success rate (%), and C, P, R, and I are
+the corresponding suite success rates.
+Update rule
+Q. acc. Success
+C
+P
+R
+I
+GDN [36]
+86.1
+46.4
+61.5 38.0 49.0 37.0
+GDN-2 [11]
+76.9
+33.8
+37.5 33.0 31.5 33.0
+KDA [19]
+83.9
+44.1
+61.0 37.5 40.0 38.0
+5k
+10k
+15k
+20k
+85
+87
+89
+91
+86.1
+90.3
+Training steps
+Question accuracy (%)
+5k
+10k
+15k
+20k
+45
+50
+55
+60
+46.4
+56.9
+Training steps
+Success (%)
+Figure 5. Effect of training duration. Validation question accu-
+racy and test success of checkpoints from one training run.
+GDN, GDN-2, and KDA (49.50 MiB including the short-
+convolution state). The full-attention cache for the eight-
+frame window occupies about 20.7 MiB and is the same for
+all update rules. All three update rules use the same LoRA
+adapters (43.3M parameters). With the parameters of the
+recurrent layers that are trained directly, the trained param-
+eters number 43.3M for GDN, 68.4M for KDA and 118.8M
+for GDN-2.
+For the three update rules, question accuracy and test
+success give the same order (Tab. 7): GDN reaches 86.1%
+accuracy and 46.4% success, KDA 83.9% and 44.1%, and
+GDN-2 76.9% and 33.8%. The difference between GDN
+and KDA lies in Reference (49.0% vs. 40.0%), while their
+other suite scores differ by at most 1.0 point.
+C.5. Effect of training duration
+We next evaluate GDN checkpoints from the same training
+run at increasing numbers of optimization steps (Fig. 5).
+Validation question accuracy rises from 86.1% at 5,000
+steps to 89.1% at 10,000, 89.8% at 15,000 and 90.3% at
+20,000 steps. Test success rises from 46.4% at 5,000 steps
+to 54.8% at 10,000 and 56.2% at 15,000, and changes lit-
+tle afterwards, reaching 56.9% at 20,000 steps. Most of the
+gain between 5,000 and 10,000 steps comes from Reference
+(49.0% to 66.0%) and Imitation (37.0% to 45.5%).
+C.6. Model size and question wording
+Table 8 evaluates two further conditions on the same 800
+test episodes and the same three seeds as Tab. 1.
+The 4B row trains the public 4B checkpoint of the
+decision-making VLM [34] with the same training ques-
+tions, the same 20,000-step schedule, and the same rank-16
+
+
+[PDF page 14]
+LoRA placement as the 9B model. Its backbone also has
+24 recurrent layers with 32 heads and dk = dv = 128, so
+the persistent state occupies 48.00 MiB, the size reported for
+the 9B model in Appendix A.1. Mean success is 56.1%, so
+the recurrent state carries the history of an episode at both
+model sizes, with the same memory footprint.
+The wording row changes the questions at evaluation
+only and leaves the weights of the final 9B model un-
+changed. Each question is rewritten in one of three word-
+ings that do not occur in training: the sentence that describes
+the frames and the question sentence are both replaced, the
+option strings are kept, and the wording of an episode is
+chosen by a hash of its task and index. One of the three
+asks “What subgoal is the robot supposed to be working
+on at this moment?” in place of “Which subgoal should
+the robot be executing now?”. Accuracy on the 1,566 val-
+idation questions is 90.2% under the rewritten wordings,
+against 90.3% with the training wording, and mean success
+is 56.8%.
+Table 8. Model size and question wording. Test success (%) as
+the mean over three seeds, with the suite means in the last four
+columns.
+Condition
+Success
+C
+P
+R
+I
+MemJev, 9B (final model)
+57.3
+67.0
+49.5
+65.3
+47.5
+MemJev, 4B
+56.1
+63.0
+51.3
+66.5
+43.5
+9B, unseen question wording
+56.8
+67.5
+49.5
+64.5
+45.8
+C.7. Qualitative results
+Figure 6 shows three further test episodes in the format of
+Fig. 3, one from each of the Permanence, Reference and
+Imitation suites. In each of them the correct decision is
+determined by the demonstration video: the container that
+covers the red cube after the swap, the target used right af-
+ter the button press, and the traced pattern. MemJev selects
+the container, the target and the pattern of the demonstra-
+tion. Qwen-VL subgoals and MemER lift the container of
+the green cube, place the cube on the target of the first place-
+ment, and trace other patterns. Videos of further RoboMME
+test episodes are given on the project page.
+D. Real-Robot Experiments
+We evaluate MemJev on a real robot with three tasks in
+which a person first performs a demonstration and the robot
+then receives an instruction that only the demonstration re-
+solves. The three tasks test the memory abilities of three
+RoboMME suites on the robot: following a hidden object
+through swaps (Permanence), recalling the order of events
+(Reference), and counting repeated events (Counting). The
+high-level model watches the demonstration and selects the
+cup to pick up, and, as in Sec. 3.3, the selected subgoal is
+passed to a frozen low-level policy.
+D.1. Setup
+Robot and low-level policy.
+Figure 7 shows the setup:
+two YAM follower arms with parallel grippers, each with
+an Intel RealSense D405 camera on the wrist, two leader
+arms for teleoperation, and an Intel RealSense D435 camera
+above the table, which records 640×480 frames at 30 Hz.
+The right follower arm executes the tasks, and the high-level
+model receives the frames of the top camera. Three identi-
+cal cups stand in a row in front of the robot. Left, middle
+and right refer to the camera image. The low-level policy
+is a π0.5 model [25] fine-tuned on teleoperated episodes to
+pick up the cup named in the subgoal. It receives only the
+current observation and the subgoal, without any history,
+and its weights are fixed in all experiments. The same policy
+executes the decisions of all high-level models, so only the
+source of the subgoal differs between the compared meth-
+ods.
+Tasks.
+• Shell game. Two coffee capsules, navy and bronze, are
+covered by two of the three cups, and the person swaps
+the positions of the cups several times. The instruction
+asks for the cup that hides the capsule of a given color.
+• Pick-and-drop. The person lifts the cups one at a time and
+puts each one back, three to seven lifts in total, and a cup
+can be lifted more than once. The instruction asks for the
+cup that was lifted k-th.
+• Tap count. The person taps the cups with a spoon, three
+to nine taps in total. The instruction asks for the cup that
+was tapped a given number of times.
+When the instruction is given the three cups look the same,
+so the correct cup is determined by the demonstration, most
+of which lies outside the attention window.
+Demonstrations and questions.
+We recorded 50 demon-
+strations of each task with the top camera and labeled them
+by fixed rules on the images: the lifts from the pixels at each
+cup’s resting place, the taps from the position of the spoon,
+and the cup that hides each capsule from the capsule colors
+before covering and the cup positions after each swap. As
+in Sec. 4, sentence templates convert the labels into deci-
+sion questions and memory questions. The decision ques-
+tion asks which subgoal the robot should be executing now,
+with the three pick subgoals as options. The memory ques-
+tions ask which cup hides a capsule, which cup first covered
+it, which cup the person lifted k-th, and how many times a
+cup was tapped, at the end of a demonstration and at ear-
+lier frames. For pick-and-drop, the answer to the lift-order
+question selects the subgoal. Each demonstration is used
+with six temporal offsets of the 0.2 s sampling.
+
+
+[PDF page 15]
+cubes shown
+cubes covered
+containers swapped
+VideoUnmaskSwap: demonstration video
+Execution: pick up the container hiding the red cube
+Qwen-VL subgoals
+green cube
+MemER
+green cube
+MemJev (ours)
+red cube
+1st placement
+button pressed
+2nd placement
+VideoPlaceButton: demonstration video
+Execution: place the cube on the target used right after the button press
+Qwen-VL subgoals
+1st target
+MemER
+1st target
+MemJev (ours)
+2nd target
+1st stroke
+2nd stroke
+3rd stroke
+PatternLock: demonstration video
+Execution: retrace the same pattern with the stick
+Qwen-VL subgoals
+another pattern
+MemER
+another pattern
+MemJev (ours)
+same pattern
+Figure 6. Further RoboMME test episodes. Each row gives frames of the demonstration video (left) and the last frame of the execution
+with each high-level model (right), which pass their subgoals to the same low-level policy.
+Intel RealSense D405
+Intel RealSense D435
+YAM Follower Arm
+YAM Leader Arm
+Figure 7. Real-robot setup. Two YAM follower arms with wrist
+cameras, two leader arms for teleoperation, and the top camera
+whose frames the high-level model receives.
+Models.
+The high-level model has 4B parameters.
+It
+starts from a 4B model trained on RoboMME with the pro-
+cedure of Appendix A.2 and is fine-tuned with LoRA for
+4,000 further steps on the questions above, with a window
+of W = 8 frames, which covers 1.6 s.
+Qwen-VL sub-
+goals and MemER are Qwen3-VL models [2] trained with
+rank-16 LoRA in the input formats of their RoboMME im-
+plementations [8]: Qwen-VL subgoals receives ten frames
+sampled uniformly from the past and the current frame,
+and MemER receives its retained keyframes and the current
+window of eight frames. Qwen-VL subgoals is trained on
+the same questions as MemJev, and MemER on the demon-
+strations of the three tasks in its window format. All three
+models are trained on the same number of samples. On
+the robot the high-level model runs on the RTX 4090 GPU
+of the robot’s computer, next to the low-level policy. With
+the frames written into the state as they arrive, MemJev an-
+swers 0.13 s after the last frame of a demonstration and uses
+9.6 GB of GPU memory.
+D.2. Question accuracy on unseen demonstrations
+We first measure whether the selected cup is correct on
+demonstrations that a model has not seen. We divide the
+50 demonstrations of each task into five groups of ten, and
+evaluate a model on each group after training it on the re-
+maining 40 demonstrations.
+
+
+[PDF page 16]
+capsules shown
+cups swapped
+before the instruction
+Shell game: demonstration by a person
+Execution: pick up the cup that hides the navy capsule
+Qwen-VL subgoals
+left cup: bronze capsule
+MemER
+middle cup: empty
+MemJev (ours)
+right cup: navy capsule
+4th lift
+5th lift
+6th lift
+Pick-and-drop: demonstration by a person
+Execution: pick up the cup that was lifted fifth
+Qwen-VL subgoals
+picks the middle cup
+MemER
+picks the left cup
+MemJev (ours)
+picks the left cup
+right cup: 2 taps
+middle cup: 3 taps
+left cup: 4 taps
+Tap count: demonstration by a person
+Execution: pick up the cup that was tapped twice
+Qwen-VL subgoals
+picks the middle cup
+MemER
+picks the left cup
+MemJev (ours)
+picks the right cup
+Figure 8. Real-robot experiments. In each row a person gives the demonstration (left), and each high-level model then selects the cup
+that the same low-level policy picks up (right).
+Table 9. Question accuracy (%) on unseen real demonstra-
+tions. Sum over five folds. No memory rebuilds the state from the
+last eight frames.
+Question
+Questions MemJev No memory
+Shell game: cup to pick up
+100
+65.0
+28.0
+Shell game: first covering cup
+300
+100.0
+32.3
+Pick-and-drop: cup lifted k-th
+247
+91.5
+34.8
+Tap count: cup to pick up
+135
+98.5
+31.9
+Tap count: taps on a cup
+150
+97.3
+14.0
+Table 9 gives the accuracy of MemJev over the five
+groups, with the recurrent state and with the state rebuilt
+from the last eight frames, and the no-memory condition of
+Sec. 5.4. With the state, MemJev selects the correct cup in
+91.5% of the pick-and-drop questions and 98.5% of the tap-
+count questions, and names the cup that first covered a cap-
+sule in all 300 questions. In the shell game, the cup also has
+to be followed through the swaps, and MemJev selects the
+correct cup in 65.0% of the questions. Without the state, the
+accuracy of every question stays at or below 34.8%, close to
+the chance level, so the answers are read from the recurrent
+state.
+D.3. Comparison with baselines
+We compare the three high-level models on 30 shell-game,
+50 pick-and-drop and 30 tap-count decisions, all made in
+trials on the real-robot. In each trial, a person performs one
+of the three tasks in front of the robot’s top camera, and the
+video is the demonstration. In the shell game the person
+hides the two capsules under cups and swaps the cups, in
+pick-and-drop the person lifts the cups one at a time, and
+in tap count the person taps the cups with a spoon. None
+of the three models saw these demonstrations in training.
+After the demonstration, the instruction asks the robot to
+pick up one cup, namely the cup that hides the capsule of
+a given color, the cup that was lifted k-th, or the cup that
+was tapped a given number of times. The high-level model
+selects the cup from the demonstration, and the low-level
+policy picks it up. A decision is correct when the model
+selects the cup that the instruction asks for. In the shell
+game, this is checked by the capsule under the cup that the
+robot lifts.
+Table 10 gives the share of correct decisions. MemJev
+selects the correct cup in 80.0% of the shell-game decisions,
+94.0% of the pick-and-drop decisions and all tap-count de-
+cisions.
+Qwen-VL subgoals reaches 36.7%, 84.0% and
+60.0%, and MemER 33.3%, 62.0% and 76.7%. MemER
+issued no pick subgoal in one trial on the robot, which is
+counted as incorrect, and in one further trial its correct sub-
+goal did not reach the policy, which is counted as correct.
+Figure 8 shows one trial of each task, and MemJev selects
+the correct cup in all three. In the shell game, the instruction
+asks for the cup that hides the navy capsule after the cups
+
+
+[PDF page 17]
+have been swapped. Qwen-VL subgoals selects the cup that
+hides the bronze capsule and MemER selects an empty cup,
+whereas MemJev selects the right cup, which hides the navy
+capsule. In pick-and-drop, the instruction asks for the cup
+that was lifted fifth of seven lifts. MemER and MemJev se-
+lect this cup, while Qwen-VL subgoals selects the middle
+cup, which the person lifted last. In tap count, the instruc-
+tion asks for the cup that was tapped twice, whose taps are
+the first and third of nine. Qwen-VL subgoals selects the
+cup tapped three times, and MemER selects the cup tapped
+four times, which received the last taps of the demonstra-
+tion, whereas MemJev selects the right cup. Videos of the
+trials on the robot are given on the project page.
+Table 10. Comparison on the real-robot tasks. Correct deci-
+sions (%) on 30 shell-game, 50 pick-and-drop and 30 tap-count
+decisions.
+Method
+Shell game
+Pick-and-drop
+Tap count
+Qwen-VL subgoals
+36.7
+84.0
+60.0
+MemER
+33.3
+62.0
+76.7
+MemJev (ours)
+80.0
+94.0
+100.0

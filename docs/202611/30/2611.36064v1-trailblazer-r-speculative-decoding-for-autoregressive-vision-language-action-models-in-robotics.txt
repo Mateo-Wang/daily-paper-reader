@@ -1,0 +1,1098 @@
+
+[PDF page 1]
+TrailBlazer-R: Speculative Decoding for
+Autoregressive Vision-Language-Action Models in
+Robotics
+Haibo Hu1
+Weilan Wang2
+Qiao Li2
+Nan Guan1
+Chun Jason Xue2
+1City University of Hong Kong
+2Mohamed bin Zayed University of Artificial Intelligence
+Abstract—Low-latency inference is essential for deploying
+autoregressive vision-language-action (VLA) models in robotic
+manipulation. However, existing acceleration methods often re-
+duce computation without fully addressing the serial depen-
+dencies of action generation. We introduce TrailBlazer-R, an
+approximate speculative decoding framework whose lightweight
+drafters chart candidate action paths ahead of the frozen tar-
+get, creating opportunities for parallel inference. We simplify
+complex seven-dimensional action prediction into three focused
+behavioral tasks: translational continuity, rotational continuity,
+and grasp timing. This decomposition enables accurate proposals
+from lightweight, non-autoregressive drafters trained on target-
+generated actions. Speculative parallel generation then brings
+these independently generated components together for joint
+evaluation in one causal target-model forward pass. Controller-
+aware acceptance applies motion tolerances in physical units and
+requires gripper-state agreement, providing interpretable criteria
+for accepting complete actions while maintaining comparable
+task performance. Experiments with WorldVLA and RynnVLA-
+002 achieve 1.42–1.44× task-completion speedups across four
+LIBERO suites on NVIDIA L20 servers, within 0.2 percentage
+points of the native policies’ success rates on average. Deployment
+on Jetson AGX Orin 64GB further achieves 1.42–1.52× task-
+completion speedups on selected LIBERO-Spatial tasks. our code
+is https://github.com/DanileHaibo/Trailblazer-R
+Index Terms—Vision-language-action models, speculative de-
+coding, robotic manipulation, parallel decoding, edge inference.
+I. INTRODUCTION
+Vision-language-action (VLA) models advance generalist
+robotic manipulation by mapping visual observations and
+language instructions into actions [1]–[3]. Autoregressive (AR)
+policies, including OpenVLA and WorldVLA, are widely
+adopted for their unified token formulation, compatibility with
+pretrained vision-language backbones, and modeling of action-
+token dependencies [2], [4]. However, sequential generation
+repeatedly invokes a large backbone, increasing latency for
+longer action chunks and delaying responses to new obser-
+vations (Fig. 1(a)) [5], [6]. Existing acceleration techniques
+include parallel fixed-point decoding [5], consistency distilla-
+tion and early termination of decoding iterations [17], layer-
+wise early exit [10], and visual-token pruning or caching
+[11], [18]. Approximate iterative decoding, early exit, and
+distillation can shift the pretrained policy’s output distribution,
+Corresponding author: weilawang2-c@my.cityu.edu.hk
+(a) Native AR
+(b) TrailBlazer-R
+Sequential decoding
+u1
+u2
+⋯
+7D action chunk
+One token per pass
+Execute
+3 drafters
+Draft groups Frozen target
+Accept AR recovery
+Execute
+xyz
+rxyz
+Grip
+p
+r
+g
+Merge 7D
+Parallel
+verification
+Single pass
+A1
+A2
+A3
+A5
+Draft prefix
+uj
+Fig. 1.
+Robotic VLA decoding: (a) native autoregressive generation; (b)
+TrailBlazer-R with parallel generation
+potentially improving or degrading task performance [17],
+[19], [20]. Visual-token optimizations retain sequential action
+dependencies, limiting gains when decoding dominates latency
+[11], [18]. These limitations motivate a strategy that reduces
+serial computation while retaining the target architecture and
+learned parameters, with the goal of preserving closed-loop
+task performance.
+Speculative decoding accelerates autoregressive generation
+through lightweight drafting and parallel target verification, ac-
+cepting multiple tokens per forward pass while preserving the
+target distribution under exact verification [7]–[9]. Applying
+it to robotic VLA policies presents two challenges: heteroge-
+neous seven-dimensional actions are difficult for lightweight
+drafters to predict accurately and efficiently, and token-bin
+tolerances do not specify translation and rotation tolerances in
+controller units, gripper-state consistency, or joint acceptance
+of complete actions. We find that specializing drafters for
+translation, rotation, and gripper control improves accuracy
+over a monolithic drafter, simplifying joint prediction into nar-
+rower objectives that enable efficient drafting. Their separate
+outputs are assembled into complete action sequences for joint
+parallel target verification, naturally combining specialized
+prediction with unified assessment within a shared action
+context. We also observe that these components have distinct
+physical properties and different effects on task success when
+prediction errors occur, suggesting that acceptance can be
+adapted to each component’s control semantics and error
+sensitivity.
+arXiv:2611.36064v1  [cs.RO]  26 Nov 2026
+
+
+[PDF page 2]
+Motivated by these challenges and findings, we propose
+TrailBlazer-R, an approximate speculative decoding frame-
+work tailored to robotic VLA inference. TrailBlazer-R sim-
+plifies the complex seven-dimensional drafting problem by
+decomposing it into three specialized prediction tasks: transla-
+tional continuity, rotational continuity, and grasp timing, each
+handled by a lightweight non-autoregressive drafter. It then
+reassembles these independently generated components into
+complete action sequences and exploits speculative decoding’s
+parallel generation to jointly evaluate them through a single
+frozen target-model forward pass. Building on this verification,
+TrailBlazer-R introduces a controller-aware acceptance mecha-
+nism that reflects the physical properties and error sensitivities
+of robotic actions. It applies separate translation and rotation
+tolerances in controller units, requires binary gripper-state
+consistency, and accepts each complete seven-dimensional
+action only when all component criteria are satisfied.
+Our main contributions are summarized as follows:
+• We
+propose
+TrailBlazer-R,
+which
+simplifies
+seven-
+dimensional action drafting through three specialized
+non-autoregressive drafters for translation, rotation, and
+gripper control, trained on target-generated actions to
+align their predictions with the target policy.
+• We develop joint parallel generation and controller-aware
+acceptance to unify independently drafted components,
+evaluating complete actions using component-specific
+physical tolerances and binary gripper-state consistency.
+• We evaluate TrailBlazer-R on two AR VLA mod-
+els
+across
+four
+LIBERO
+suites,
+achieving
+1.42–
+1.44×
+task-completion
+speedups
+on
+NVIDIA
+L20
+servers with comparable average task success, reach-
+ing 1.56× on LIBERO-Spatial. On Jetson AGX Orin
+64GB, TrailBlazer-R achieves 1.42–1.52× average task-
+completion speedups.
+II. BACKGROUND AND MOTIVATION
+A. Background
+Existing VLA acceleration methods optimize different
+stages of inference. PD-VLA reformulates autoregressive ac-
+tion generation as parallel fixed-point iterations [5]. CEED-
+VLA combines consistency distillation with early termina-
+tion to reduce decoding iterations [17]. DeeR-VLA selects
+intermediate backbone exits based on action consistency [10].
+VLA-Pruner prunes visual tokens using semantic, action, and
+temporal relevance [18], while VLA-Cache reuses minimally
+changed visual representations and recomputes task-relevant
+information [11]. KERV integrates Kalman-filter-based ac-
+tion compensation with kinematics-guided dynamic accep-
+tance thresholds for speculative decoding [21]. TrailBlazer-
+R combines three specialized non-autoregressive drafters with
+joint target verification of complete actions using controller-
+space tolerances, retaining the target architecture and learned
+parameters while maintaining comparable closed-loop task
+performance. As an auxiliary decoding framework, it can in
+principle complement compatible model optimizations through
+target-specific drafter adaptation.
+x
+y
+z
+rx
+ry
+rz
+Grip
+Action dimension
+0
+10
+20
+30
+Violation rate (%)
+Single drafter
+Three drafters (ours)
+0
+4
+8
+12
+16
+20
+Perturbation (%)
+xyz
+rxyz
+Gripper
+0
+2
+4
+6
+8
+Failed episodes
+(a) Drafter prediction
+(b) Action sensitivity
+Fig. 2.
+Motivation for TrailBlazer-R: (a) violations with single versus
+three specialized drafters; (b) component-specific perturbation sensitivity, with
+darker colors indicating more failed episodes.
+B. Motivation
+We compare a single seven-dimensional drafter with three
+specialized drafters using a common architecture and identical
+target-generated data. Fig. 2(a) reports episode-weighted vio-
+lation rates against independent native AR actions: per-axis
+translation errors above 1 mm, rotation errors above 0.01 rad,
+or gripper-state disagreement with binary states defined by
+command > 0. These thresholds match the default gate in Ta-
+ble III. Fewer motion violations suggest that shallow drafters,
+whose depth is limited by inference budgets, learn component-
+specific continuity more readily than heterogeneous seven-
+dimensional actions. Fig. 2(b) reports failed-episode counts
+under perturbations expressed as percentages of each compo-
+nent’s controller-space action range, using 80 episodes in total;
+darker colors indicate more failures. Gripper perturbations
+appear most consequential, followed by rotation, reflecting
+grasp/release and alignment requirements, while translation
+permits geometric tolerance. Thus, action discrepancies re-
+quire component-specific physical interpretation rather than
+uniform magnitude-based criteria.
+III. METHODOLOGY
+A. Problem Formulation
+Given visual-language context and robot state ct, an autore-
+gressive VLA predicts an H-step action chunk, where each
+action at,h = (∆pt,h, ∆rt,h, gt,h) comprises three translation
+dimensions, three rotation dimensions, and a gripper com-
+mand.
+We measure wall-clock task completion time, including
+inference, environment interaction, control execution, and run-
+time overhead. This captures differences in execution length:
+faster individual predictions may still require more steps to
+complete a task. Let θ denote the drafter and acceptance
+configurations, ¯Ttask(θ) the mean completion time over suc-
+cessful episodes, and S(θ) the success rate over all attempted
+episodes. Our objective is:
+min
+θ
+¯Ttask(θ)
+s.t.
+S(θ) ≥Starget −ε,
+(1)
+where Starget is the original policy’s success rate and ε ≥
+0 is the permitted reduction. All comparisons use matched
+hardware and evaluation conditions.
+
+
+[PDF page 3]
+Model training
+Speculative inference
+LIBERO tasks
+Datasets
+Instructions
+Observations
+Frozen target
+Native AR
+Target-generated labels
+Translation
+(x, y, z)
+Rotation
+( r , r , r )
+x
+y
+z
+Gripper
+(g)
+Triple-drafter training
+Image
+Vision
+encoder
+Text
+Tokenizer
+Frozen target prefill
+Context features
+Translational
+Drafter
+p₁
+p₂
+p₅
+...
+Rotational
+Drafter
+r₁
+r₂
+r₅
+...
+Gripper
+Drafter
+g₁
+g₂
+g₅
+...
+Assemble complete 7D actions
+Frozen target model
+(d) Parallel generation
+(f) AR recovery
+Draft actions
+Target actions
+(e) Controller-aware verification
+mm / rad tolerances + gripper agreement
+Reject
+A₁
+A₂
+A₃
+A₄
+A₅
+A₄′
+A₅′
+Accepted prefix
+Discarded suffix
+AR suffix
+LIBERO-Object
+...
+LIBERO-Spatial
+...
+LIBERO-Goal
+...
+LIBERO-Long
+...
+(a)
+(b)
+(c)
+Fig. 3.
+Overview of TrailBlazer-R: (a) collecting target-generated supervision; (b) training three specialized drafters; (c) predicting action components in
+parallel; (d) generating target predictions conditioned on the assembled proposals; (e) jointly verifying complete actions using controller-aware criteria; and
+(f) regenerating the rejected suffix autoregressively.
+B. Triple Drafting for Robotic Actions
+This subsection describes the model-training pipeline on the
+left of Fig. 3 and the three drafter branches in its speculative-
+inference path. Fig. 4 details the training procedure in three
+stages: collecting target outputs, splitting action labels, and
+training specialized drafters.
+We train a separate set of three lightweight drafters for each
+target VLA. During collection, the frozen target processes
+visual observations, language instructions, and robot states
+from the training split through native autoregressive inference.
+We record its generated action chunks as supervision, rather
+than using the dataset’s ground-truth actions. These labels
+encourage the drafters to approximate the behavior of the
+specific target that will subsequently verify their proposals,
+as shown in Fig. 3(a).
+Each recorded H × 7 chunk, where H is the prediction
+horizon, is split into temporally aligned translation (x, y, z),
+rotation (rx, ry, rz), and gripper labels. Let b ∈{p, r, g}
+index translation, rotation, and gripper branches, respectively,
+with dimension counts dp = dr = 3 and dg = 1. The
+three branches maintain independent parameters and learn
+translational continuity, rotational continuity, and grasp timing,
+respectively, from their assigned labels (Fig. 3(b)).
+The drafters reuse visual-language features from one target-
+model prefill and the current robot state, projecting them
+into branch-specific context memory Mb. For timestep h ∈
+{1, . . . , H} and branch dimension j ∈{1, . . . , db}, the query
+is:
+q(b)
+h,j = e(b)
+time,h + e(b)
+dim,j.
+(2)
+Here, e(b)
+time,h and e(b)
+dim,j are learned timestep and dimension
+embedding vectors of the same dimension. Stacking all Hdb
+queries forms Qb, representing every future prediction position
+without sequential token dependencies.
+The translational and rotational drafters use self-attention
+across queries to capture temporal motion dependencies, while
+cross-attention conditions predictions on observations. Each
+branch thus focuses its limited capacity on positional evolution
+or rotational coherence. The gripper branch cross-attends to
+the current visual context and observed six-dimensional end-
+effector pose to model object relationships and grasp/release
+timing. This pose comes from the current observation, not
+from the other drafters’ predicted trajectories.
+Branch-specific losses compare predictions with their target-
+generated labels, following the dashed supervision paths in
+Fig. 4. Only drafter parameters are updated; the target remains
+frozen. At inference, each Transformer produces logits for all
+queries in one non-autoregressive pass:
+ek(b)
+h,j = arg max
+k
+[Dϕb(Qb, Mb)]h,j,k .
+(3)
+Here, Dϕb denotes branch b’s Transformer with trainable
+parameters ϕb; its output entry [ · ]h,j,k is the logit for target
+action class k at position (h, j), and ek(b)
+h,j is the selected class.
+The three outputs are assembled into an H × 7 candidate
+chunk and serialized according to the target’s action-token
+protocol, producing a complete proposal for joint parallel
+generation (Fig. 3(c)).
+
+
+[PDF page 4]
+1
+Collect
+2
+Split labels
+3
+Train drafters
+Training
+observations
+Frozen target
+Native AR
+Target actions
+H×7
+xyz
+Translational drafter
+rxyz
+Rotational drafter
+Grip
+Gripper drafter
+Target
+context
+t+1
+t+2
+⋯
+t+H
+Self-attention
+Parallel time queries
+Motion continuity
+Target
+context
+t+1
+t+2
+⋯
+t+H
+Self-attention
+Parallel time queries
+Rotation continuity
+L
+L
+Current image Current 6D pose
+Cross-attention
+Gripper queries
+Grasp timing
+L
+Target
+supervision
+Model
+computation
+Fig. 4. Triple-drafter training with factorized action labels generated by the
+frozen target
+C. Joint Parallel Generation
+This stage corresponds to the action assembly and the com-
+putation inside the “Parallel generation” block in the central
+inference pipeline of Figure 3(d). We align the three drafters’
+outputs by timestep, assemble complete seven-dimensional
+actions, and serialize them into ek = (ek1, . . . , ekL) following
+the target’s native action-token order.
+In ordinary autoregressive decoding, a forward pass pro-
+duces a next-token distribution, from which a token is selected
+before evaluating the following position. Speculative decoding
+supplies candidate tokens in advance, making every proposed
+prefix available without waiting for sequential generation [7].
+The Transformer can therefore process all candidate posi-
+tions simultaneously within each layer, while causal masking
+preserves the original conditioning order. For greedy target
+decoding, the predictions are:
+bki = arg max
+k
+pT
+
+k | ct, ek<i
+
+,
+i = 1, . . . , L.
+(4)
+Using the cached context, prefill logits predict the first
+candidate, while the output at draft position i predicts po-
+sition i + 1. One verification forward pass therefore supplies
+the remaining predictions in parallel. Its final position also
+produces a next-token distribution beyond the candidate block,
+usable when the full conditioning prefix is retained and further
+output is needed. These predictions are conditioned on the
+assembled draft prefixes and provide the target references for
+the following verification stage.
+D. Controller-Aware Verification and Acceptance
+This stage corresponds to “Controller-aware acceptance”
+below the frozen target model in Figure 3(e). We convert
+both draft tokens and target predictions into controller-space
+commands using the target’s native action decoder, including
+any inverse normalization and controller scaling. This yields
+translation increments in millimeters, rotation increments in
+radians, and gripper commands, allowing comparison through
+physical quantities rather than token identities.
+Let (eph,erh, egh) and (bph,brh, bgh) denote the decoded draft
+and target actions at step h. We accept a complete action only
+when:
+vh = [∥eph −bph∥∞≤ϵp]
+∧[∥erh −brh∥∞≤ϵr]
+∧[I(egh > 0) = I(bgh > 0)] .
+(5)
+Here, ϵp and ϵr are configurable translation and rotation
+tolerances. The infinity norm requires every motion dimension
+to satisfy its corresponding threshold, while the gripper check
+requires identical binary open/closed states.
+For example, decoded translations of (1.00, 1.20, 2.10) and
+(1.01, 1.20, 2.10) mm differ by only 0.01 mm along x. Their
+translation check passes whenever ϵp ≥0.01 mm, avoiding
+rejection solely because their token representations differ. The
+thresholds can be adjusted to balance acceptance and task
+performance.
+All seven dimensions must pass before a timestep is ac-
+cepted. We retain only the contiguous prefix of accepted draft
+actions: once any component fails, the entire corresponding
+action and all subsequent draft actions are discarded. The
+target then resumes autoregressive generation from that action
+boundary, conditioned on the retained prefix.
+Execution and Recovery. After verification, the runtime
+retains the prompt KV cache and states of the K accepted
+actions, discards the rejected suffix, and updates decoding
+positions and input history. If all H actions and the termination
+token pass, it returns the candidate chunk. Otherwise, the target
+completes the suffix greedily:
+Yout = eY1:m ⊕GreedySuffixtarget
+
+P, eY1:m
+
+,
+(6)
+where P is the prompt, m is the accepted token count, and
+⊕denotes concatenation. Recovery uses the actual accepted
+candidates as context. When K = 0, it starts from the cached
+prompt and prefill logits; if only termination fails, it completes
+that boundary, as shown in Fig. 3(f).
+IV. EXPERIMENTS
+A. Experimental Setup
+Hardware and target models. We train the drafters on a
+server equipped with four NVIDIA L20 GPUs and evaluate
+edge deployment on an NVIDIA Orin platform with 64 GB
+of memory. We consider two target models: WorldVLA [4],
+a representative autoregressive VLA model, and RynnVLA-
+002 [12], a higher-performing target model. Both are evaluated
+using discrete autoregressive action generation. This selection
+allows us to assess the effectiveness of TrailBlazer-R across
+different baseline policy performance levels. For each target,
+we train a separate set of three specialized drafters using
+target-generated action predictions, while keeping the target
+model’s architecture and parameters unchanged.
+
+
+[PDF page 5]
+TABLE I
+TASK SUCCESS AND END-TO-END ACCELERATION ACROSS FOUR LIBERO SUITES. COMPLETION TIME IS AVERAGED OVER SUCCESSFUL EPISODES, AND
+SPEEDUP IS MEASURED RELATIVE TO EACH TARGET’S NATIVE AUTOREGRESSIVE DECODING.
+Method
+Spatial
+Object
+Goal
+Long
+Avg-Task
+Avg-Time (s)↓
+Avg-Speedup↑
+Avg-Acceptance (%)↑
+Published results
+OpenVLA [2]
+84.7
+88.4
+79.2
+53.7
+76.5
+–
+–
+–
+SpatialVLA [14]
+88.2
+89.9
+78.6
+55.5
+78.1
+–
+–
+–
+CoT-VLA [15]
+87.5
+91.6
+87.6
+69.0
+83.9
+–
+–
+–
+π0-FAST [16]
+96.4
+96.8
+88.6
+60.2
+85.5
+–
+–
+–
+Our paired evaluations
+WorldVLA (Native)
+86.0
+87.4
+80.1
+57.5
+77.7
+74.8
+1.00×
+–
+WorldVLA + TrailBlazer-R
+85.8
+87.7
+79.8
+57.2
+77.6
+51.9
+1.44×
+48.7
+RynnVLA-002 (Native)
+94.0
+96.4
+95.1
+87.4
+93.2
+72.5
+1.00×
+–
+RynnVLA-002 + TrailBlazer-R
+93.2
+96.0
+96.4
+86.4
+93.0
+51.1
+1.42×
+45.1
+TABLE II
+VLA INFERENCE ACCELERATION ON THE COMPLETE LIBERO-SPATIAL
+TASK SUITE
+WorldVLA
+RynnVLA-002
+Method
+Time(s)↓
+Spe.(×)↑
+Succ.↑
+Time(s)↓
+Spe.(×)↑
+Succ.↑
+Native
+33.5
+1.00
+86.0
+33.2
+1.00
+94.0
+PD-VLA [5]
+23.8
+1.41
+85.6
+24.1
+1.38
+89.0
+CEED-VLA [17]
+24.1
+1.39
+85.9
+24.6
+1.35
+87.7
+DeeR-VLA [10]
+17.8
+1.88
+63.3
+18.0
+1.84
+68.8
+VLA-Pruner [18]
+32.2
+1.04
+84.5
+31.6
+1.05
+86.7
+VLA-Cache [11]
+32.8
+1.02
+50.1
+32.5
+1.02
+55.5
+TrailBlazer-R
+21.5
+1.56
+85.8
+22.3
+1.49
+93.2
+TABLE III
+GATE-THRESHOLD SENSITIVITY OF TRAILBLAZER-R ON
+LIBERO-SPATIAL
+WorldVLA
+RynnVLA-002
+Gate
+Time(s)↓
+Spe.(×)↑
+Succ.↑
+Time(s)↓
+Spe.(×)↑
+Succ.↑
+Native
+33.5
+1.00
+86.0
+33.2
+1.00
+94.0
+1 mm / 5 mrad
+31.9
+1.05
+86.2
+34.6
+0.96
+93.8
+2 mm / 10 mrad
+31.3
+1.07
+85.9
+34.6
+0.96
+94.2
+5 mm / 25 mrad
+29.9
+1.12
+85.3
+33.9
+0.98
+93.8
+10 mm / 50 mrad
+21.5
+1.56
+85.8
+22.3
+1.49
+93.2
+20 mm / 100 mrad
+14.9
+2.25
+71.3
+12.0
+2.77
+83.1
+40 mm / 200 mrad
+14.6
+2.29
+45.6
+11.6
+2.87
+51.6
+80 mm / 400 mrad
+7.9
+4.23
+43.2
+13.0
+2.55
+44.7
+Benchmark and evaluation protocol. We evaluate on
+LIBERO-Spatial, Object, Goal, and Long [13], each containing
+ten tasks. We run 50 rollouts per task using benchmark-
+provided initial states, totaling 2,000 rollouts per evaluation
+run, with success determined by LIBERO’s completion cri-
+teria. Detailed comparisons and sensitivity analyses focus
+on LIBERO-Spatial, as spatial reasoning and precise object
+placement are fundamental to robotic manipulation.
+B. Main Results on LIBERO
+Task completion time. Table I shows that TrailBlazer-R
+reduces average task completion time from 74.8 to 51.9 s for
+WorldVLA and from 72.5 to 51.1 s for RynnVLA-002, achiev-
+ing 1.44× and 1.42× speedups with acceptance rates of 48.7%
+and 45.1%. Times cover complete successful episodes, includ-
+ing inference, environment interaction, and control. LIBERO-
+Spatial profiling shows similar per-token costs (39.0 versus
+40.7 ms), comparable token workloads, and nearly identical
+environment costs, explaining the close completion times and
+approximately 1.5 s difference in cumulative inference time.
+Both targets retain their original architectures and parameters.
+Task performance. The acceleration is accompanied by
+modest changes in task success. WorldVLA’s average success
+rate changes from 77.7% to 77.6%, with individual suite-level
+changes within 0.3 percentage points. For RynnVLA-002,
+average success changes from 93.2% to 93.0%. Its LIBERO-
+Goal success rate improves from 95.1% to 96.4%, while the
+other suites exhibit decreases of 0.4–1.0 percentage points.
+These results demonstrate consistent task-completion acceler-
+ation with comparable aggregate task performance across both
+targets.
+C. Comparison with Existing VLA Acceleration Methods
+Table II compares acceleration methods on the complete
+LIBERO-Spatial suite. TrailBlazer-R reduces task completion
+time from 33.5 to 21.5 s for WorldVLA and from 33.2 to 22.3 s
+for RynnVLA-002, achieving 1.56× and 1.49× speedups.
+Both exceed those of PD-VLA and the evaluated CEED-VLA
+variant without consistency distillation. WorldVLA’s success
+rate of 85.8% is comparable to their 85.6% and 85.9%,
+while RynnVLA-002’s 93.2% exceeds their 89.0% and 87.7%.
+Relative to native execution, TrailBlazer-R reduces success by
+only 0.2 and 0.8 percentage points.
+DeeR-VLA achieves higher speedups of 1.88× and 1.84×,
+but its adaptation to these AR policies reduces success by
+22.7 and 25.2 percentage points. KERV targets single-action
+OpenVLA decoding and not adaptation for the multi-step ac-
+tion chunks evaluated here [21]. VLA-Pruner and VLA-Cache
+provide only 1.02–1.05× speedups, consistent with sequen-
+tial action generation remaining a bottleneck. TrailBlazer-R
+reduces serial decoding through auxiliary drafting and parallel
+target verification, while remaining potentially complementary
+to compatible visual-token pruning and caching techniques
+through target-specific drafter adaptation.
+
+
+[PDF page 6]
+TABLE IV
+WORLDVLA AND RYNNVLA-002 ON JETSON AGX ORIN
+Completion latency (s)
+Success
+Model
+Task
+Native
+TrailBlazer-R
+Speedup
+Acceptance
+Native
+Accel.
+WorldVLA
+Between plate & ramekin
+273.981
+193.900
+1.413×
+49.00%
+8/10
+9/10
+Next to ramekin
+404.849
+283.619
+1.427×
+50.13%
+10/10
+10/10
+Table center
+341.644
+227.986
+1.499×
+51.81%
+10/10
+10/10
+On cookie box
+309.955
+237.743
+1.304×
+38.31%
+10/10
+10/10
+Avg
+336.388
+236.887
+1.420×
+47.79%
+38/40
+39/40
+RynnVLA-002
+Between plate & ramekin
+164.526
+105.780
+1.555×
+31.30%
+9/10
+9/10
+Next to ramekin
+191.756
+120.818
+1.587×
+46.09%
+10/10
+10/10
+Table center
+176.056
+113.246
+1.555×
+44.65%
+10/10
+10/10
+On cookie box
+154.277
+108.179
+1.426×
+36.00%
+9/10
+9/10
+Avg
+170.973
+112.270
+1.523×
+40.35%
+38/40
+38/40
+D. Sensitivity to Acceptance Thresholds
+Table III examines translation and rotation tolerances while
+retaining gripper-state agreement. Strict thresholds of 1–5 mm
+and 5–25 mrad provide limited acceleration and can even slow
+RynnVLA-002. The default 10 mm / 50 mrad configuration
+achieves 1.56× and 1.49× speedups with near-native success
+rates. Relaxing the thresholds to 20 mm / 100 mrad increases
+speedups on successful episodes to 2.25× and 2.77×, but
+lowers overall success to 71.3% and 83.1%. Further relax-
+ation reduces success to 43.2%–51.6%. These results support
+bounded physical tolerances that balance acceleration against
+task performance.
+LIBERO-Spatial · Task 0: Between plate & ramekin
+RynnVLA-002
+Native
+Completion: 131 s
+20 s
+40 s
+60 s
+80 s
+100 s
+In progress
+Ours
+Completion: 86 s
+20 s
+40 s
+60 s
+80 s
+100 s
+Success
+Initial state 6
+Policy time shown
+Fig. 5. Task visualization of native inference and TrailBlazer-R on LIBERO-
+Spatial Task 0 using Jetson AGX Orin.
+E. On-Device Evaluation on Jetson AGX Orin
+We evaluate TrailBlazer-R on NVIDIA Jetson AGX Orin
+64 GB using four LIBERO-Spatial simulation tasks (IDs
+0–3), with ten initial states each and 40 episodes per
+model and method. WorldVLA uses FP32 and RynnVLA-
+002 BF16; this precision difference may partly explain their
+absolute completion-time gap. Table IV reports completion
+times over successful episodes, acceptance rates, and success
+counts. Against same-precision native baselines, TrailBlazer-R
+achieves 1.304–1.499× speedups for WorldVLA and 1.426–
+1.587× for RynnVLA-002. Success remains unchanged on
+three tasks per model; on the remaining task, WorldVLA
+improves from 8/10 to 9/10, while RynnVLA-002 decreases
+from 9/10 to 9/10, demonstrating edge acceleration with small
+observed success changes.
+F. Qualitative Evaluation on Jetson AGX Orin
+Figure 5 compares native autoregressive inference and
+TrailBlazer-R using RynnVLA-002 deployed on Jetson AGX
+Orin 64GB. The evaluation runs in LIBERO simulation on
+Spatial Task 0, Between plate & ramekin, with both rollouts
+starting from initial state 6. Frames are sampled at 20-
+second intervals of policy time. For this episode, TrailBlazer-
+R completes the task in 86 s, compared with 131 s for native
+inference, yielding a 34.4% reduction in completion time and
+a 1.52× speedup. At the displayed 100-second checkpoint,
+native execution remains in progress, whereas TrailBlazer-
+R has already succeeded. This example illustrates earlier
+successful task completion with TrailBlazer-R on an embedded
+computing platform.
+V. CONCLUSION
+We introduced TrailBlazer-R to exploit robotic action struc-
+ture for efficient autoregressive VLA decoding. By separat-
+ing complex action prediction into specialized drafting tasks
+and reunifying their proposals through target evaluation and
+controller-aware acceptance, it reduces sequential computation
+while retaining the pretrained target architecture and param-
+eters. Experiments demonstrate faster task completion with
+comparable task success. As an auxiliary decoding framework,
+TrailBlazer-R is also potentially complementary to compatible
+model compression and visual-context optimizations through
+target-specific drafter adaptation. This work provides a practi-
+cal path toward efficient AR VLA deployment by connecting
+speculative execution with the structure and physical semantics
+of robotic actions.
+
+
+[PDF page 7]
+VI. CONTENT GENERATED BY AI
+Codex was used solely as a general-purpose aid for editing
+and debugging.
+REFERENCES
+[1] Brohan A, Brown N, Carbajal J, et al. Rt-2: Vision-language-action
+models transfer web knowledge to robotic control[J]. arXiv preprint
+arXiv:2307.15818, 2023.
+[2] Kim M J, Pertsch K, Karamcheti S, et al. Openvla: An open-source
+vision-language-action
+model[J].
+arXiv
+preprint
+arXiv:2406.09246,
+2024.
+[3] Black K, Brown N, Driess D, et al. π0: A Vision-Language-Action Flow
+Model for General Robot Control[J]. arXiv preprint arXiv:2410.24164,
+2024.
+[4] Cen J, Yu C, Yuan H, et al. Worldvla: Towards autoregressive action
+world model[J]. arXiv preprint arXiv:2506.21539, 2025.
+[5] Song W, Chen J, Ding P, et al. Pd-vla: Accelerating vision-language-
+action model integrated with action chunking via parallel decod-
+ing[C]//2025 IEEE/RSJ International Conference on Intelligent Robots
+and Systems (IROS). IEEE, 2025: 13162-13169.
+[6] Wang S, Yu R, Yuan Z, et al. Spec-vla: speculative decoding for vision-
+language-action models with relaxed acceptance[C]//Proceedings of the
+2025 Conference on Empirical Methods in Natural Language Processing.
+2025: 26916-26928.
+[7] Leviathan Y, Kalman M, Matias Y. Fast inference from transformers via
+speculative decoding[C]//International conference on machine learning.
+PMLR, 2023: 19274-19286.
+[8] Li Y, Wei F, Zhang C, et al. Eagle: Speculative sampling requires re-
+thinking feature uncertainty[J]. arXiv preprint arXiv:2401.15077, 2024.
+[9] Li Y, Wei F, Zhang C, et al. Eagle-2: Faster inference of language models
+with dynamic draft trees[C]//Proceedings of the 2024 conference on
+empirical methods in natural language processing. 2024: 7421-7432.
+[10] Yue Y, Wang Y, Kang B, et al. Deer-vla: Dynamic inference of multi-
+modal large language models for efficient robot execution[J]. Advances
+in Neural Information Processing Systems, 2024, 37: 56619-56643.
+[11] Xu S, Wang Y, Xia C, et al. Vla-cache: Efficient vision-language-
+action manipulation via adaptive token caching[J]. Advances in Neural
+Information Processing Systems, 2026, 38: 164448-164473.
+[12] Cen J, Huang S, Yuan Y, et al. Rynnvla-002: A unified vision-language-
+action and world model[J]. arXiv preprint arXiv:2511.17502, 2025.
+[13] Liu B, Zhu Y, Gao C, et al. Libero: Benchmarking knowledge transfer
+for lifelong robot learning[J]. Advances in Neural Information Process-
+ing Systems, 2023, 36: 44776-44791.
+[14] Qu
+D,
+Song
+H,
+Chen
+Q,
+et
+al.
+Spatialvla:
+Exploring
+spatial
+representations for visual-language-action model[J]. arXiv preprint
+arXiv:2501.15830, 2025.
+[15] Zhao Q, Lu Y, Kim M J, et al. Cot-vla: Visual chain-of-thought reasoning
+for vision-language-action models[C]//2025 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR). IEEE, 2025: 1702-
+1713.
+[16] Pertsch
+K,
+Stachowicz
+K,
+Ichter
+B,
+et
+al.
+Fast:
+Efficient
+ac-
+tion tokenization for vision-language-action models[J]. arXiv preprint
+arXiv:2501.09747, 2025.
+[17] Song W, Chen J, Ding P, et al. Ceed-vla: Consistency vision-
+language-action model with early-exit decoding[J]. arXiv preprint
+arXiv:2506.13725, 2025.
+[18] Liu Z, Chen Y, Cai H, et al. Vla-pruner: Temporal-aware dual-level
+visual token pruning for efficient vision-language-action inference[J].
+arXiv e-prints, 2025: arXiv: 2511.16449.
+[19] Huang L, Wu S, Cui Y, et al. RAEE: A Robust Retrieval-Augmented
+Early Exit Framework for Efficient Inference[C]//International Confer-
+ence on Learning Representations. 2026, 2026: 94911-94933.
+[20] Bae S, Ko J, Song H, et al. Fast and robust early-exiting framework
+for autoregressive language models with synchronized parallel decod-
+ing[C]//Proceedings of the 2023 Conference on Empirical Methods in
+Natural Language Processing. 2023: 5910-5924.
+[21] Zheng Z, Mao Z, Li M, et al. Kerv: Kinematic-rectified speculative de-
+coding for embodied vla models[C]//Proceedings of the 63rd ACM/IEEE
+Design Automation Conference. 2026: 1-7.

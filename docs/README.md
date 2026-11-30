@@ -45,17 +45,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-29</span>
+      <span class="dpr-home-dashboard-kicker">2026-11-30</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 26 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 33 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>26</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>33</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-29 16:03:51 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-11-30 04:35:28 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -66,7 +66,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>经全库严格筛选后，当前精选库保留 46 篇论文；首页展示最新收录日期。</p>
+<p>本日共对 43 篇完整提取的全文 PDF 进行三维标尺核验，精选并入库 33 篇全文本精读与常规推荐论文（其中 SealedLoop、Boundary Fragility、Models Matter 与 TacInno 为 4 篇今日优先精读，另有 29 篇常规全文本精读；其余 10 篇全文本复核不达标工作已淘汰，13 篇未取全文候选仅留作待续线索）。本日发现显著聚焦于“接口与监督解耦”（SeGo-WAM、La-JEPA、TacInno、SGMR）、“物理接触边界与流形/积分保真”（Models Matter、Boundary Fragility、CarryQ、AngularFM），以及“循环外密封裁判、反事实机理归因与契约级实验审计”（SealedLoop、Expected Gaussian IG、Counterfactual JEPA Audit、RoboFACTS）。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -75,12 +75,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">26 篇</strong>
+    <strong class="dpr-home-dashboard-count">33 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Long-Horizon Planning with Latent World Models via Graph Anchors">Long-Horizon Planning with Latent World Models via Graph Anchors</span></li><li><span class="dpr-home-dashboard-paper-title" title="Dynamic Task Update Benchmark (DTU-Bench): Evaluating Runtime Task Adaptation in Robotic Manipulation">Dynamic Task Update Benchmark (DTU-Bench): Evaluating Runtime Task Adaptation in Robotic Manipulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Roboclock: A Unified Benchmark for Time-Aware Robotic Intelligence">Roboclock: A Unified Benchmark for Time-Aware Robotic Intelligence</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Keep or Roll Back? Out-of-Loop Judges for Self-Improving VLA and End-to-End Embodied Policies">Keep or Roll Back? Out-of-Loop Judges for Self-Improving VLA and End-to-End Embodied Policies</span></li><li><span class="dpr-home-dashboard-paper-title" title="Boundary Fragility in Chunked Robot Manipulation and Post-Training">Boundary Fragility in Chunked Robot Manipulation and Post-Training</span></li><li><span class="dpr-home-dashboard-paper-title" title="Models Matter: Physical Interaction Effects Reveal the Necessary Model Structure for Reliable Contact-Rich Manipulation Learning">Models Matter: Physical Interaction Effects Reveal the Necessary Model Structure for Reliable Contact-Rich Manipulation Learning</span></li></ul>
   </div>
-
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>22</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>12</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>9</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>8</strong></span><span class="dpr-home-dashboard-tag">General / Foundation <strong>6</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>6</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,4 +96,19 @@
 
 </section>
 </div>
-<!-- dpr-home-promo-disabled -->
+
+<section class="dpr-home-hotwords-card dpr-home-panel" data-dpr-home-hotwords aria-label="AI 精选研究主题">
+  <div class="dpr-home-panel-header">
+    <div>
+      <p class="dpr-home-hotwords-eyebrow">DEEPSEEK CURATED</p>
+      <h3 class="dpr-home-hotwords-title">AI 精选研究主题</h3>
+      <p class="dpr-home-hotwords-range">正在整理近两周论文与 AI 前沿…</p>
+    </div>
+    <span class="dpr-home-hotwords-live" aria-label="由 DeepSeek 提炼">CURATED</span>
+  </div>
+  <div class="dpr-home-hotwords-empty">
+    <strong>正在等待精选主题</strong>
+    <span>DeepSeek 会从近期论文与 AI 前沿中提炼少量值得关注的技术信号。</span>
+  </div>
+  <p class="dpr-home-hotwords-hint">点击主题，可在左侧论文库中继续检索</p>
+</section>

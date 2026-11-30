@@ -1,0 +1,3194 @@
+
+[PDF page 1]
+Mem-TTT: Plug-in Memory for Pretrained VLAs
+via Recall-Supervised Test-Time Training
+Mingzhe Ye1,2, Xiao Xia1,2, Congsheng Xu1,2, Zhongxi Chen1,2
+Jianbo Zhou1,3, Wenchao Yue1,4, Xinjun Sheng2, Zhijie Deng1,2
+1Sharpa Robotics
+2Shanghai Jiao Tong University
+3South China University of Technology
+4The Chinese University of Hong Kong
+Abstract
+Test-time training (TTT) equips vision-language-action (VLA) policies with episodic memory
+by adapting fast weights online.
+However, training one flat state end to end with the action
+loss can overwrite early cues, leaves retention unsupervised, and forces slow sequential optimiza-
+tion. We present Mem-TTT, a plug-in, self-supervised multimodal memory bank for pretrained
+VLAs. Parallel visual and action streams write frozen-VLM tokens and executed action chunks
+into bounded short-window fast-weight encoders, then recursively fold completed windows into a
+hierarchical merge tree in logarithmic depth. Supervised via timestamped recall to reconstruct
+past visual features and actions from raw demonstrations, memory learning decouples from pol-
+icy control, unlocking exact offline causal caching and 7.1× faster policy optimization steps via
+near-zero-initialized gated adapters. Across VLA backbones, Mem-TTT boosts GR00T N1.7 on
+RMBench from 23.4% to 79.9%, nearly doubles π0.5 success on RoboMME while outperforming
+the benchmark’s end-to-end TTT baseline by 12.7 points, and lifts four-task mean success on
+real-robot bimanual dexterous manipulation from 33.5% to 77.8%.
+Project Website: https://mem-ttt.github.io/
+Correspondence: zhijied@sjtu.edu.cn
+1
+Introduction
+Pretrained vision-language-action (VLA) policies [4, 5, 6, 18, 26, 38, 66, 67] and action-chunking visuomotor
+models [11, 33, 65] bring strong visual grounding and motor priors to robotic manipulation, yet they condition
+primarily on the current observation or a short observation window. In everyday tasks, decisive cues regularly
+vanish before execution: blocks are covered by cups, a reference object is sealed inside a box, or an action
+depends on how many times a finger has already pressed a button [9, 12]. Bridging these perceptual gaps
+requires an episodic memory that retains long-horizon interaction history while preserving the simple fine-
+tuning workflow of pretrained VLAs. Existing memory extensions either attend over growing history-token
+caches whose cost scales with horizon length [17, 57], depend on subtask annotations, VLM subgoal plan-
+ners, or scored top-k keyframes [9, 47, 54], or construct specialized spatial and perceptual-cognitive memory
+banks [14, 45].
+Test-time training (TTT) stores sequential observations in fast weights updated via online gradient
+steps [52].
+Robotic formulations train memory through action supervision, using truncated backpropa-
+gation in RoboTTT [23] or alternating memory and policy updates in T2Mem [34], without an explicit
+historical-recall objective.
+This motivates examining write-chain sensitivity, retention, and the cost of
+1
+arXiv:2611.35793v1  [cs.RO]  26 Nov 2026
+
+
+[PDF page 2]
+…
+π0.5
+GR00T N1.7
+write 1
+write 2
+write 3
+write 4
++56.5
++16.4
++44.3
+7.1×
+(a) Memory across an episode
+seen
+covering
+hidden
+0
+100
+200
+300
+400
+500
+600
+step
+Recall red position
+Short-4
+Long-16
+Long-64
+Earlier observations
+summaries mt
+simulation
+real robot
+(b) Four-write retention
++
++
++
+=
+W4 −W0
+−62%
+−65%
+−74%
+−72%
+loss at W0
+loss at W4
+(c) VLA integration
+(d) Success and training cost
+Success (%)
+23.4
+79.9
+RMBench
+dev
+18.3
+34.7
+RoboMME
+test
+33.5
+77.8
+Real
+4-task avg.
+Step time (s)
+0.174
+Cached
+27.5 GiB
+1.230
+Joint
+42.6 GiB
+No mem.
+Mem-TTT
+Joint
+memory
+target seen
+matched
+ot
+VLM
+frozen
+action expert
+fine-tuned
+at
+summaries
+VL tokens
+action
+Mem-TTT
+visual + action
+α
+Figure 1 Mem-TTT turns test-time training into a plug-in multimodal memory bank for pretrained
+VLAs. (a) Short observation segments are written into fast weights and recursively merged into multi-scale summaries
+mt (Short-4, Long-16, Long-64), recovering occluded cues in simulation and on hardware. (b) Four gradient writes
+accumulate into W4 −W0, shown via 8 × 8 fast-weight increments at top, while reducing key–value association loss
+across all four writes at bottom. (c) Adapters attach visual and action memory streams to diverse VLAs such as
+GR00T N1.7 and π0.5 with the VLM frozen. (d) Task success gains and Stage-3 GR00T policy-step cost: cached
+causal training cuts step time by 7.1× and peak GPU memory by 35.5% versus joint memory–policy backpropagation
+(section 5.4).
+sequential memory replay (section 3). To overcome this entanglement, we introduce Mem-TTT, which uses
+decoupled recall supervision on raw demonstrations to build a hierarchically compressed, causally cacheable
+multimodal memory interface for pretrained VLAs (figure 1).
+In Mem-TTT, bounded four-write Short encoders and position-aligned recursive Long merges summarize
+recent cues and extended visual and action histories within logarithmic update depth, with fixed spatial
+anchor queries decoupling storage from policy readout. Rather than relying on outer action gradients, external
+teacher models, or memory-specific annotations, slow parameters are trained purely by querying summaries
+at past timestamps to recall frozen-VLM features and executed action chunks from raw trajectories. Freezing
+this recall-trained bank turns online memory into a deterministic causal operator: demonstrations are cached
+once offline, enabling 7.1× faster shuffled-minibatch policy steps at 64 writes and avoiding joint-BPTT
+memory overflow at batch 256 through near-zero-initialized gated adapters (section 4).
+Plugged into pretrained VLAs across two simulation benchmarks and a bimanual robot with dual 7-DoF arms
+and high-DoF five-finger dexterous hands, Mem-TTT lifts GR00T N1.7 on RMBench from 23.4% to 79.9%,
+improves π0.5 on RoboMME from 18.3% to 34.7% to surpass the benchmark’s end-to-end TTT baseline by
+12.7 points, and raises real-robot success by 25–55 percentage points across four memory-dependent tasks.
+Our contributions are:
+• Hierarchically compressed multimodal TTT bank:
+Bounded Short fast-weight encoders and
+position-aligned recursive Long merges that capture short- and long-horizon visual and action histories
+within logarithmic depth, grounded in our sensitivity diagnostics of fast-weight writers (sections 3 and 4.1).
+• Decoupled recall training and causal caching: Self-supervised timestamped recall on raw demon-
+strations—without external teacher models or memory-specific annotations—unlocking exact offline causal
+caching and 7.1× faster shuffled-minibatch policy optimization steps (sections 4.2 and 4.3).
+• Plug-and-play VLA memory interface: Near-zero-initialized gated adapters conditioning GR00T N1.7
+and π0.5 on multi-scale visual and action summaries, validated across simulation, online interventions, and
+bimanual five-finger dexterous hardware (section 5).
+2
+
+
+[PDF page 3]
+2
+Related Work
+Generalist VLAs and episodic robot memory.
+Action-chunking [65] and diffusion-based visuomotor poli-
+cies [11, 33] and pretrained VLAs [4, 5, 6, 18, 26, 27, 38, 66, 67] achieve strong short-horizon control,
+with modular implementations in frameworks such as StarVLA [48].
+RMBench and RoboMME expose
+sharp failures under visual occlusion, event counting, and delayed reference [9, 12]. To incorporate history,
+context-extension policies attend over cached past tokens [17, 57], condensed multi-frame latents [21], or
+event-selected visual keyframes [60]. Hierarchical approaches summarize long histories using language mem-
+ory [54], retrieved keyframes for subtask planning [47], stored subtask outcomes [9], or latents trained with
+semantic QA and keyframe reconstruction [64]. HiMem-WAM learns high-level skill latents with discovered
+boundary pseudo-labels [50], while other architectures maintain spatial, recurrent, or associative memory
+states [7, 14, 15, 39, 45, 55]. The plug-in module OnEvoMemory [10] adds external memory banks to frozen
+VLAs through gated adapters and refines them with online rollout outcomes; our hierarchical fast-weight
+bank learns entirely from offline demonstrations. Closer to our work, RoboTTT embeds TTT layers inside
+DiT blocks trained with truncated backpropagation through time [23]; TaskAnchor constructs temporary
+fast weights from visual history and separately predicts milestone-supervised task states [32]; and concurrent
+T2Mem alternates action-supervised memory learning with policy updates including VLM LoRA adapta-
+tion [34]. Mem-TTT decouples multimodal TTT writers from policy optimization through self-supervised
+timestamped recall of frozen-VLM features and executed actions, without auxiliary annotations or action-
+gradient unrolling.
+Fast-weight sequence models and decoupled optimization.
+Fast-weight networks, linear-attention
+transformers, and selective state-space models compress sequential history into fixed-size associative or
+recurrent states [2, 13, 19, 22, 25, 42, 43]. Building on self-supervised test-time training [51, 52, 59], re-
+cent sequence architectures introduce delta-rule updates, chunkwise parallelism, and locally optimal inner
+solvers [3, 29, 31, 46, 58, 61, 62, 63]. Basic TTT layers answer current-token queries directly from the evolving
+fast weights that store history [52]; TNT combines global/local memories with periodic resets [29]. Our bank
+probes bounded four-write states into explicit summary tokens for separate policy readout, then recursively
+merges them with a Long writer shared across scales. Differentiating outer objectives through long inner-
+update chains, as in meta-learning [16], can suffer from recurrent and meta-gradient instability [1, 35, 36, 40].
+Truncated backpropagation reduces memory use but limits long-range credit assignment and introduces
+gradient bias [44, 53]; persistent evolution strategies correct truncation bias in ES estimates [56]. Replayed
+recurrent states can become stale as parameters change [24]. Inspired by decoupled representation learning
+in control [20, 49, 57], freezing recall-trained TTT writers yields exact offline causal caches without unrolled
+policy backpropagation.
+3
+Preliminaries
+Robotic TTT policies augment pretrained VLAs with fast-weight memory [23, 34].
+Consider a VLA
+πϕ(at:t+Ha | I, ot, st)—predicting an Ha-step action chunk from language instruction I, observation ot, and
+proprioceptive state st—and a fast-weight network fWt initialized at slow parameters W0 over an episode
+of write inputs x1, . . . , xT . At each step t, Wt takes an online gradient update of step size η > 0 on a local
+association loss ℓt with projections (θK, θV , θQ) before outputting zt under the outer action loss Lact:
+Wt = Wt−1 −η∇W ℓt(Wt−1),
+ℓt(W) = 1
+2∥fW (θKxt) −θV xt∥2
+2,
+zt = fWt(θQxt).
+(1)
+Although per-step inference cost is constant, motivating diagnostics on manipulation trajectories highlight
+three structural bottlenecks when coupling one flat chain W0→T end to end with Lact (figure 2), with proofs
+in the appendix.
+3
+
+
+[PDF page 4]
+2
+3
+5
+10
+ηλmax(Ht) of one write
+0
+50
+100
+write states
+bound = 2
+median ‖I−ηHt‖2:
+1.8–2.9 / 3.9–5.6
+(a) Learned writes take large steps
+RMBench
+RoboMME
+1
+2
+4
+8
+16
+32
+64
+128
+writes into one fast state T
+100
+102
+104
+106
+σmax(∂WT/∂W0)
+K ≤4
+(b) Unrolled write-chain sensitivity
+0.5×η
+1×η
+2×η
+4×η
+4
+8
+16
+32
+64
+128
+writes in a flat chain T
+0
+50
+100
+% of W0 error
+early-frame
+recall error
+(c) Flat unroll overwrites queries
+0
+2
+4
+6
+SNR
+W0-grad. SNR
+0
+¼
+½
+1
+2
+4
+8
+test-time step size (× trained η)
+10−2
+10−1
+100
+recall MSE (bars)
+(d) Memory lives in the test-time write
+0
+50
+100
+top-1 (%)
+Self-sup.
+recall
+Action
++recall
+Action
+only
+Untrained
+writer
+0
+5
+10
+15
+20
+25
+retrieval top-1 (%)
+16.8±1.7
+14.4±1.3
+5.2±0.5
+7.2±0.1
+(e) Recall vs. action supervision
+8
+16
+32
+64
+decisions per training sample L
+2
+4
+8
+16
+32
+64
+effective samples
+independent ref.
+contiguous windows
+(f) Correlated prefix gradients
+Figure 2 Empirical and theoretical diagnostics motivating hierarchical recall-supervised TTT. (a) Assim-
+ilating visual events in a single gradient step on RMBench and RoboMME exhibits learned curvature ηλmax(Ht) > 2,
+exceeding the dashed quadratic contraction bound. (b) Extrapolating a four-write fast state across T = 128 writes
+on RMBench compounds ∥∂WT /∂W0∥2 (shading: T ≤4; crosses: nonfinite or > 106 at scaled step sizes). (c) Across
+extended flat chains, early-event recall error at fixed readout queries (solid, 10th–90th percentile band) rises above the
+unwritten W0 baseline as W0-gradient SNR (dashed) drops. (d) Scaling test-time step size η confirms that retained
+content resides in online gradient writes at 1 × η (within-batch top-1 retrieval) and vanishes at 0 × η. (e) Under equal-
+budget training across three seeds on a 512-window candidate pool, direct self-supervised recall yields 3.2× higher
+top-1 retrieval than action-proxy supervision. (f) Correlation-adjusted effective sample size in contiguous trajectory
+prefixes lags the independent reference due to temporal gradient correlation.
+3.1
+Write-chain sensitivity and tree depth
+Differentiating equation (1) with respect to Wt−1 for fixed inputs and step size η > 0 gives per-step Jacobian
+Jt = I −ηHt, where I is the identity and the symmetric Hessian Ht = ∇2
+W ℓt(Wt−1) has eigenvalues {λi(Ht)}
+with maximum λmax(Ht) [35]:
+Proposition 1 (Write-chain sensitivity). For differentiable gradient writes with fixed inputs and step size η,
+∂WT
+∂W0
+= JT · · · J1,
+
+
+
+
+∂WT
+∂W0
+
+
+
+
+2
+≤
+T
+Y
+t=1
+ρt,
+ρt = max
+i
+|1 −ηλi(Ht)|.
+(2)
+Assimilating brief pre-occlusion cues in a single gradient step favors large inner updates rather than slow
+running averages.
+Empirically, fast-weight MLP writers fitted to visual streams on RMBench [9] and
+RoboMME [12] operate in a large-step regime where median curvature ηλmax(Ht) exceeds 2, yielding step
+norms ∥Jt∥2 > 1.8 (figure 2a). While subspace cancellations keep K ≤4 windows well-conditioned, extrapo-
+lating the same four-write state across T = 128 writes with cycled slot indices raises median ∥∂WT /∂W0∥2 to
+21.4 on RMBench and 159.5 on RoboMME, cuts W0-gradient SNR by 3.6×, and overwrites the fixed readout
+probes until early-event recall error exceeds the unwritten W0 baseline (figure 2b,c). Resetting each state
+after a bounded budget K to emit an explicit summary r = R(WK) and recursively merging K children
+across d = logK T levels bounds update depth logarithmically:
+Proposition 2 (Depth and event-to-root gain). In a completed K-ary tree spanning T = Kd events with
+at most K writes per node, any event-to-root path crosses at most Kd = K logK T inner updates. If state-
+update, write-input, and readout Jacobians have spectral norms bounded by ρ ≥1, b > 0, and a > 0 at
+4
+
+
+[PDF page 5]
+the evaluated inputs, then holding other inputs and slow parameters fixed, the unique path from xi to root
+summary rroot satisfies
+
+
+
+
+∂rroot
+∂xi
+
+
+
+
+2
+≤(abρK−1)d = T logK(abρK−1).
+(3)
+3.2
+Outer objectives for historical recall
+Short tree depth alone does not ensure retention: recursive K-ary averaging gives ∥∂rroot/∂xi∥2 = 1/T
+while erasing temporal order. Retention instead hinges on the outer objective supervising (W0, θK,V,Q, η).
+Under Lact, gradients target immediate motor error rather than past scene content and exhibit near-zero
+cosine similarity of −0.001 to 0.006 with historical feature-recall gradients on Short tokens.
+Across four
+outer objectives trained at equal budget over three seeds on a 512-window candidate pool (figure 2e), an
+action-prediction proxy reaches only 5.2% top-1 retrieval versus 7.2% for an untrained writer, whereas outer-
+loop recall supervision—querying summaries by timestamp to recover past window features—reaches 16.8%.
+Scaling test-time step size further verifies that recalled content lives in the online writes: MSE rises from
+0.079 with ≈58% within-batch retrieval at 1 × η to 1.173 at 0 × η (figure 2d).
+3.3
+Prefix correlation and causal caching
+Backpropagating Lact through online writes requires sequential prefix replay, increasing activation memory
+and step latency. Across 32 consecutive decisions, gradient correlation corresponds to 9.3–27.3 effective sam-
+ples, compared with 32 for independent decisions (figure 2f). Decoupling memory learning from Lact removes
+this coupling: once recall-trained writers are frozen at θ∗, online memory becomes a deterministic causal
+operator mξt = Φθ∗(hξ,<t) over past trajectory history hξ,<t under a strict read-before-write boundary. Pre-
+computing mξt once offline therefore yields the exact same memory tensors, losses ℓcache
+B
+(ϕ; ϵ) = ℓreplay
+B
+(ϕ; ϵ),
+and policy gradients as online replay for every minibatch B, enabling fast globally shuffled VLA fine-tuning
+without TTT backpropagation.
+4
+Method
+Guided by section 3, Mem-TTT reformulates test-time training into a decoupled multimodal memory bank
+mt = Φθ∗(h<t) for pretrained VLAs πϕ(at:t+Ha | I, ot, st, mt), as overviewed in figure 3 with full specifications
+in the appendix.
+4.1
+Recursive TTT memory bank
+Memory writes occur every ∆w control steps at event index j under a strict read-before-write rule so mt
+reflects only past events j < t/∆w. Reusing scene tokens from the VLA’s frozen VLM without an external
+vision encoder, the visual stream average-pools camera patch tokens onto a spatial grid of M cells zj,p ∈Rdvl
+and projects each cell via A ∈Rn×dvl, LayerNorm, and a learned spatial anchor qp ∈Rn:
+xj,p = LN(Azj,p) + qp ∈Rn,
+p ∈{1, . . . , M}.
+(4)
+In parallel, an action stream projects the normalized command chunk ¯aj executed since write j −1 and
+modulates it with pooled visual context via a sigmoid-gated MLP to form motor write tokens xa
+j,p ∈Rna. The
+visual Short writer is a two-layer fast-weight MLP fW (x) = W2 GELU(W1x + b1) + b2 of width n →4n →n
+initialized at W (0) = W0, with an identical na →4na →na writer for actions. Over K consecutive events
+k ∈{0, . . . , K −1} with slot embeddings uk ∈Rn and exj,p = xj,p + uk, W (k) takes K gradient writes across
+all M cells:
+W (k+1) = W (k) −η∇W ℓ(W (k); exj),
+ℓ(W; exj) =
+1
+Mn
+M
+X
+p=1
+∥fW (θKexj,p) −θV exj,p∥2
+2.
+(5)
+5
+
+
+[PDF page 6]
+fW4(θQq)
+Recall decoder
+D(m, τ)
+Recall query
+past write τ
+Visual recall
+Recalled
+vs.
+fW4(θQq)
+Recall decoder
+D(m, τ)
+Recall query
+past write τ
+Action recall
+Recalled
+vs.
+xj −3
+xj −2
+xj −1
+xj
+xj −3
+xj −2
+xj −1
+xj
+LS
+LA
+α
+α
+(a) Recall training
+Recall supervision
+τ
+W0
+W1
+W4
+memory m
+16 tokens
+spatial q
+median
+Backpropagate recall loss through 4 writes
+W0
+W1
+W4
+memory m
+16 tokens
+action
+visual
+Executed chunk at τ
+Frozen caches
+VL tokens
+Short
+Short nodes
+Long
+summaries mt
+VLA
+(b) Inference
+ot
+VLM
+16 spatial tokens
+commands
+enc.
+4
+3
+2
+1
+fresh W0
+4
+3
+2
+1
+Short (K = 4)
+S4
+L16
+L64
+S4
+L16
+L64
+Long hierarchy
+summaries mt
+DiT
+×8
+cross-attn
+text+summaries
+FFN
+self-attn
+actions
+FFN
+cross-attn
+image
+FFN
+self-attn
+actions
+FFN
+text
+image
+action
+memory
+1
+2
+3
+1
+2
+3
+Target
+Target
+Figure 3 Recall-supervised memory training and online hierarchical inference (illustrated for budget K = 4
+and M = 16 spatial tokens). (a) K gradient writes produce fast weights WK, probed by spatial anchors q into an
+M-token summary m. Training-only decoders query m at past write τ to recall median frozen-VLM features (LS) or
+executed command chunks (LA) across three sequential cached stages, and are discarded at deployment. (b) Online,
+staggered Short states and position-aligned recursive Long merges (S4, L16, L64) supply multi-scale multimodal
+memory mt to the VLA through gated adapters.
+Sharing W across cells captures cross-region context within the window; after K writes, spatial anchors qp
+probe W (K) into an explicit summary mS decoupled from policy queries:
+mS
+p = fW (K)(θQqp),
+mS ∈RM×n.
+(6)
+Online, K staggered fast states started at j0 ∈{j −K + 1, . . . , j} keep the latest K-write summary readable,
+while non-overlapping blocks starting at j0 ≡0 mod K enter the Long hierarchy (Proposition 2). A shared
+Long merge writer recursively folds K contiguous equal-span child summaries (c1, . . . , cK) into a parent
+summary mL ∈RM×n across spans w = Kd at tree depths d ≥1 (figure 3b). Visual merging acts position-
+wise at each cell p: child tokens ci,p are projected via a two-layer MLP to inner width nL, summed with
+sinusoidal child-index, span, and depth features Time(i, w, d) plus anchor qL
+p , written via K multi-head
+gradient steps of equation (5) into an independent per-cell fast-weight MLP initialized at W L
+0 , and linearly
+projected back to Rn:
+vi,p = Project(ci,p) + Time(i, w, d) + qL
+p ,
+mL
+p = Readp
+ Write(vK,p) ◦· · · ◦Write(v1,p)[W L
+0 ]
+
+.
+(7)
+Independent per-cell states yield a block-diagonal merge Jacobian with ∂mL
+p/∂Cq = 0 for p̸ = q across
+Cq = (c1,q, . . . , cK,q), preserving spatial alignment while compressing KdM tokens into M root tokens; the
+action stream applies the same K-ary merge at width na. During execution, a Lazy frontier schedule keeps
+recent summaries at fine temporal resolution and merges the oldest aligned group of K siblings on demand
+once active Long slots exceed target budget BL (section 5.4).
+6
+
+
+[PDF page 7]
+4.2
+Self-supervised recall training
+Both streams are trained via self-supervised recall without policy gradients or subtask annotations (figure 3a).
+Offline visual targets apply a (2r+1)-write centered median ¯zj,p = medj+r
+i=j−r zi,p, where r = 0 recovers single-
+frame VLM features (section 5.3), followed by training-split standardization with (µ, σ), centering bc, shared
+PCA U ∈Rdvl×ny, and whitening sy:
+yj,p = diag(sy)−1U ⊤
+diag(σ)−1(¯zj,p −µ) −bc
+
+∈Rny,
+(8)
+where j + r is accessed only offline when constructing training targets, while online writes use i ≤j. In
+Stage 1, a cross-attention decoder DS(mS, τ, p) queries visual mS at slot τ ∈{0, . . . , K −1} and cell p to
+predict yτ,p and within-window change ∆τyτ,p = yτ,p −1
+K
+PK−1
+τ ′=0 yτ ′,p weighted by β > 0:
+LS = Eτ,p
+
+
+DS(mS, τ, p) −yτ,p
+
+
+2
+2
++ β Eτ,p
+
+
+∆τDS(mS, τ, p) −∆τyτ,p
+
+
+2
+2,
+(9)
+while an analogous action objective LA decodes executed chunks ¯aτ and ∆τ¯aτ from the action Short summary.
+In Stage 2, with Short writers frozen, Long merge writers unroll across episode blocks without detaching
+children under
+LL = Lrecon + Lalign + Lhist,
+(10)
+where each term averages MSE across cells, channels, and queried timestamps, as detailed in the appendix:
+Lrecon sums child-token reconstruction via DL(mL, i) and 8-query recursive recall through DL →DS; Lalign
+aligns the leading ny channels of parent, projected-child, and span-64 decoded tokens to span-mean targets;
+and Lhist supervises recall across 1/4 . . . 4/4 episode prefix frontiers. Discarded at deployment, (DS, DL) also
+render compressed Long nodes directly inspectable.
+4.3
+Causal caching and VLA adaptation
+In Stage 3, freezing both recall-trained writers at θ∗lets us causally replay every demonstration ξ once under
+the read-before-write rule to cache mξt on disk, enabling flow-matching fine-tuning [5, 30] on globally shuffled
+decision minibatches with zero TTT backpropagation. Each summary token receives continuous age, span,
+and depth features and enters the frozen-VLM policy via near-zero-initialized gates [12, 23] (figure 3b). In
+GR00T N1.7 [37], built on the GR00T N1 architecture [38], projected visual and action summaries append
+to cross-attention keys and values in periodic DiT blocks [41] with attention-logit bias log | tanh α|, whose
+attention weight | tanh α| starts near zero at α0 > 0. In π0.5, modulator cross-attention [12] in each Gemma
+action-expert block predicts pre-FFN RMSNorm scale and shift residuals gated by tanh g from g0 = 0. Only
+the action expert and memory adapters are updated during policy fine-tuning, while fast weights W adapt
+online at test time.
+5
+Experiments
+We evaluate Mem-TTT across two simulation suites, online write interventions, retrained component and
+target-window ablations, bimanual dexterous hardware, and system profiling, with full per-task tables in the
+appendix.
+5.1
+Benchmarks and experimental setup
+We set write budget and merge arity K = 4 across Short-4 (S4), Long-16 (L16), and Long-64 (L64), with
+Long slot budget BL = 12 so each read supplies at most 1 + BL = 13 active nodes, or up to 208 visual and
+208 action tokens. Camera grids of 8 × 8 in π0.5 and 8 × 10 in GR00T with dvl = 2048 are average-pooled to
+M = 16 cells on a 4 × 4 layout, using widths n = 256, nL = 512, and na = 128, along with ny = 128 PCA
+channels over 2r + 1 = 13 writes for r = 6 and β = 4. Memory writes occur every ∆w = 5 steps in simulation
+and every 40-step chunk on hardware, entering every fourth GR00T DiT block across 8 of 32 blocks in
+7
+
+
+[PDF page 8]
+simulation and 4 of 16 on hardware from α0 = 10−3, and π0.5 expert blocks from g0 = 0. On RMBench [9],
+spanning nine RoboTwin [8] tasks with 50 demonstrations each, we fine-tune a shared 50k-step GR00T N1.7
+base per task for 40k steps at batch 256 and evaluate the final checkpoint on 900 fixed episodes plus 1,800
+trials across two held-out official scene splits. On RoboMME [12], covering 1,600 demonstrations across 16
+tasks in four suites, we train a single multi-task π0.5 policy with the VLM frozen from the released 80k-step
+MME-VLA base for 40k steps at batch 256, evaluating 2,400 test and 800 validation rollouts across three
+50-episode cohorts per task. Matched No-memory baselines share identical initialization, data, normalization,
+and 40k-step budgets without adapters.
+5.2
+Main results across VLA backbones
+Under the matched GR00T N1.7 protocol in table 1, Mem-TTT lifts success from 23.4% to 79.9±1.3% across
+three independent training runs without the subtask, termination, or QA annotations required by †-marked
+methods, also standing above all published cross-backbone reference scores. When containers cover objects
+or identical blocks are swapped mid-episode, the memoryless policy faces ambiguous post-occlusion scenes
+and Short-only TTT at 30.1% forgets once cues leave its four-write window; by contrast, Mem-TTT reaches
+at least 98% on six occlusion, rearrangement, and ranking tasks while leading all matched baselines on Swap
+T and 10-stage Press Button, whereas all matched 50-demonstration GR00T variants remain at or below 3%
+on multi-distractor Observe & Pickup. Evaluation on RMBench’s two held-out official scene splits further
+reaches 79.5% over 1,800 unseen trials.
+Table 1 RMBench success rates (%). Upper block: published cross-backbone results [9, 21, 50, 55, 60, 64] (†:
+auxiliary subtask, termination, or QA supervision; underline: best prior average; QwenOFT and EventVLA averages
+recomputed from listed task scores in [60]). Lower block: matched GR00T N1.7 comparison over 100 fixed evaluation
+trials per task (♦Mem-TTT: mean over three runs, ±1.3%; bold: strictly best matched score).
+Method
+Battery Ranking
+Cover
+Observe
+Press
+PutBack Rearr.
+SwapT
+SwapB
+Avg.↑
+Published cross-backbone results
+DP [11]
+10
+10
+0
+1
+0
+0
+0
+20
+11
+5.8
+ACT [65]
+19
+0
+0
+1
+0
+0
+29
+2
+2
+5.9
+π0.5 [4]
+16
+6
+0
+9
+0
+11
+13
+15
+24
+10.4
+X-VLA [66]
+26
+1
+2
+9
+0
+18
+13
+3
+16
+9.8
+QwenOFT [48]
+14
+37
+0
+0
+0
+0
+0
+0
+0
+5.7
+MemER† [47]
+27
+0
+6
+7
+0
+0
+17
+7
+14
+8.7
+MemoryVLA [45]
+25
+12
+40
+0
+0
+50
+22
+9
+17
+19.4
+CondenseVLA [21]
+15
+13
+22
+12
+0
+46
+39
+12
+35
+21.6
+HiMem-WAM [50]
+28
+24
+19
+28
+8
+32
+33
+27
+38
+26.3
+Mem-0† [9]
+28
+18
+68
+4
+0
+90
+89
+14
+67
+42.0
+Mem4Act† [64]
+29
+26
+100
+22
+10
+100
+99
+63
+100
+61.0
+ReCAT [55]
+43
+99
+50
+4
+6
+100
+96
+64
+100
+62.4
+EventVLA (VA only) [60]
+35
+81
+97
+21
+3
+95
+96
+87
+96
+67.9
+Matched GR00T N1.7 comparison
+No memory
+68
+44
+6
+3
+2
+26
+46
+7
+9
+23.4
+Short-only TTT (K=4)
+97
+49
+21
+1
+3
+22
+53
+11
+14
+30.1
+♦Mem-TTT
+99
+100
+98
+3
+38
+100
+100
+83
+98
+79.9
+On RoboMME [12], table 2 compares Mem-TTT against published perceptual buffers and recurrent/TTT
+baselines on π0.5. Perceptual buffers such as FrameSamp-Modul sample 32 max-pooled 4 × 4 grids totaling
+512 tokens from an episode-wide frame pool and fine-tune the VLM over 80k steps at batch 64; they excel on
+Imitation at 51.4% versus 19.7%, where replaying demonstration videos favors retaining 32 distinct frames
+over folding windows recursively. Unfrozen-VLM recurrent/TTT baselines reach 20.2–22.4% over 80k steps
+at batch 16, whereas causal caching enables 40k-step batch-256 adaptation with the VLM frozen: on the same
+modulator interface, Mem-TTT reaches 34.7%, up from 18.3% without memory and 22.0% with TTT-Modul,
+reaching 28.7% on Permanence and surpassing TokenDrop-Modul on Counting at 60.2% versus 52.3%.
+8
+
+
+[PDF page 9]
+Table 2 RoboMME test success rates (%) on π0.5 across the four benchmark suites over 2,400 evaluation rollouts.
+Upper blocks report published perceptual-buffer and recurrent/TTT baselines [12]; the lower block compares matched
+frozen-VLM policies (bold: best in matched block).
+Method
+Counting
+Permanence
+Reference
+Imitation
+Avg.↑
+Published perceptual-buffer baselines [12]
+TokenDrop (Modul) [12]
+52.3
+26.8
+34.7
+38.3
+38.0
+FrameSamp (Modul) [12]
+65.2
+25.1
+36.3
+51.4
+44.5
+Published recurrent and TTT baselines [12]
+RMT (Modul) [7]
+34.1
+15.8
+21.1
+9.7
+20.2
+TTT (Modul) [52, 63]
+34.5
+22.2
+20.4
+10.7
+22.0
+TTT (Context) [52, 63]
+36.1
+21.4
+22.0
+9.7
+22.3
+TTT (Expert) [52, 63]
+36.0
+23.0
+19.7
+10.8
+22.4
+Matched frozen-VLM π0.5 comparison
+No memory
+28.0
+19.3
+16.5
+9.3
+18.3
+Short-only TTT (K=4)
+30.0
+23.8
+23.2
+12.8
+22.5
+♦Mem-TTT
+60.2
+28.7
+30.2
+19.7
+34.7
+Dual-arm dexterous manipulation
+No Memory
+Mem-TTT
+Success rate (%)
+(a)
+Rearrange
+Blocks
+Initial arrangement
+Rearrange
+Final arrangement
+35%
+90%
+(b)
+Match
+Object
+Target revealed
+Target occluded
+Matched placement
+30%
+85%
+(c)
+Press
+Button
+Target counts
+Fingertip press
+Final state
+8.9%
+51.1%
+(d)
+Wipe
+Bowl
+Stains visible
+Stabilize + wipe
+Bowl revealed
+60%
+85%
+0
+50
+100
+Figure 4 Bimanual manipulation on a dual-arm robot with five-finger dexterous hands. Rollout sequences
+for (a) spatial block rearrangement, (b) occluded object-identity matching, (c) counted finger button presses, and
+(d) coordinated bowl stabilization and wiping. Right: per-method success rates and two-sided 95% binomial Wilson
+score intervals over n = 20, 20, 45, 20 trials per method for (a)–(d).
+5.3
+Memory interventions and ablations
+Intervening on the trained checkpoints at deployment without retraining confirms active reliance on online
+memory (table 3). Zeroing summaries or disabling online writes with η = 0 feeds constant W0 readouts
+that shift adapter inputs out of distribution and collapse success, while freezing either visual or action writes
+causes sharp drops across both backbones. Critically, substituting in-distribution summaries recorded from
+an unrelated episode does not cause erratic motion; instead, the policy executes smooth grasps or button
+sequences toward that episode’s remembered target or count, consistent with offline probing where one 16-
+token Long-64 root on Cover Blocks reconstructs 64-write 4 × 4 grids at 0.050 MSE versus 0.132 for an
+unrelated episode.
+9
+
+
+[PDF page 10]
+Table 3 Deployment interventions without retraining (%) on the default reference Mem-TTT checkpoints
+(900 RMBench episodes; 2,400 RoboMME test rollouts).
+Backbone
+GR00T N1.7
+π0.5
+Inference condition
+RMBench
+RoboMME
+♦Normal online Mem-TTT
+79.1
+34.7
+Freeze visual writes
+17.8
+21.5
+Freeze action writes
+21.7
+19.4
+Zeroed summaries
+0.4
+15.5
+Unrelated episode
+25.6
+11.9
+All writes off (η = 0)
+0.8
+13.2
+Retraining 40k-step policies from scratch clarifies each component’s role in figure 5a, with RoboMME break-
+downs in the appendix. Retaining only the visual branch drives gains on occluded layout and identity tasks
+such as Cover Blocks, Permanence, and Reference, whereas the action branch, which fuses pooled visual
+context with executed commands, leads when visual states alias across repetitive motions on Press Button
+and RoboMME Counting. Short-only TTT with K = 4 improves over No memory on short-horizon cues
+such as StopCube and VideoRepick, yet lags full Mem-TTT once decisive events recede beyond four writes as
+in SwingXtimes. Across target windows in figure 5b, single-write direct VLM targets with r = 0 reach 78.7%
+on RMBench and 34.2% on RoboMME alongside 79.1% and 34.7% for 13-write targets, showing that nearly
+the full performance gain persists without temporal median smoothing.
+(b) Median-window length
+SR (%)
+writes
+t −6
+t −3
+t
+t + 3
+t + 6
+yt
+1
+direct
+78.7
+7
+median
+76.2
+13
+median
+79.1
+0
+25
+50
+75
+100
+Full Mem-TTT
+79.1
+Visual only
+73.9
+Action only
+70.4
+Short only
+30.1
+No memory
+23.4
+(a)  RMBench components
+Success rate (%)
+Figure 5 RMBench component and target-window ablations paired with the default reference run (79.1%,
+900 episodes per variant). (a) Retrained policies isolating the visual branch, action branch, and Long summaries.
+(b) Retrained policies across 1-write direct, 7-write (±3 median), and 13-write (±6 median, ♦) frozen-VLM targets.
+5.4
+Dexterous hardware and system efficiency
+We validate physical manipulation on a bimanual robot with dual 7-DoF arms, two high-DoF five-finger
+dexterous hands, a head stereo camera, and two wrist fisheye cameras (figure 4). Fast weights reset to W0
+at trial start; online, the policy reads the causal frontier before each 40-step relative joint-angle chunk and
+performs one visual and action write after execution. Across four partially observable tasks with randomized
+object and target placements totaling 105 physical rollouts per method, Mem-TTT lifts unweighted four-task
+mean success by 44.3 percentage points from 33.5% to 77.8% (figure 4), recalling initial mat occupancy across
+10
+
+
+[PDF page 11]
+symmetric intermediate states in Rearrange Blocks, reference-can identity after lid closure in Match Object,
+finger press counts in Press Button, and occluded wiping progress in Wipe Bowl.
+System profiling confirms lightweight training and deployment, with stage-wise GPU hours detailed in the
+appendix. At 64 writes and batch 8 on one H20 GPU, cached Stage-3 steps cut GR00T step time from 1.23 s
+to 0.174 s, achieving a 7.1× speedup and 35.5% lower peak VRAM than joint writer backpropagation while
+enabling batch-256 training where joint BPTT runs out of memory. Online, lazy sibling merging holds total
+dynamic state at 28.5 MiB, 38.8% below eager merging, and lowers historical recall error at 7.86 ms median
+write latency, whereas a 12-slot sliding FIFO window drops early cues and loses 43–60 points on Swap Blocks
+and Cover Blocks.
+6
+Conclusion and Future Work
+We presented Mem-TTT, which reformulates test-time training into a decoupled, self-supervised multimodal
+memory bank, resolving the update-depth, supervision, and prefix-coupling bottlenecks of end-to-end fast-
+weight policies. Combining bounded four-write encoders, position-aligned recursive merges, offline causal
+caching, and near-zero-initialized gated adapters delivers consistent gains across GR00T N1.7 on RMBench,
+π0.5 on RoboMME, and bimanual five-finger dexterous hardware.
+Limitations and future work.
+Our writers are trained per domain on single-camera 4 × 4 grids without
+memory dropout, and folding windows recursively rather than buffering individual frames trades dense motion
+replay such as Imitation for bounded online updates. Extending recall-supervised fast weights to multi-view
+3D slots, memory dropout, and tactile streams is a promising direction.
+LLM Usage Statement
+OpenAI ChatGPT, Anthropic Claude, and Google Gemini assisted with research brainstorming, literature
+exploration, code development and debugging, and manuscript language refinement. The authors reviewed
+and verified all content.
+References
+[1] Antreas Antoniou, Harrison Edwards, and Amos Storkey. How to train your MAML. In International Conference
+on Learning Representations (ICLR), 2019.
+[2] Jimmy Ba, Geoffrey E. Hinton, Volodymyr Mnih, Joel Z. Leibo, and Catalin Ionescu. Using fast weights to
+attend to the recent past. In Advances in Neural Information Processing Systems (NeurIPS), 2016.
+[3] Ali Behrouz, Peilin Zhong, and Vahab Mirrokni. Titans: Learning to memorize at test time. In Advances in
+Neural Information Processing Systems (NeurIPS), 2025.
+[4] Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail, Michael Robert Equi,
+Chelsea Finn, Niccolo Fusai, Manuel Y. Galliker, et al. π0.5: a vision-language-action model with open-world
+generalization. In Conference on Robot Learning (CoRL), 2025.
+[5] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail, Michael Equi, Chelsea Finn, Niccolo Fusai, Lachy
+Groom, Karol Hausman, Brian Ichter, et al. π0: A vision-language-action flow model for general robot control.
+In Robotics: Science and Systems (RSS), 2025.
+[6] Anthony Brohan, Noah Brown, Justice Carbajal, Yevgen Chebotar, Joseph Dabis, Chelsea Finn, Keerthana
+Gopalakrishnan, Karol Hausman, Alex Herzog, Jasmine Hsu, et al. RT-1: Robotics transformer for real-world
+control at scale. In Robotics: Science and Systems (RSS), 2023.
+[7] Aydar Bulatov, Yuri Kuratov, and Mikhail S. Burtsev. Recurrent memory transformer. In Advances in Neural
+Information Processing Systems (NeurIPS), 2022.
+[8] Tianxing Chen, Zanxin Chen, Baijun Chen, Zijian Cai, Yibin Liu, Zixuan Li, Qiwei Liang, Xianliang Lin, Yiheng
+Ge, Zhenyu Gu, et al. RoboTwin 2.0: A scalable data generator and benchmark with strong domain randomization
+for robust bimanual robotic manipulation. In International Conference on Machine Learning (ICML), 2026.
+11
+
+
+[PDF page 12]
+[9] Tianxing Chen, Yuran Wang, Mingleyang Li, Yan Qin, Hao Shi, Zixuan Li, Yifan Hu, Yingsheng Zhang, Kaixuan
+Wang, Yue Chen, Hongcheng Wang, Junjie Wang, Tianhang Yang, Renjing Xu, Ruihai Wu, Yao Mu, Yaodong
+Yang, Hao Dong, and Ping Luo. RMBench: Memory-dependent robotic manipulation benchmark with insights
+into policy design. arXiv preprint arXiv:2603.01229, 2026.
+[10] Zhongxi Chen and Shenqi Zong. OnEvoMemory: Evolving memory through online robot rollouts for pretrained
+robot policies. arXiv preprint arXiv:2608.08749, 2026.
+[11] Cheng Chi, Siyuan Feng, Yilun Du, Zhenjia Xu, Eric Cousineau, Benjamin Burchfiel, and Shuran Song. Diffusion
+policy: Visuomotor policy learning via action diffusion. In Robotics: Science and Systems (RSS), 2023. URL
+https://www.roboticsproceedings.org/rss19/p026.html.
+[12] Yinpei Dai, Hongze Fu, Jayjun Lee, Yuejiang Liu, Haoran Zhang, Jianing Yang, Chelsea Finn, Nima Fazeli, and
+Joyce Chai. RoboMME: Benchmarking and understanding memory for robotic generalist policies. In International
+Conference on Machine Learning (ICML), 2026. URL https://arxiv.org/abs/2603.04639v3.
+[13] Tri Dao and Albert Gu. Transformers are SSMs: Generalized models and efficient algorithms through structured
+state space duality. In International Conference on Machine Learning (ICML), 2024.
+[14] Haoquan Fang, Markus Grotz, Wilbert Pumacay, Yi Ru Wang, Dieter Fox, Ranjay Krishna, and Jiafei Duan.
+SAM2Act: Integrating visual foundation model with a memory architecture for robotic manipulation. In Inter-
+national Conference on Machine Learning (ICML), 2025.
+[15] Kuan Fang, Alexander Toshev, Fei-Fei Li, and Silvio Savarese. Scene memory transformer for embodied agents
+in long-horizon tasks. In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2019.
+[16] Chelsea Finn, Pieter Abbeel, and Sergey Levine.
+Model-agnostic meta-learning for fast adaptation of deep
+networks. In International Conference on Machine Learning (ICML), 2017.
+[17] Yihuai Gao, Jeff Jinyun Liu, Shuang Li, and Shuran Song. Gated memory policy: In-context memorization and
+adaptation. In Conference on Robot Learning (CoRL), 2026.
+[18] Dibya Ghosh, Homer Rich Walke, Karl Pertsch, Kevin Black, Oier Mees, Sudeep Dasari, Joey Hejna, Tobias
+Kreiman, Charles Xu, Jianlan Luo, You Liang Tan, Lawrence Yunliang Chen, Quan Vuong, Ted Xiao, Pannag R.
+Sanketi, Dorsa Sadigh, Chelsea Finn, and Sergey Levine.
+Octo: An open-source generalist robot policy.
+In
+Robotics: Science and Systems (RSS), 2024.
+[19] Albert Gu and Tri Dao. Mamba: Linear-time sequence modeling with selective state spaces. In Conference on
+Language Modeling (COLM), 2024.
+[20] David Ha and Jürgen Schmidhuber. World models. arXiv preprint arXiv:1803.10122, 2018.
+[21] Feiyang Hong, Yujie Wei, Bo Zhao, Xiu Su, Hongxun Yao, and Shuo Yang. CondenseVLA: Learnable history
+condensation for efficient multi-frame VLA. In Advances in Neural Information Processing Systems (NeurIPS),
+2026.
+[22] Kazuki Irie, Imanol Schlag, Róbert Csordás, and Jürgen Schmidhuber. Going beyond linear transformers with
+recurrent fast weight programmers. In Advances in Neural Information Processing Systems (NeurIPS), 2021.
+[23] Yunfan Jiang, Yevgen Chebotar, Ruijie Zheng, Fengyuan Hu, Yunhao Ge, Jimmy Wu, Tianyuan Dai, Scott
+Reed, Fei-Fei Li, Yuke Zhu, and Linxi Fan. RoboTTT: Context scaling for robot policies. In Conference on Robot
+Learning (CoRL), 2026.
+[24] Steven Kapturowski, Georg Ostrovski, John Quan, Rémi Munos, and Will Dabney. Recurrent experience replay
+in distributed reinforcement learning. In International Conference on Learning Representations (ICLR), 2019.
+[25] Angelos Katharopoulos, Apoorv Vyas, Nikolaos Pappas, and François Fleuret. Transformers are RNNs: Fast
+autoregressive transformers with linear attention. In International Conference on Machine Learning (ICML),
+2020.
+[26] Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti, Ted Xiao, Ashwin Balakrishna, Suraj Nair, Rafael Rafailov,
+Ethan Foster, Pannag Sanketi, Quan Vuong, Thomas Kollar, Benjamin Burchfiel, Russ Tedrake, Dorsa Sadigh,
+Sergey Levine, Percy Liang, and Chelsea Finn. OpenVLA: An open-source vision-language-action model. In
+Conference on Robot Learning (CoRL), 2024. URL https://proceedings.mlr.press/v270/kim25c/kim25c.pdf.
+[27] Moo Jin Kim, Chelsea Finn, and Percy Liang. Fine-tuning vision-language-action models: Optimizing speed and
+success. In Robotics: Science and Systems (RSS), 2025.
+[28] Leslie Kish. Survey Sampling. Wiley, 1965.
+[29] Zeman Li, Ali Behrouz, Yuan Deng, Peilin Zhong, Praneeth Kacham, Mahdi Karami, Meisam Razaviyayn, and
+Vahab Mirrokni. TNT: Improving chunkwise training for test-time memorization. In International Conference
+on Learning Representations (ICLR), 2026.
+[30] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching for generative
+12
+
+
+[PDF page 13]
+modeling. In International Conference on Learning Representations (ICLR), 2023.
+[31] Bo Liu, Rui Wang, Lemeng Wu, Yihao Feng, Peter Stone, and Qiang Liu. Longhorn: State space models are
+amortized online learners. In International Conference on Learning Representations (ICLR), 2025.
+[32] Hengyan Liu, Wenlve Zhou, Bo Yue, Yongyi Su, Ruixiang Wang, Zhanqi Zhang, Dekun Lu, Wei Gao, Xiaofen
+Xing, and Kui Jia. TaskAnchor: Grounding task state in reactive VLAs for long-horizon manipulation. arXiv
+preprint arXiv:2609.23580, 2026.
+[33] Songming Liu, Lingxuan Wu, Bangguo Li, Hengkai Tan, Huayu Chen, Zhengyi Wang, Ke Xu, Hang Su, and Jun
+Zhu. RDT-1B: a diffusion foundation model for bimanual manipulation. In International Conference on Learning
+Representations (ICLR), 2025.
+[34] Yize Liu, Huang Huang, Yining Hong, Zijian Du, Zhi Cao, Fei-Fei Li, and Jiajun Wu. T2Mem: Learning test-time
+memory for robotics. arXiv preprint arXiv:2609.36720, 2026.
+[35] Luke Metz, Niru Maheswaranathan, Jeremy Nixon, Daniel Freeman, and Jascha Sohl-Dickstein. Understanding
+and correcting pathologies in the training of learned optimizers. In International Conference on Machine Learning
+(ICML), 2019.
+[36] Luke Metz, C. Daniel Freeman, Samuel S. Schoenholz, and Tal Kachman. Gradients are not all you need. arXiv
+preprint arXiv:2111.05803, 2021.
+[37] NVIDIA. GR00T-N1.7-3B model card, 2026. URL https://huggingface.co/nvidia/GR00T-N1.7-3B. Accessed
+November 17, 2026.
+[38] NVIDIA, Johan Bjorck, Fernando Castañeda, Nikita Cherniadev, Xingye Da, Runyu Ding, Linxi Fan, Yu Fang,
+Dieter Fox, Fengyuan Hu, et al. GR00T N1: An open foundation model for generalist humanoid robots. arXiv
+preprint arXiv:2503.14734, 2025.
+[39] Tej Deep Pala, Navonil Majumder, Bryce Goh, Raphael Yee, Jianfei Yang, Liming Chen, and Soujanya Poria.
+MemBodied: Recurrent associative memory for vision-language-action models. arXiv preprint arXiv:2609.28256,
+2026.
+[40] Razvan Pascanu, Tomas Mikolov, and Yoshua Bengio. On the difficulty of training recurrent neural networks. In
+International Conference on Machine Learning (ICML), 2013.
+[41] William Peebles and Saining Xie. Scalable diffusion models with transformers. In IEEE/CVF International
+Conference on Computer Vision (ICCV), 2023.
+[42] Imanol Schlag, Kazuki Irie, and Jürgen Schmidhuber. Linear transformers are secretly fast weight programmers.
+In International Conference on Machine Learning (ICML), 2021.
+[43] Jürgen Schmidhuber. Learning to control fast-weight memories: An alternative to dynamic recurrent networks.
+Neural Computation, 4(1):131–139, 1992.
+[44] Amirreza Shaban, Ching-An Cheng, Nathan Hatch, and Byron Boots. Truncated back-propagation for bilevel
+optimization. In International Conference on Artificial Intelligence and Statistics (AISTATS), 2019.
+[45] Hao Shi, Bin Xie, Yingfei Liu, Lin Sun, Fengrong Liu, Tiancai Wang, Erjin Zhou, Haoqiang Fan, Xiangyu
+Zhang, and Gao Huang. MemoryVLA: Perceptual-cognitive memory in vision-language-action models for robotic
+manipulation. In International Conference on Learning Representations (ICLR), 2026.
+[46] Julien Siems, Timur Carstensen, Arber Zela, Frank Hutter, Massimiliano Pontil, and Riccardo Grazzi. DeltaProd-
+uct: Improving state-tracking in linear RNNs via householder products.
+In Advances in Neural Information
+Processing Systems (NeurIPS), 2025.
+[47] Ajay Sridhar, Jennifer Pan, Satvik Sharma, and Chelsea Finn.
+Scaling up memory for robotic control via
+experience retrieval. In International Conference on Learning Representations (ICLR), 2026.
+[48] StarVLA Community.
+StarVLA: A Lego-like codebase for vision-language-action model developing.
+arXiv
+preprint arXiv:2604.05014, 2026.
+[49] Adam Stooke, Kimin Lee, Pieter Abbeel, and Michael Laskin. Decoupling representation learning from reinforce-
+ment learning. In International Conference on Machine Learning (ICML), 2021.
+[50] Xiaoquan Sun, Ruijian Zhang, Chen Cao, Yihan Sun, Jiahui Chen, Zetian Xu, Bo Chen, Haijier Chen, Zhen Yang,
+Jiarun Zhu, Yijun Hong, JingZhe Xu, Jingrui Pang, Mingqi Yuan, and Jiayu Chen. HiMem-WAM: Hierarchical
+memory-gated world action models for robotic manipulation. arXiv preprint arXiv:2606.10363, 2026.
+[51] Yu Sun, Xiaolong Wang, Zhuang Liu, John Miller, Alexei Efros, and Moritz Hardt. Test-time training with
+self-supervision for generalization under distribution shifts. In International Conference on Machine Learning
+(ICML), 2020.
+[52] Yu Sun, Xinhao Li, Karan Dalal, Jiarui Xu, Arjun Vikram, Genghan Zhang, Yann Dubois, Xinlei Chen, Xiaolong
+Wang, Sanmi Koyejo, Tatsunori Hashimoto, and Carlos Guestrin. Learning to (learn at test time): RNNs with
+13
+
+
+[PDF page 14]
+expressive hidden states. In International Conference on Machine Learning (ICML), 2025.
+[53] Corentin Tallec and Yann Ollivier.
+Unbiasing truncated backpropagation through time.
+arXiv preprint
+arXiv:1705.08209, 2017.
+[54] Marcel Torne, Karl Pertsch, Homer Walke, Kyle Vedder, Suraj Nair, Brian Ichter, Allen Z. Ren, Haohuan Wang,
+Jiaming Tang, Kyle Stachowicz, Karan Dhabalia, Michael Equi, Quan Vuong, Jost Tobias Springenberg, Sergey
+Levine, Chelsea Finn, and Danny Driess. MEM: Multi-scale embodied memory for vision language action models.
+In Conference on Robot Learning (CoRL), 2026.
+[55] Pankhuri Vanjani, Mostafa Hatab, Can Mizrakli, Vaisakh Shaj, Zhuoyue Li, Moritz Reuss, and Rudolf Lioutikov.
+ReCAT: Remember, count, and time: Structured recurrent memory for robot manipulation.
+arXiv preprint
+arXiv:2609.35200, 2026.
+[56] Paul Vicol, Luke Metz, and Jascha Sohl-Dickstein. Unbiased gradient estimation in unrolled computation graphs
+with persistent evolution strategies. In International Conference on Machine Learning (ICML), 2021.
+[57] Marcel Torne Villasevil, Andy Tang, Yuejiang Liu, and Chelsea Finn. Learning long-context diffusion policies
+via past-token prediction. In Conference on Robot Learning (CoRL), 2025.
+[58] Johannes von Oswald, Nino Scherrer, Seijin Kobayashi, Luca Versari, Songlin Yang, Maximilian Schlegel,
+Kaitlin Maile, Yanick Schimpf, Oliver Sieberling, Alexander Meulemans, Rif A. Saurous, Guillaume La-
+joie,
+Charlotte Frenkel,
+Razvan Pascanu,
+Blaise Agüera y Arcas,
+and João Sacramento.
+MesaNet:
+Sequence
+modeling
+by
+locally
+optimal
+test-time
+training.
+In
+International
+Conference
+on
+Learn-
+ing Representations (ICLR), 2026.
+URL https://proceedings.iclr.cc/paper_files/paper/2026/file/
+2c3d5a4eff20d24390a445762d61bfbb-Paper-Conference.pdf.
+[59] Ke Alexander Wang, Jiaxin Shi, and Emily B. Fox. Test-time regression: a unifying framework for designing
+sequence models with associative memory. Journal of Machine Learning Research (JMLR), 27(169):1–41, 2026.
+[60] Ganlin Yang, Zhangzheng Tu, Yuqiang Yang, Sitong Mao, Junyi Dong, Tianxing Chen, Jiaqi Peng, Jing Xiong,
+Jiafei Cao, Jifeng Dai, Wengang Zhou, Yao Mu, and Tai Wang. EventVLA: Event-driven visual evidence memory
+for long-horizon vision-language-action policies. In Conference on Robot Learning (CoRL), 2026.
+[61] Songlin Yang, Bailin Wang, Yu Zhang, Yikang Shen, and Yoon Kim. Parallelizing linear transformers with the
+delta rule over sequence length. In Advances in Neural Information Processing Systems (NeurIPS), 2024.
+[62] Songlin Yang, Jan Kautz, and Ali Hatamizadeh. Gated delta networks: Improving Mamba2 with delta rule. In
+International Conference on Learning Representations (ICLR), 2025.
+[63] Tianyuan Zhang, Sai Bi, Yicong Hong, Kai Zhang, Fujun Luan, Songlin Yang, Kalyan Sunkavalli, William T.
+Freeman, and Hao Tan. Test-time training done right. In International Conference on Learning Representations
+(ICLR), 2026.
+[64] Yun Zhang, Zhiyu Huang, Tianhui Cai, Chen Tang, Wei Wang, and Jiaqi Ma. Mem4Act: Learning effective
+latent memory for long-horizon robotic manipulation. arXiv preprint arXiv:2610.22323, 2026.
+[65] Tony Z. Zhao, Vikash Kumar, Sergey Levine, and Chelsea Finn. Learning fine-grained bimanual manipulation
+with low-cost hardware. In Robotics: Science and Systems (RSS), 2023.
+[66] Jinliang Zheng, Jianxiong Li, Zhihao Wang, Dongxiu Liu, Xirui Kang, Yuchun Feng, Yinan Zheng, Jiayin Zou,
+Yilun Chen, Jia Zeng, Ya-Qin Zhang, Jiangmiao Pang, Jingjing Liu, Tai Wang, and Xianyuan Zhan. X-VLA: Soft-
+prompted transformer as scalable cross-embodiment vision-language-action model. In International Conference
+on Learning Representations (ICLR), 2026.
+[67] Brianna Zitkovich, Tianhe Yu, Sichun Xu, Peng Xu, Ted Xiao, Fei Xia, Jialin Wu, Paul Wohlhart, Stefan
+Welker, Ayzaan Wahid, et al. RT-2: Vision-language-action models transfer web knowledge to robotic control.
+In Conference on Robot Learning (CoRL), 2023.
+14
+
+
+[PDF page 15]
+Appendix
+This document provides architectural specifications, mathematical proofs, per-task benchmark breakdowns,
+and real-robot and system profiling details supporting the main paper:
+• Section A details module dimensions, causal execution and three-stage training pseudocode (Algo-
+rithms S1 and S2), Stage 2 loss terms, VLA adapter interfaces, and gate dynamics (figure S1).
+• Section B proves the sensitivity, spatial-merge, and temporal-median propositions, visualizes recursive
+Long-64 spatial recall (figure S3), and reports inner-loop, supervision, and action-counting diagnostics
+(figure S2).
+• Section C reports complete per-task results on RMBench [9] and RoboMME [12], covering multi-run
+stability, held-out scene splits, retrained component ablations, target-window widths, and online write
+interventions (figure S4).
+• Section D evaluates matched-visit minibatch ordering, documents the bimanual dexterous hardware
+setup and task protocols (figure S6), and profiles training and online memory overhead (figure S5).
+A
+Architecture, Training, and Gate Dynamics
+Visual and action inputs and offline recall targets.
+Visual memory reuses scene-camera tokens from the
+VLA’s frozen VLM backbone without introducing an external vision encoder. In π0.5 [4], the 8 × 8 front-
+camera grid of 64 tokens is average-pooled in 2 × 2 blocks onto a 4 × 4 grid; in GR00T N1.7 [37], the 80
+head-camera tokens at sequence positions 4 . . . 83, which form an 8 × 10 merged patch grid, are adaptively
+average-pooled to 4 × 4 by pairing adjacent rows and binning columns into [0, 3), [2, 5), [5, 8), and [7, 10).
+Each of the M = 16 spatial cells has dvl = 2,048 input channels. Offline visual targets apply a coordinate-
+wise temporal median over 2r + 1 = 13 writes with r = 6 and boundary replication at episode endpoints,
+standardize channels using training-split statistics (µ, σ), center by bc, project onto a shared ny = 128-D
+PCA basis U across cells that retains 93.0% of variance on RMBench and 96.8% on RoboMME, and whiten
+each component by sy (table S1). The action stream combines the executed command chunk ¯aj with pooled
+visual context to form motor write tokens xa
+j,p, and the Short decoder reconstructs past command chunks
+¯aτ during pretraining. All target statistics are fitted on training demonstrations; at deployment, Mem-TTT
+consumes only online frozen-VLM tokens and executed commands.
+Table S1 Multimodal memory bank specifications. Recall and child decoders (DS, DL) are used only during
+Stage 1 and Stage 2 pretraining and are discarded before deployment.
+Component
+Configuration
+Visual input zj,p
+M×dvl = 16×2048
+Visual Short mS / MLP
+M×n = 16×256, 256→1024→256
+Short budget / anchors
+K = 4 writes / M = 16 anchors qp
+Visual target yj,p
+M×ny = 16×128, 13-write PCA (r=6)
+Visual Long mL / width
+16×256, nL = 512 (8×64 heads)
+Long merge / anchored
+Arity K = 4, leading ny = 128 channels
+Action Short / Long (na)
+16×128, 128→512→128, Long inner 256
+Online execution and three-stage training.
+Algorithms S1 and S2 summarize how we read and write TTT
+fast weights [52] and then train the policy on cached representations, following the cached-feature training
+strategy of prior work [57].
+In Stage 1, probing the updated MLP at the M = 16 spatial anchors qp aligns output token p with grid cell
+p, while the training-only Short decoder DS cross-attends over all M tokens from a time-and-cell query (τ, p)
+with temporal-variation weight β = 4. In Stage 2, the visual Long writer merges four contiguous equal-span
+children {ci}4
+i=1 at span w ∈{16, 64} into mL ∈RM×n without detaching children, and the action branch
+applies the same K = 4 architecture at width na = 128. All Stage 2 terms in LL = Lrecon + Lalign + Lhist
+15
+
+
+[PDF page 16]
+Algorithm S1 Online Causal Read–Write and Hierarchical Merge
+Require: Frozen VLM, VLA πϕ (chunk Ha; inputs I, ot, st), frozen writers (W0, W L
+0 , η, K, ∆w, BL) with anchors
+{qp}M
+p=1 and slots {uk}K−1
+k=0 .
+1: Initialize active windows B, stored Long nodes H, and latest Short m⋆to empty. Set j ←0.
+2: for control step t = 0, 1, . . . do
+3:
+if t mod Ha = 0 then
+▷Causal Read Before Write
+4:
+Form the read frontier F from H (budget BL). Pack mt ←Pack(m⋆, F).
+5:
+Sample action chunk at:t+Ha ∼πϕ(· | I, ot, st, mt)
+6:
+end if
+7:
+Execute at in environment
+8:
+if (t + 1) mod ∆w = 0 then
+▷Scheduled Memory Write
+9:
+Extract M-cell VLM grid zj and executed chunk ¯aj; compute {xj,p}M
+p=1
+▷Eq. (4)
+10:
+Append fresh state (j0=j, k=0, W (0)=W0) to B
+11:
+for each active state (j0, k, W (k)) ∈B do
+12:
+Set exj,p ←xj,p + uk; update W (k+1) ←W (k) −η∇W ℓ(W (k); exj)
+▷Eq. (5)
+13:
+if k + 1 = K then
+▷Completed K = 4 writes
+14:
+Probe summary mS
+p ←fW (K)(θQqp) for p = 1, . . . , M
+▷Eq. (6)
+15:
+Set m⋆←mS and remove this window from B.
+16:
+if j0 ≡0 (mod K) then
+▷Non-overlapping block
+17:
+Push the span-4 block mS to H and merge each aligned quartet into a span-16 node mL
+▷
+Eq. (7)
+18:
+end if
+19:
+else
+20:
+Store (j0, k + 1, W (k+1)) for this window in B.
+21:
+end if
+22:
+end for
+23:
+j ←j + 1
+24:
+end if
+25: end for
+(Eq. (10) of the main paper) are unscaled mean-squared errors normalized across spatial cells, channels,
+queried timestamps, and merged nodes or episodes: (1) Lrecon = Lchild + Lprobe sums child reconstruction
+∥ˆc1:4 −c1:4∥2
+2 averaged over (4, M, n), where ˆci = DL(mL, i) and target c1:4 is detached, together with 8-query
+recursive readout via DL →DS averaged over (8, M, ny); (2) denoting the parent span mean by ¯y and child-
+span means by ¯y(i), Lalign = Lanc + Lin + I[w=64]Ldec sums three coordinate-anchoring terms averaged over
+merged nodes per episode: Lanc anchors mL
+:,1:ny to ¯y over (M, ny) to expose direct span-mean coordinates
+to the policy, Lin aligns live projected child inputs Project(ci):,1:ny to ¯y(i) over (4, M, ny) so inner writes
+share a consistent coordinate frame across depths, and Ldec aligns span-64 decoded children ˆci,:,1:ny to ¯y(i) to
+prevent intermediate drift during two-hop recursion; and (3) Lhist averages recursive (M, ny) recall MSE at
+four prefix queries {0, ⌊P/4⌋, ⌊P/2⌋, max(0, P−5)} evaluated across 1/4, 2/4, 3/4, and 4/4 episode prefixes of
+length P. In simulation, each read starts from the stored span-16 nodes and trailing span-4 blocks. If their
+count exceeds BL = 12, the reader groups the oldest aligned quartets of span-16 nodes into span-64 roots,
+caching each root for reuse. Benchmark episodes have at most 300 writes, so two merge levels suffice for the
+read budget.
+Gated VLA adapters and learned gate profiles.
+Table S2 summarizes adapter and optimization settings
+across the three platforms.
+In GR00T N1.7 [37], the gated suffix adapter normalizes Short and Long tokens separately, adds sinusoidal
+features of node age, span, and depth together with a learned Short/Long embedding, projects visual tokens
+from n to dvl and action tokens from na to dvl, and appends them to cross-attention keys and values in every
+fourth DiT block with attention-logit bias log | tanh α| initialized at α0 = 10−3, scaling the unnormalized
+memory attention scores by | tanh α0| ≈10−3. In π0.5 [4], visual (16 × 256) and action (16 × 128) summaries
+are projected to a shared memory width, combined with continuous temporal features and token-index
+embeddings, and read via memory-as-modulator cross-attention [12] inside each Gemma action-expert block
+16
+
+
+[PDF page 17]
+Algorithm S2 Three-Stage Recall and Cached Policy Training
+Require: Demonstrations D, frozen VLM, base VLA checkpoint ϕ0.
+1: Precompute 4 × 4 VLM grids {zj,p} and offline ±r median PCA targets {yj,p} on D using training-split statistics
+(Eq. (8)).
+2: Stage 1 (Short recall): Sample random 4-write windows; unroll K = 4 FP32 gradient writes from W0; optimize
+slow parameters (A, q1:M, u0:K−1, W0, θK,V,Q, η) and decoder DS via LS (Eq. (9)).
+3: Freeze Short writers; encode all non-overlapping 4-write blocks across D.
+4: Stage 2 (Hierarchical Long merge): Over episode block sequences, merge aligned 4-child groups into span-16
+and span-64 nodes without detaching children; optimize Long writer and DL via LL (Eq. (10)).
+5: Freeze Long writers; discard training-only decoders (DS, DL).
+6: Stage 3 (Causal cache & VLA adaptation): Replay every ξ ∈D causally via Algorithm S1 to cache mξt on
+disk.
+7: Initialize gated adapters near zero (α0 = 10−3 or g0 = 0); fine-tune (ϕ, adapters) for 40k steps on shuffled cached
+minibatches B under the flow-matching loss ℓcache
+B
+without TTT backpropagation.
+Table S2 Training, adapter, and evaluation settings across platforms. The main Stage 3 policies are fine-
+tuned for 40,000 steps and evaluated at the final checkpoint.
+Specification
+RMBench (Simulation)
+RoboMME (Simulation)
+Dexterous Hardware (Real)
+VLA backbone
+GR00T N1.7 [37] (32-layer DiT)
+π0.5 [4] (Gemma action expert)
+GR00T N1.7 [37] (16-layer DiT)
+Base initialization
+RoboTwin [8] 50k-step base
+Released MME-VLA [12] 80k
+base
+Task-specific 30-epoch pretrained
+base
+Demonstrations
+50 per task (450 across 9 tasks)
+1,600 across 16 tasks
+201–451 teleoperated/task
+(196–437 train, 5–14 val)
+Visual write input
+Head RGB (8 × 10 →4 × 4,
+2048-D)
+Front RGB (8 × 8 →4 × 4,
+2048-D)
+Left head stereo (8 × 10 →4 × 4,
+2048-D)
+Write stride ∆w
+Every 5 control steps
+Every 5 control steps
+Once per 40-row policy call (20
+RGB frames in demonstrations)
+Long frontier
+(BL=12)
+On-demand merging (12 slots)
+On-demand merging (12 slots)
+Hierarchical merging up to depth
+2 (≤12 slots)
+Gated reader
+interface
+Cross-attn K/V suffix at 8 DiT
+blocks (0, 4, . . . , 28), α0 = 10−3
+Pre-FFN RMSNorm scale/shift
+modulation in expert blocks,
+g0 = 0
+Cross-attn K/V suffix at 4 DiT
+blocks (0, 4, 8, 12), α0 = 10−3
+Stage 1 / Stage 2
+budget
+Vis.: 40k (batch 256) / 48k (12
+ep./GPU); Act.: 24k / 24k
+Short: 40k (batch 256); Long:
+48k (12 ep./GPU)
+Visual: task-specific updates
+matched by passes over
+four-write windows (Short) and
+episodes (Long)
+Stage 3 policy
+budget
+40k steps per task, global batch
+256
+40k steps multi-task, global batch
+256
+40k steps per task, global batch
+3,072
+Optimizer &
+precision
+AdamW (expert 10−5, adapter
+10−4), cosine, 500-step warmup,
+BF16 + FP32 master
+AdamW cosine schedule, global
+batch 256, frozen VLM
+AdamW, 8 × H20 GPUs
+(384/GPU), clip 1.0
+Evaluation protocol
+Fixed test scenes: 9 × 100 = 900
+per run (Runs 1–3); additional
+test scenes: S0 and S2 (900 each)
+Test: 16 × 50 × 3 = 2,400 (rollout
+seeds 7–9)
+4 tasks: 20, 20, 45, 20 physical
+rollouts per method (105 per
+method)
+to predict pre-FFN RMSNorm scale and shift residuals gated by tanh g from g0 = 0. As shown in Figure S1
+and Table S3, starting from |α0| = 1.0 × 10−3, Stage 3 optimization opens all four gates smoothly alongside
+a > 100× reduction in flow-matching loss, assigning the largest Long gates to extended occlusion on Cover
+Blocks (|αVL| = 20.1 × 10−3 and |αAL| = 22.8 × 10−3) and the largest Short action gates to rapid counting
+on Press Button (|αAS| = 26.2 × 10−3 in simulation and 70.0 × 10−3 on hardware).
+17
+
+
+[PDF page 18]
+0
+25
+50
+75
+100
+Training progress (% of budget)
+.06
+.10
+.20
+.50
+1.0
+Recall MSE ↓
+(a) Recall encoder convergence
+Long-64 probe
+Long-16 probe
+Prefix retention
+Short monitor MSE
+0
+10
+20
+30
+40
+Policy steps (×103)
+0
+10
+20
+30
+40
+Gate |α| (×10−3)
+(b) Near-zero gate ramp-up
+Visual Short
+Action Short
+Visual Long
+Action Long
+Cover
+(Sim)
+Press
+(Sim)
+Rearr.
+(Real)
+Press
+(Real)
+0
+20
+40
+60
+80
+Final |α| (×10−3)
+(c) Task-adaptive gate profile
+Vis. S
+Vis. L
+Act. S
+Act. L
+Figure S1 Recall convergence and gate trajectories across the three training stages. (a) Stage 1 visual
+recall MSE on a fixed subset of 45 training demonstrations reaches 0.077 in 40k steps (1.59 h, 5.65 GiB VRAM), while
+Stage 2 Long-16 probe, Long-64 probe, and episode prefix-retention losses decrease by more than 30× over 48k steps.
+(b) During Stage 3 adaptation on RMBench, plotted as the median and interquartile range across nine tasks, all four
+branch gates start near zero at |α0| = 10−3 and open smoothly as the flow-matching loss drops. (c) In simulation,
+Cover Blocks has the largest visual and action Long gates. Press Button has the largest action Short gate in both
+simulation and hardware.
+Table S3 Learned gate magnitudes (|α| × 103, initialized at 1.0) across RMBench and real-robot policies (bold:
+column maximum within each platform).
+Task
+Vis. Short
+Vis. Long
+Act. Short
+Act. Long
+RMBench simulation (GR00T N1.7, 8 gated DiT blocks)
+Cover blocks
+31.6
+20.1
+21.1
+22.8
+Press button
+22.5
+16.3
+26.2
+15.5
+Battery try
+31.6
+16.3
+25.9
+17.1
+Put back block
+24.0
+16.7
+20.9
+17.1
+Rearrange blocks
+27.7
+17.2
+18.8
+14.5
+Blocks ranking
+23.7
+18.6
+18.7
+16.3
+Swap T
+24.2
+18.6
+23.5
+14.8
+Swap blocks
+27.3
+15.5
+21.7
+14.8
+Observe & pickup
+31.2
+14.5
+22.8
+14.2
+Dexterous real-robot hardware (GR00T N1.7, 4 gated DiT blocks)
+Rearrange Blocks
+53.2
+33.5
+53.5
+8.5
+Match Object
+23.3
+9.8
+17.4
+0.8
+Press Button
+58.9
+24.7
+70.0
+10.6
+Wipe Bowl
+16.8
+6.7
+8.5
+0.2
+B
+Proofs and Hierarchy Diagnostics
+Proofs of main-paper propositions.
+Proposition 1 (Write-chain sensitivity). For fixed write inputs and
+step size η > 0, differentiating Wt = Wt−1 −η∇W ℓt(Wt−1) with respect to Wt−1 gives Jt = I −ηHt,
+where I is the identity and the symmetric Hessian Ht = ∇2
+W ℓt(Wt−1) has real eigenvalues {λi(Ht)} [35, 40].
+By the chain rule,
+∂WT
+∂W0 = JT · · · J1, and submultiplicativity of the spectral norm yields ∥∂WT /∂W0∥2 ≤
+QT
+t=1 ∥Jt∥2 = QT
+t=1 maxi |1 −ηλi(Ht)|.
+Proposition 2 (Depth and event-to-root gain). Let a node’s k-th write be W (k) = Uk(W (k−1), ck) for k ∈
+{1, . . . , K} initialized at W (0) = W0, and let its anchor readout be r = R(W (K)). Holding the remaining
+K −1 inputs and slow parameters fixed, differentiating r with respect to ck gives
+∂r
+∂ck
+= ∂R(W (K))
+∂W (K)
+
+∂UK
+∂W (K−1) · · · ∂Uk+1
+∂W (k)
+ ∂Uk
+∂ck
+,
+(S1)
+18
+
+
+[PDF page 19]
+which explicitly incorporates both the write-input Jacobian ∂Uk/∂ck and the readout Jacobian ∂R/∂W (K)
+beyond state-to-state sensitivity. When ∥∂R/∂W (K)∥2 ≤a, ∥∂Uk/∂ck∥2 ≤b, and ∥∂Um/∂W (m−1)∥2 ≤ρ
+with ρ ≥1, submultiplicativity gives ∥∂r/∂ck∥2 ≤abρK−k ≤abρK−1 across at most K inner updates.
+Composing (S1) over d = logK T tree levels yields at most Kd = K logK T inner updates and ∥∂rroot/∂xi∥2 ≤
+(abρK−1)d = T logK(abρK−1) along the unique event-to-root path.
+Complementarity of hierarchical depth and recall supervision. Logarithmic update depth K logK T limits
+the length of the update chain. Uniform averaging can still discard temporal order, as rroot = T −1 PT
+i=1 xi
+illustrates. Timestamped recall supervises reconstruction at specified past writes. The diagnostics below
+measure sensitivity and historical reconstruction for the trained writers.
+Causal cache–replay identity. With θ∗and preprocessing fixed, matching causal read-before-write boundaries,
+masks, timestamps, and token packing yield identical memory tensors mξt under offline caching and online
+replay for every minibatch B, so ℓcache
+B
+(ϕ; ϵ) = ℓreplay
+B
+(ϕ; ϵ) and ∇ϕℓcache
+B
+= ∇ϕℓreplay
+B
+under any minibatch
+sampling schedule.
+Proposition S1 (Position-wise Long merge). With slow parameters and temporal metadata fixed, group the
+K child summaries at spatial cell p as Cp = (c1,p, . . . , cK,p) and write C = (C1, . . . , CM). In the visual
+Long merge (Eq. (7) of the main paper), mL
+p = Fp(Cp) has full Jacobian J = ∂mL/∂C with per-cell blocks
+Jp = ∂mL
+p/∂Cp satisfying
+∂mL
+p
+∂Cp′ = 0
+(p̸ = p′),
+∥J∥2 =
+max
+p∈{1,...,M} ∥Jp∥2,
+(S2)
+and this block-diagonal structure composes across Long levels.
+Proof. Each cell p uses an independent fast state with per-cell projections, writes, and anchor reads without
+cross-cell mixing, giving an M-block-diagonal Jacobian inside the merge operator whose composition across
+tree levels remains M-block-diagonal.
+Proposition S2 (Running temporal median). For the coordinate-wise centered temporal median ¯zj
+=
+medj+r
+i=j−r zi over 2r + 1 writes: (i) if at most r writes in the window are corrupted by transient arm motion
+or brief occlusion, each coordinate of ¯zj remains within the range of the uncorrupted values; and (ii) for a
+persistent scene transition at write j0 away from episode boundaries, a trailing causal median switches at
+j0 + r, lagging by r writes, whereas the centered median switches immediately at j0.
+Proof. Because at least r + 1 of the 2r + 1 samples are uncorrupted, the sample median of each coordinate
+lies inside their interval, and majority voting across a step change at j0 transitions at j0 for a symmetric
+window versus j0 + r for a trailing window.
+Online frontier memory accounting.
+We measure both peak CUDA memory and dynamic state storage
+Sdyn(t)—the resident byte footprint of all active Short fast-weight states and Long frontier nodes held at
+step t, excluding fixed model parameters. On-demand merging (Lazy) uses 38.8% less dynamic storage than
+immediate merging (Eager) on the measured episodes.
+Inner-loop, hierarchy, and action-counting probes.
+Table S4 summarizes Short-writer curvature and
+Jacobian norms across 512 four-write windows per benchmark, evaluating curvature via 48-step Lanczos
+iteration on 64 windows and refining multi-step Jacobian norms via JVP/VJP power iteration on 12 sequences
+to residual below 0.0104. When extrapolating the four-write Short writer to T = 128 flat writes without
+state reset across those 12 sequences by cycling slot embeddings u(t−1) mod K, inner key–value loss on the
+first four write pairs remains 32.1–36.0% of the unwritten W0 loss because static background tokens persist;
+however, anchor-probed recall error across initial slot queries τ ∈{0, . . . , 3} and targets y0...3,p climbs from
+11.4% to 111.2% of the W0 baseline on RMBench and from 4.3% to 116.7% on RoboMME as subsequent
+writes overwrite the M = 16 spatial probes. In Fig. 1b of the main paper, we display a representative 8 × 8
+submatrix of W2 ∈Rn×4n normalized to ±2.1 RMS on Cover Blocks alongside the full-state retention losses
+19
+
+
+[PDF page 20]
+across all four writes. Comparing offline-cached and online-replayed memory tensors across four complete
+demonstrations spanning 587 reads and 4,091 nodes matches all node spans and depths identically, with
+maximum relative ℓ2 difference 2.72 × 10−6 from floating-point reduction order and exact zero cross-cell
+derivatives ∂mL
+p/∂Cp′ = 0 for p̸ = p′.
+Table S4 Inner-loop Short-writer diagnostics. Ranges span the four write slots; Jacobian norms are medians
+over 12 sequences.
+Quantity
+RMBench
+RoboMME
+Learned step size η
+0.220
+0.321
+Single-write loss ratio
+0.39–0.69
+0.32–0.62
+Median ηλmax
+2.70–3.76
+4.22–6.61
+Maximum ηλmax
+5.27
+9.62
+Median ∥I −ηHt∥2
+1.81–2.89
+3.87–5.61
+∥∂WT /∂W0∥2, T = 4
+4.4
+11.7
+∥∂WT /∂W0∥2, T = 128 (extrap.)
+21.4
+159.5
+∥∂WT /∂W0∥2, T = 4 at 2η
+27.2
+45.6
+First-4 probe error at T = 4 (% W0)
+11.4%
+4.3%
+First-4 probe error at T = 128 (% W0)
+111.2%
+116.7%
+Recall MSE, learned η
+0.079
+0.088
+Recall MSE, writes off (η = 0)
+1.173
+0.984
+Across 64 episodes totaling 5,248 timestamp queries on the 48k-step Long hierarchy (figure S2a,b), normalized
+recall MSE is 0.0754 for 16 Short-4 nodes (256 tokens), 0.0633 for four Long-16 nodes (64 tokens), and 0.0834
+for a single Long-64 root (16 tokens), compared with 0.4444 under swapped-episode memory and 1.7898 when
+zeroed.
+Short
+(256 tok)
+Long-16
+(64 tok)
+Long-64
+(16 tok)
+.05
+.10
+.50
+1.0
+2.5
+Normalized recall MSE ↓
+.075
+.063
+.083
+(a) Multi-scale compression
+Current ep.
+Swapped ep.
+Zeroed
+4
+16
+32
+48
+60
+Historical age (writes)
+.05
+.08
+.11
+.14
+Normalized target MSE ↓
+(b) Recall by historical age
+Short (256 tok)
+Long-16 (64 tok)
+Long-64 (16 tok)
+Press
+(10 cls)
+SwapB
+(5 cls)
+PutBack
+(4 cls)
+7-Task
+Mean
+0
+25
+50
+75
+100
+5-fold count accuracy (%)
++29.8
++6.9
++5.6
+(c) Action-count probing
+Majority
+Mean pool
+TTT merge
+Figure S2 Multi-scale compression, recall across age, and action-count probing on the frozen visual hierarchy.
+(a) Over matched 64-write spans across 5,248 timestamp queries, a single 16-token Long-64 root compresses 16 Short-4
+nodes from 256 tokens by 16× with minimal change in normalized recall MSE (0.083 vs. 0.075), whereas swapped-
+episode memory from an unrelated trajectory and zeroed controls degrade sharply. (b) Across 8-write age bins with
+95% episode-bootstrap intervals, Short-4 degrades on the oldest bin while Long-16 and Long-64 remain flat across
+all 64 writes. (c) Five-fold cross-episode linear probing of completed grasp and press counts on the 12-slot frontier
+with on-demand merging shows that TTT merging retains fine-grained event counts substantially better than mean
+pooling (91.4% vs. 61.6% on 10-class Press Button).
+Figure S3 visualizes this recursive readout on Cover Blocks, comparing episode 0 (B–G–R blocks) against
+swapped episode 1 (R–G–B blocks) across writes 0–63: querying the cached 16-token Long-64 root at decision
+j = 172 (step t = 860) through frozen DL →DS reconstructs the 4 × 4 whitened PCA targets at 0.0504
+MSE, which is 2.63× lower than swapped-episode memory overall (0.1324), 4.21× lower on the six foreground
+block cells (0.0553 vs. 0.2331, while static wall cells remain 0.0474 vs. 0.0700), and 37.4× lower than zeroed
+memory (1.8828).
+Adding 1–5% RMS input perturbations yields relative output gains of 1.113–1.122 at
+Long-64, shifting recall MSE only from 0.0834 to 0.0850.
+20
+
+
+[PDF page 21]
+(a) Episode timeline: hierarchical compression of writes 0–63 and occluded probing at step 860
+step t
+B–G–R visible
+t = 30 (j = 6)
+Blue covered
+t = 120 (j = 24)
+Green covered
+t = 240 (j = 48)
+All 3 hidden
+t = 500 (j = 100)
+Occluded read
+t = 860 (j = 172)
+history retained across occlusion
+Long-64 read (t = 860)
+16 tokens, frozen decoders
+DL →DS
+Query write τ ∈[0, 63]
+Decoded grid ̂yτ
+(b) Spatial recall at τ = 6: current episode (B–G–R) vs. swapped episode (R–G–B)
+Current ep. (τ = 6)
+Blocks: B – G – R
+Swapped ep. (τ = 6)
+Blocks: R – G – B
+Current memory
+MSE 0.062
+Swapped memory
+MSE 0.151
+MSE
+(c) All 64 writes (τ = 0–63)
+(d) Region MSE
+Writes 0–63: four Long-16 nodes at step 500
+.04
+.05
+.07
+.07
+.04
+.05
+.08
+.06
+.04
+.06
+.05
+.06
+.07
+.09
+.09
+.07
+.04
+.06
+.11
+.09
+.04
+.05
+.06
+.05
+.06
+.18
+.18
+.20
+.24
+.47
+.27
+.31
+.00
+.15
+.30
+≥.45
+0
+24
+48
+63
+Queried write τ
+.00
+.20
+.40
+.60
+128-D MSE
+Swapped (blocks)
+Swapped (all)
+Current mem.
+Wall
+All
+Blocks
+.00
+.15
+.30
+4.2×
+.055
+Current
+Swapped
+Figure S3 Compressing and probing a deployed 16-token Long-64 node under occlusion (Cover Blocks).
+(a) At full occlusion (step 500), four Long-16 nodes retain writes 0–63 (steps 0–315). At step 860, frozen decoders
+DL →DS read the 16-token Long-64 root for this history (16× compression) at query times τ ∈{0, . . . , 63}. (b) At
+τ = 6 (step 30), the 128-D MSE averaged over all 4 × 4 cells is 0.062 with memory from episode 0 (B–G–R) and 0.151
+with memory from episode 1 (R–G–B). Dashed outlines mark the foreground block cells. (c, d) Across all 64 writes,
+current memory holds 0.050 MSE versus 0.132 overall for swapped memory and achieves 4.2× lower error on block
+cells (0.055 vs. 0.233).
+Furthermore, a 5-fold cross-episode logistic probe on PCA-32 pooled features of the 12-slot frontier with
+on-demand merging across all 450 RMBench demonstrations (Table S5 and figure S2c) reaches 97.4% mean
+accuracy across the seven multi-count tasks with at least three count classes, versus 91.8% for span mean
+pooling, including a 29.8-point margin on 10-class Press Button (91.4% vs. 61.6%).
+Table S5 Episodic grasp and button-press count probing (%) on the RMBench 12-slot visual frontier with
+on-demand merging (5-fold cross-episode logistic probe on PCA-32 pooled frontier features).
+Task (event type)
+Cls.
+Maj.
+Time
+Pool
+♦TTT Merge
+Press button (presses)
+10
+15.0
+73.9
+61.6
+91.4
+Blocks ranking (grasps)
+17
+12.3
+86.2
+97.2
+97.6
+Cover blocks (grasps)
+7
+18.4
+96.0
+98.4
+98.7
+Swap blocks (grasps)
+5
+29.3
+94.3
+91.0
+97.9
+Battery try (grasps)
+5
+40.1
+98.3
+98.7
+99.0
+Put back block (grasps)
+4
+34.6
+97.3
+98.1
+99.5
+Rearrange blocks (grasps)
+4
+34.0
+98.6
+97.7
+98.0
+Observe & pickup (grasps)
+2
+81.5
+98.7
+94.4
+95.5
+Swap T (grasps)
+2
+82.8
+100.0
+99.9
+99.4
+Multi-count mean (≥3 cls.)
+26.2
+92.1
+91.8
+97.4
+Supervision and policy-gradient diagnostics.
+Fig. 2d of the main paper evaluates the 40k-step Stage 1
+writer on 512 four-write windows. Each batch of eight windows supplies 32 target frames for retrieval (57.2%
+top-1 at 1 × η, unnormalized MSE 0.079).
+For table S6 and Fig. 2e, each trained writer runs for 3,000
+steps at batch 8. All four conditions, including the untrained control, use fresh decoders trained for 1,500
+steps at batch 16 for each of three seeds. Evaluation uses 1,024 sampled test windows in batches of 128,
+giving 512 target frames per retrieval pool. Recall supervision achieves normalized MSE 0.291 and top-1
+retrieval 16.8%, compared with 0.495 and 5.2% under action-proxy supervision. In a separate closed-loop
+21
+
+
+[PDF page 22]
+comparison (training seed 0), policies with a recall-trained writer, an action-prediction-trained writer, and
+a frozen random writer succeeded in 712, 608, and 358 of the same 900 RMBench trials, respectively (100
+per task). Recall supervision improved success over action-prediction supervision by 11.56 percentage points
+(paired 95% bootstrap CI for these checkpoints, [9.22, 13.89]).
+Table S6 Controlled writer supervision comparison (mean±SD over 3 seeds; lower is better). Recall MSE is
+normalized by the training-target mean predictor.
+Writer supervision
+Norm. recall MSE
+Action-proxy MSE
+Recall (Mem-TTT)
+.291 ± .010
+.054 ± .006
+Recall + action proxy
+.301 ± .010
+.053 ± .003
+Action proxy only
+.495 ± .028
+.054 ± .004
+Untrained fast-weight writer
+.400 ± .003
+.057 ± .002
+Table S7 further reports near-zero cosine similarity between flow-matching policy gradients and historical
+recall gradients on Short tokens alongside substantial within-episode gradient correlation across N = 32-step
+windows. Using Kish’s design-effect concept [28], we compute the correlation-adjusted effective sample size
+as
+b
+Neff(N) =
+N
+1 + 2 PN−1
+k=1 (1 −k/N)bρk
+,
+(S3)
+where bρk = bγk/bγ0 is the lag-k gradient autocorrelation and bγk subtracts the squared mean-gradient norm esti-
+mated from cross-episode inner products across equally weighted episodes, measuring the variance-equivalent
+sample size of a contiguous N-step gradient average.
+Table S7 Policy gradient alignment and autocorrelation on trained GR00T checkpoints (action–recall cosine
+on Short tokens; lag-1 autocorrelation ˆρ1; correlation-adjusted effective sample size b
+Neff(32)).
+Task
+Cosine
+ˆρ1
+b
+Neff(32)
+Cover Blocks
+−.001
+.052
+21.6
+Press Button
+−.001
+.106
+16.7
+Battery
+.006
+.251
+9.3
+Swap T (32 writes)
+.002
+.065
+27.3
+C
+Per-Task Simulation Results
+RMBench success across training runs and test scenes.
+Table S8 gives per-task success counts for the
+main RMBench [9] evaluations in RoboTwin [8], using 100 fixed, unseen test scenes per task (900 episodes
+per run). We evaluate the final 40k-step checkpoints without selecting checkpoints or hyperparameters from
+rollout scores. Across three independent policy training runs initialized with seeds 0–2 (Runs 1–3; Table 1 of
+the main paper reports their mean 79.89 ± 1.25%, while paired ablations and deployment interventions use
+Run 1), Mem-TTT reaches 712/900 (79.11%), 732/900 (81.33%), and 713/900 (79.22%). Whereas RMBench
+Runs 1–3 measure optimization variance across independent training runs on the fixed 900-episode suite,
+RoboMME’s three cohorts (rollout seeds 7–9 in table S11) use the official test scenes to measure evaluation
+rollout variance of a single trained multi-task checkpoint across 2,400 test episodes. Evaluating the Run 1
+policy on RMBench’s two held-out official scene splits reaches 724/900 (80.44%) on S0 and 707/900 (78.56%)
+on S2, or 79.50% across all 1,800 unseen trials.
+Retrained component ablations across backbones.
+Alongside the RMBench ablations in table S8, we
+train Short-only, Action-only, and Visual-only π0.5 [4] policies on RoboMME [12] for 40k steps from the same
+80k-step checkpoint at global batch 256 (figure S4a and tables S9 and S11).
+Both backbones exhibit a consistent modality split: Action-only leads on Counting, including SwingXtimes,
+whereas Visual-only leads on Permanence, Reference, and Imitation. Removing the Long merge hierarchy
+22
+
+
+[PDF page 23]
+Table S8 RMBench per-task success counts (out of 100) for matched GR00T N1.7 policies across component
+ablations, three independent runs, two additional test sets (S0, S2), and matched-visit ordering schedules (Shuffled
+vs. Contiguous-32).
+Component ablations
+♦Mem-TTT runs
+Additional
+test scenes
+Matched-visit
+order
+Task
+No mem. Visual Action Short Run 1 Run 2 Run 3 Off. S0 Off. S2
+Shuf. Cont32
+Observe and pickup
+3
+3
+3
+1
+3
+5
+2
+7
+4
+6
+2
+Rearrange blocks
+46
+100
+100
+53
+100
+100
+100
+100
+100
+100
+100
+Swap blocks
+9
+90
+100
+14
+100
+98
+95
+100
+100
+99
+99
+Put back block
+26
+100
+100
+22
+100
+100
+100
+100
+100
+100
+100
+Swap T
+7
+69
+74
+11
+79
+87
+82
+85
+81
+80
+76
+Press button
+2
+26
+34
+3
+34
+45
+36
+39
+30
+35
+25
+Battery try
+68
+97
+100
+97
+100
+98
+100
+99
+98
+99
+100
+Cover blocks
+6
+95
+23
+21
+96
+99
+98
+95
+95
+97
+91
+Blocks ranking
+44
+85
+100
+49
+100
+100
+100
+99
+99
+99
+100
+Total / 900
+211
+665
+634
+271
+712
+732
+713
+724
+707
+715
+693
+Success rate (%)
+23.44
+73.89
+70.44 30.11
+79.11 81.33
+79.22
+80.44
+78.56 79.44
+77.00
+RMB
+Cover
+RMB
+Press
+MME
+Perm.
+MME
+Count
+0
+25
+50
+75
+100
+Success rate (%)
+(a) Modality specialization
+No mem.
+Visual only
+Action only
+Full Mem-TTT
+0
+25
+50
+75
+RMBench success (%)
+Normal
+Swapped ep.
+Act. frz.
+Vis. frz.
+Writes off
+Zeroed
+79.1%
+25.6%
+21.7%
+17.8%
+0.8%
+0.4%
+(b) GR00T interventions
+0
+10
+20
+30
+40
+RoboMME test (%)
+Normal
+Vis. frz.
+Act. frz.
+Zeroed
+Writes off
+Swapped ep.
+34.7%
+21.5%
+19.4%
+15.5%
+13.2%
+11.9%
+(c) π0.5 interventions
+Figure S4 Cross-backbone modality specialization and online write interventions. (a) Across retrained
+policies on GR00T N1.7 (RMBench) and π0.5 (RoboMME), visual memory leads on occluded spatial tasks (Cover
+Blocks: 95% vs. 23%; MME Permanence: 28.3% vs. 20.2%), whereas action memory leads on counting (Press Button:
+34% vs. 26%; MME Counting: 58.2% vs. 55.0%), and full Mem-TTT has the highest overall success rate among
+the retrained component ablations shown.
+(b, c) Deployment interventions without retraining on RMBench (900
+episodes) and RoboMME (2,400 test rollouts) under frozen visual writes, frozen action writes, swapped memory from
+an unrelated episode, zeroed summaries, and disabled writes (η = 0).
+Table S9 RoboMME retrained component and target-window summary (%) across suites (600 test rollouts
+per suite, 2,400 total).
+Configuration
+Count
+Perm.
+Ref.
+Imit.
+Test↑
+No memory
+28.0
+19.3
+16.5
+9.3
+18.3
+Short only
+30.0
+23.8
+23.2
+12.8
+22.5
+Action only
+58.2
+20.2
+21.3
+10.0
+27.4
+Visual only
+55.0
+28.3
+28.2
+22.3
+33.5
+Mem-TTT (1-write)
+59.7
+28.0
+28.7
+20.5
+34.2
+♦Mem-TTT (13-write)
+60.2
+28.7
+30.2
+19.7
+34.7
+23
+
+
+[PDF page 24]
+produces the same ordering across both benchmarks: Short-only improves over No memory across all four
+RoboMME suites at 539/2,400 (22.46%) and helps on recent-horizon tasks such as StopCube, VideoRepick,
+PickHighlight, and ButtonUnmask, yet trails full Mem-TTT at 832/2,400 (34.67%) overall, with lower success
+on SwingXtimes and PickXtimes. When both Cover Blocks and Press Button were excluded from visual PCA
+fitting and Short/Long visual writer pretraining, policies trained on their own task demonstrations succeeded
+in 96/100 and 35/100 trials, respectively, compared with 96/100 and 34/100 for the matched policies using
+the default visual writer.
+Target-window length and online interventions.
+On RMBench (table S10), 1-, 7-, and 13-write frozen-
+VLM targets reach 708/900 (78.67%), 686/900 (76.22%), and 712/900 (79.11%) under matched global batch
+256, with paired 95% confidence intervals of [−1.22, 2.11] percentage points between 13-write and 1-write
+targets and [1.11, 4.67] between 13-write and 7-write targets.
+Table S10 RMBench per-task visual target-window study across 1, 7, and 13 frozen-VLM writes (successes
+out of 100; bold: strictly best).
+Task
+1 write
+7 writes
+♦13 writes
+Observe and pickup
+4
+3
+3
+Rearrange blocks
+100
+100
+100
+Swap blocks
+100
+99
+100
+Put back block
+100
+100
+100
+Swap T
+79
+79
+79
+Press button
+28
+33
+34
+Battery try
+100
+100
+100
+Cover blocks
+98
+74
+96
+Blocks ranking
+99
+98
+100
+Total / 900
+708
+686
+712
+Success rate (%)
+78.67
+76.22
+79.11
+On RoboMME (tables S9 and S11), 1-write targets reach 821/2,400 (34.21% test) alongside 832/2,400 (34.67%
+test) for 13-write targets.
+Tables S11 and S12 and figure S4b,c report per-task deployment intervention counts across all 16 RoboMME
+and 9 RMBench tasks. With memory from another episode sharing the same goal, the policy achieved the
+original goal in 92/100 Cover Blocks trials and 100/100 Put Back Block trials. With memory from a different-
+goal episode, original-goal success fell to 0/100 on each task: the robot followed the donor’s entire covering
+order in 80/100 Cover Blocks trials and returned the block to the donor’s location in 100/100 Put Back Block
+trials.
+24
+
+
+[PDF page 25]
+Table S11
+RoboMME 16-task test results (successes out of 150 per task across rollout seeds 7–9).
+Horizontal blocks group Counting, Permanence, Reference, and Imitation. Columns 2–7 report separately trained
+π0.5 policies; columns 8–12 apply test-time interventions to the 13-write Mem-TTT checkpoint.
+Base Retrained components Mem-TTT window
+Deployment interventions
+on 13-write Mem-TTT
+Task
+No mem. Short
+Act.
+only
+Vis.
+only 1-write
+♦13-write
+Frz.
+Vis.
+Frz.
+Act. Zeroed Swapped
+Writes
+off
+BinFill
+50
+51
+63
+62
+61
+58
+51
+29
+32
+23
+33
+PickXtimes
+54
+52
+109
+103
+108
+110
+79
+50
+49
+51
+42
+SwingXtimes
+58
+55
+140
+123
+136
+136
+92
+43
+52
+24
+20
+StopCube
+6
+22
+37
+42
+53
+57
+7
+22
+5
+19
+11
+VideoUnmask
+43
+40
+40
+64
+64
+63
+31
+58
+35
+35
+27
+ButtonUnmask
+34
+43
+32
+42
+41
+39
+31
+30
+35
+21
+24
+VideoUnmaskSwap
+28
+39
+36
+34
+35
+40
+23
+33
+21
+25
+18
+ButtonUnmaskSwap
+11
+21
+13
+30
+28
+30
+2
+11
+1
+6
+6
+PickHighlight
+14
+32
+28
+38
+43
+47
+26
+12
+14
+2
+13
+VideoRepick
+1
+20
+34
+39
+31
+39
+27
+3
+0
+12
+1
+VideoPlaceButton
+47
+46
+37
+51
+53
+46
+40
+41
+31
+20
+31
+VideoPlaceOrder
+37
+41
+29
+41
+45
+49
+38
+33
+37
+20
+38
+MoveCube
+34
+47
+38
+76
+66
+74
+48
+69
+37
+9
+34
+InsertPeg
+2
+3
+0
+5
+7
+5
+2
+1
+1
+0
+0
+PatternLock
+15
+18
+10
+24
+21
+16
+7
+15
+16
+9
+5
+RouteStick
+5
+9
+12
+29
+29
+23
+13
+16
+5
+10
+13
+Test total / 2,400
+439
+539
+658
+803
+821
+832
+517
+466
+371
+286
+316
+Test rate (%)
+18.29 22.46 27.42
+33.46
+34.21
+34.67 21.54 19.42
+15.46
+11.92
+13.17
+Table S12 RMBench per-task deployment interventions on the paired Run 1 Mem-TTT checkpoint (successes
+out of 100; bold: strictly best).
+Task
+♦Norm.
+Frz.V
+Frz.A
+Zero
+Swap.
+Off
+Observe
+3
+3
+3
+0
+3
+3
+Rearrange
+100
+0
+33
+0
+28
+0
+SwapB
+100
+0
+85
+0
+33
+0
+PutBack
+100
+2
+5
+0
+30
+0
+SwapT
+79
+42
+22
+4
+4
+2
+Press
+34
+0
+8
+0
+9
+0
+Battery
+100
+95
+32
+0
+66
+2
+Cover
+96
+18
+6
+0
+11
+0
+Ranking
+100
+0
+1
+0
+46
+0
+Total / 900
+712
+160
+195
+4
+230
+7
+Rate (%)
+79.1
+17.8
+21.7
+0.4
+25.6
+0.8
+Recent visual and action history on RoboMME.
+The baseline keeps the 13 most recent visual events and
+the 13 most recent executed-action events, or all events available in a stream if fewer than 13 have occurred.
+With the VLM frozen for 40k policy updates at global batch 256, Mem-TTT and the recent-history baseline
+succeed in 832/2,400 and 613/2,400 test rollouts, respectively (table S13).
+Decoupled and end-to-end policy training.
+We train each policy for up to 20k updates (global batch 64,
+seed 0). For each task, completed runs share the same 300 unseen test scenes: 100 fixed scenes and 100 each
+from S0 and S2, with no overlap. On Cover Blocks, cached training succeeds in 247/300 trials (82.3%) versus
+53/300 (17.7%) for end-to-end (E2E) training with action and auxiliary recall losses. Training with action
+loss alone stopped before 20k updates after a non-finite loss. The 98% reported in the main paper averages
+three runs on the 100 fixed scenes at 40k updates and batch 256. On Press Button, cached training succeeds
+in 50/300 trials (16.7%), versus 20/300 (6.7%) for action loss alone and 31/300 (10.3%) with the auxiliary
+recall loss.
+25
+
+
+[PDF page 26]
+Table S13 RoboMME success with recent history alone or Mem-TTT. The recent-history baseline retains
+up to 13 events per stream. Entries are successful rollouts. Each task has 150 test rollouts (50 per seed 7, 8, and 9).
+Suite rows sum the four tasks below them.
+Task or suite
+Recent 13
+Mem-TTT
+Task or suite
+Recent 13
+Mem-TTT
+Counting
+212
+361
+Permanence
+141
+172
+BinFill
+47
+58
+VideoUnmask
+58
+63
+PickXtimes
+63
+110
+ButtonUnmask
+40
+39
+SwingXtimes
+91
+136
+VideoUnmaskSwap
+27
+40
+StopCube
+11
+57
+ButtonUnmaskSwap
+16
+30
+Reference
+135
+181
+Imitation
+125
+118
+PickHighlight
+31
+47
+MoveCube
+73
+74
+VideoRepick
+23
+39
+InsertPeg
+2
+5
+VideoPlaceButton
+38
+46
+PatternLock
+36
+16
+VideoPlaceOrder
+43
+49
+RouteStick
+14
+23
+Total
+613
+832
+Success (%)
+25.54
+34.67
+D
+Real-Robot Protocol and System Efficiency
+Batch ordering with matched example visits.
+To separate minibatch ordering from example selection, we
+compare two schedules over the identical multiset of 10,240,000 cached decision visits per task across 40,000
+steps at batch 256 from shared initialization on Run 1: one schedule shuffles decisions across episodes and
+the other groups 32 consecutive steps from the same episode (figure S5a and table S8), lifting 900-episode
+success from 77.00% (693/900) to 79.44% (715/900, +2.44 percentage points).
+0
+25
+50
+75
+100
+Success rate (%)
+9-Task Avg.
+Cover Blocks
+Swap T
+Press Button
+Observe
++2.4
++6.0
++4.0
++10.0
++4.0
+(a) Matched-visit ordering
+Contig.-32
+Shuffled
+16 writes
+(batch 8)
+64 writes
+(batch 8)
+64 writes
+(batch 64)
+0
+1
+2
+3
+Optimizer step time (s)
+2.6×
+7.1×
+5.0×
+(Joint OOM)
+(b) Policy step efficiency
+Cached (ours)
+Joint BPTT
+Frozen replay
+7–16
+writes
+17–64
+writes
+65–256
+writes
+.05
+.10
+.30
+1.0
+Normalized recall MSE ↓
+−23%
+(c) Frontier recall by age
+Lazy (28.5 MiB)
+Eager (46.6 MiB)
+FIFO (evicts)
+Figure S5 Matched-visit ordering, Stage 3 step latency, and online frontier recall by age.
+(a) Over
+the same multiset of 10,240,000 cached decision visits per task, shuffling decisions across episodes (Shuffled, 79.44%)
+outperforms chronological 32-step blocks (Contiguous-32, 77.00%), led by Press Button (+10.0) and Cover Blocks
+(+6.0). (b) Single-H20 GR00T N1.7 Stage 3 step time: cached training is 7.1× faster at 64 writes than joint writer–
+policy BPTT and 5.0× faster than detached prefix replay, where joint BPTT runs out of memory. (c) Across 450
+RMBench streams, On-demand merging uses 38.8% less dynamic memory than immediate merging (28.5 vs. 46.6 MiB)
+and lowers recall MSE by 23% on 65–256-write history, whereas the 12-slot sliding buffer (FIFO in the plot) discards
+the oldest spans.
+Hardware platform, online execution loop, and task workflows.
+Physical evaluations run on a biman-
+ual robot (figure S6) combining dual 7-DoF arms, two high-DoF five-finger dexterous hands with 22 joint
+coordinates per hand, and torso and head actuation across 65 state and action dimensions normalized by
+1st and 99th percentiles with two unused base channels masked, observed at 30 Hz by a cropped 512 × 640
+left head-stereo RGB camera and two 384 × 480 wrist fisheye RGB cameras.
+Both Mem-TTT and the
+matched No-memory baseline initialize from the same task-pretrained 16-layer DiT GR00T N1.7 policy, with
+26
+
+
+[PDF page 27]
+gated memory adapters attached at DiT blocks {0, 4, 8, 12} for Mem-TTT. At the start of every trial, object
+placements or target digit cards are randomized under matched distributions across interleaved baseline and
+Mem-TTT rollouts, and all Short and Long fast-weight states reset to W0 and W L
+0 . At each policy call,
+the robot reads memory to predict a 40-step relative joint-angle chunk. It then writes the current 4 × 4
+head-camera feature grid and up to 10 normalized joint targets sampled from commands issued between the
+previous and current observations.
+(a) Rearrange Blocks
+Initial arrangement
+Move a block
+Intermediate state
+Final arrangement
+(b) Match Object
+Target revealed
+Target occluded
+Select object
+Matched placement
+(c) Press Button
+Target counts
+Left-hand press
+Right-hand press
+Final state
+(d) Wipe Bowl
+Stains visible
+Acquire sponge
+Stabilize + wipe
+Bowl revealed
+Figure S6 Four-stage task workflows on a bimanual platform with dual 7-DoF arms and five-finger
+dexterous hands.
+Chronological head-camera keyframes for (a) Rearrange Blocks, (b) Match Object, (c) Press
+Button, and (d) Wipe Bowl, corresponding to the step-by-step evaluation procedures in section D and results in
+table S14.
+Table S14 reports trial counts, success rates, and two-sided 95% binomial Wilson intervals matching Fig. 4
+of the main paper across the four workflows in figure S6a–d:
+• Rearrange Blocks (20 trials/method; figure S6a): One red block starts on a randomly chosen left or
+right mat and an identical block starts between them behind a central dome button (Initial arrangement).
+The robot (1) moves the center block onto the empty mat (Move a block), creating a visually symmetric two-
+mat state (Intermediate state); (2) presses the central button; and (3) relocates the block that originally
+occupied a mat back to the center (Final arrangement).
+• Match Object (20 trials/method; figure S6b): The robot places a red or black can from the table
+into the box. Once the box is closed, the robot selects a can of the same color from the table and places
+it on the tray.
+• Press Button (45 trials/method; figure S6c): Three red dome buttons sit in front of two digit cards
+specifying target counts (cL, cM) (Target counts). The robot (1) reads both counts; (2) presses the left
+button cL times and middle button cM times (Left-hand press); and (3) presses the right confirmation
+button once (Right-hand press) before retracting (Final state). Success requires the exact sequence of
+counts (cL, cM, 1).
+• Wipe Bowl (20 trials/method; figure S6d): The robot steadies a stained bowl with its left hand and
+wipes the inside with a sponge in its right hand. The strokes repeat up and down. The task tests whether
+the robot advances to the next area after wiping one spot. A policy that loses track of its progress can
+keep repeating the same stroke in place. Once the bowl is clean, the robot returns the sponge.
+27
+
+
+[PDF page 28]
+Table S14 Real-robot manipulation results. Entries report k/n (% and two-sided 95% binomial Wilson CI), with
+gains in percentage points.
+Task
+No memory
+♦Mem-TTT
+Gain
+Rearrange
+7/20 (35.0; [18.1, 56.7])
+18/20 (90.0; [69.9, 97.2])
++55.0
+Match Obj.
+6/20 (30.0; [14.5, 51.9])
+17/20 (85.0; [64.0, 94.8])
++55.0
+Press Btn.
+4/45 ( 8.9; [ 3.5, 20.7])
+23/45 (51.1; [37.0, 65.0])
++42.2
+Wipe Bowl
+12/20 (60.0; [38.7, 78.1])
+17/20 (85.0; [64.0, 94.8])
++25.0
+4-task mean
+33.5%
+77.8%
++44.3
+All 105
+29/105 (27.6; [20.0, 36.8])
+75/105 (71.4; [62.2, 79.2])
++43.8
+Training step cost and online memory overhead.
+On RMBench, visual Short pretraining takes 1.59 h on
+one H20 GPU (5.65 GiB peak memory), and visual Long pretraining takes 5.03 h on eight H20 GPUs at 12
+episodes per GPU. Action Short and Long pretraining take 1.61 h and 0.31 h, respectively, on four H20 GPUs.
+Building each task’s offline cache takes 3.9–24.5 min. Across the nine tasks, Stage 3 policy adaptation at
+global batch 256 takes a median of 6.80 h per task on four H20 GPUs, summing logged training segments
+including work repeated after restarts. Table S15 and figure S5b profile synchronized Stage 3 steps on one H20
+GPU across 1.434B active parameters under BF16 autocast with FP32 master and fast weights, reporting
+medians over 12 steps after 3 warmup steps: at 64 writes and batch 8, cached steps are 7.07× faster (174.1
+vs. 1,230.0 ms) with 35.5% lower peak memory (27.5 vs. 42.6 GiB) than joint writer backpropagation over
+21.62M writer parameters, and at batch 64 run in 505 ms per step versus 2,541 ms for detached prefix replay
+while joint backpropagation runs out of memory at write 36.
+Table S15 Stage 3 policy optimization step cost for GR00T N1.7 on a single H20 GPU.
+Step time (ms)
+Peak GPU (GiB)
+History
+Cached
+Joint
+Cached
+Joint
+16 writes
+165.1
+431.8
+27.5
+27.8
+64 writes
+174.1
+1,230.0
+27.5
+42.6
+We measure online storage and latency over 18 RMBench episodes (72 GPU runs), excluding the shared
+85.96 MiB model from dynamic storage. On-demand merging uses 28.51 MiB versus 46.57 MiB for immediate
+merging (38.8% less). Across 450 demonstrations, both trees cover the full history; the 12-slot sliding buffer
+uses 10.32 MiB and covers 69.3%. For queries 65–256 writes in the past, on-demand merging reduces recall
+MSE from 0.0873 to 0.0670 (figure S5c). Median read and write latencies for the on-demand tree are 0.034
+and 7.86 ms, respectively; the 99th-percentile write latency including warmup is 88.3 ms. Retraining 40k-
+step GR00T N1.7 policies over 100 trials per task confirms closed-loop retention: trees with on-demand or
+immediate merging both reach 96–100% on Cover Blocks, Swap Blocks, Battery, and Blocks Ranking, whereas
+a 12-slot sliding buffer drops to 36% on Cover Blocks and 57% on Swap Blocks once early cues are evicted.
+28
