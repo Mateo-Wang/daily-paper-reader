@@ -56,18 +56,9 @@
     }
   }
 
-  function isHome() {
-    var hash = text(win && win.location && win.location.hash);
-    return !hash || hash === '#' || /^#\/?$/.test(hash);
-  }
-
   function findContainer() {
     if (!win || !win.document) return null;
-    return (
-      win.document.querySelector('[data-dpr-home-surveys]') ||
-      win.document.querySelector('[data-dpr-home-hotwords]') ||
-      win.document.querySelector('.dpr-home-promo-card')
-    );
+    return win.document.querySelector('[data-dpr-home-surveys]');
   }
 
   function utf8ToBase64(str) {
@@ -503,7 +494,6 @@
   }
 
   function refresh() {
-    if (!isHome()) return Promise.resolve(null);
     var container = findContainer();
     if (!container) return Promise.resolve(null);
     state.loading = true;

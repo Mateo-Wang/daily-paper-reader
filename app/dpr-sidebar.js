@@ -508,7 +508,7 @@
   // ---------- 数据解析 ----------
   function normalizeTutorialLabel(label) {
     var text = String(label || '').trim();
-    return !text || text === '使用教程' ? '教程' : text;
+    return !text || text === '使用教程' || text === '教程' ? '文献综述阅读区' : text;
   }
 
   // 把 docs/_sidebar.md 文本解析成 model
@@ -1747,7 +1747,6 @@
       '<header class="dpr-sidebar-header">' +
       renderQuickLink('dpr-sidebar-quick-home', homeHref, '🏠', homeLabel) +
       renderQuickLink('dpr-sidebar-quick-tutorial', tutorialHref, '📖', normalizeTutorialLabel(tutorialLabel)) +
-      renderFeedbackQuickButton() +
       '</header>'
     );
   }
@@ -1853,7 +1852,7 @@
     var homeHref = (state.model.home && state.model.home.href) || '#/';
     var tutorialHref = (state.model.tutorial && state.model.tutorial.href) || '#/tutorial/README';
     var homeLabel = (state.model.home && state.model.home.label) || '首页';
-    var tutorialLabel = (state.model.tutorial && state.model.tutorial.label) || '教程';
+    var tutorialLabel = (state.model.tutorial && state.model.tutorial.label) || '文献综述阅读区';
     var filterAllActive = state.filter === 'all' ? 'is-active' : '';
     var filterUnreadActive = state.filter === 'unread' ? 'is-active' : '';
     var filterFavoritesActive = state.filter === 'favorites' ? 'is-active' : '';
