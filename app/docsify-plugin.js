@@ -3525,10 +3525,10 @@ window.$docsify = {
         lines.push('</header>');
         lines.push('');
 
-        // 左侧作者与开源状态，右侧保留来源、日期和 Obsidian 操作
+        // 左侧作者与机构，右侧保留来源、日期、代码开源情况和 Obsidian 操作
         lines.push('<div class="paper-meta-row">');
 
-        // 左侧：作者、机构与代码开源情况
+        // 左侧：作者与机构
         lines.push('<div class="paper-meta-left">');
         lines.push(`<p><strong>作者</strong>: ${escapeHtml(meta.authors || 'Unknown')}</p>`);
         const affiliationList = Array.isArray(meta.affiliations)
@@ -3540,6 +3540,12 @@ window.$docsify = {
         if (affiliationList.length) {
           lines.push(`<p><strong>机构</strong>: ${escapeHtml(affiliationList.join(' · '))}</p>`);
         }
+        lines.push('</div>');
+
+        // 右侧：来源、日期、代码开源情况与 Obsidian
+        lines.push('<div class="paper-meta-right">');
+        lines.push(`<p><strong>来源</strong>: ${renderSourceChips(sourceText)}</p>`);
+        lines.push(`<p><strong>日期</strong>: ${escapeHtml(dateText)}</p>`);
         const codeStatus = String(meta.code_status || '论文未说明').trim();
         const codeUrl = String(meta.code_url || '').trim();
         let codeLink = '';
@@ -3552,12 +3558,6 @@ window.$docsify = {
           }
         }
         lines.push(`<p><strong>代码开源</strong>: ${escapeHtml(codeStatus)}${codeLink ? ` · <a href="${escapeHtml(codeLink)}" target="_blank" rel="noopener noreferrer">项目链接</a>` : ''}</p>`);
-        lines.push('</div>');
-
-        // 右侧：基本信息
-        lines.push('<div class="paper-meta-right">');
-        lines.push(`<p><strong>来源</strong>: ${renderSourceChips(sourceText)}</p>`);
-        lines.push(`<p><strong>日期</strong>: ${escapeHtml(dateText)}</p>`);
         lines.push(
           '<p class="paper-meta-link-row paper-meta-obsidian-row" data-obsidian-export-row>' +
           '<span class="paper-meta-link-label"><strong>Obsidian</strong>:</span> ' +
