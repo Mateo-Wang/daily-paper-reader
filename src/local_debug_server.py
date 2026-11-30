@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -395,6 +396,8 @@ class Handler(SimpleHTTPRequestHandler):
                 "path": str(SECRET_PATH),
                 "payload": json.loads(SECRET_PATH.read_text(encoding="utf-8")) if SECRET_PATH.exists() else None,
             })
+        if parsed.path == "/api/local/surveys":
+            return self._get_local_surveys()
         if parsed.path == "/api/local/runs":
             return self._json({"ok": True, "runs": RUN_STORE.list()})
         if parsed.path.startswith("/api/local/runs/"):
@@ -414,6 +417,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self._save_local_config()
         if parsed.path == "/api/local/secret":
             return self._save_local_secret()
+        if parsed.path == "/api/local/surveys":
+            return self._save_local_survey()
+        if parsed.path == "/api/local/surveys/delete":
+            return self._delete_local_survey()
         if parsed.path != "/api/local/workflows/dispatch":
             return self._json({"ok": False, "error": "not found"}, status=404)
         try:
@@ -428,6 +435,111 @@ class Handler(SimpleHTTPRequestHandler):
             cmd = build_command(workflow_key, workflow_file, inputs)
             run = RUN_STORE.create(workflow_key, workflow_file, inputs, cmd, config=config, secret=secret)
             return self._json({"ok": True, "run": run})
+        except Exception as exc:
+            return self._json({"ok": False, "error": str(exc)}, status=400)
+
+    def _surveys_dir(self) -> Path:
+        return ROOT_DIR / "docs" / "surveys"
+
+    def _load_surveys_index(self) -> dict[str, Any]:
+        index_path = self._surveys_dir() / "index.json"
+        if not index_path.exists():
+            return {"version": 1, "updated_at": "", "surveys": []}
+        try:
+            data = json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("surveys"), list):
+                return data
+        except Exception:
+            pass
+        return {"version": 1, "updated_at": "", "surveys": []}
+
+    def _write_surveys_index(self, data: dict[str, Any]) -> None:
+        surveys_dir = self._surveys_dir()
+        surveys_dir.mkdir(parents=True, exist_ok=True)
+        index_path = surveys_dir / "index.json"
+        index_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    def _get_local_surveys(self) -> None:
+        return self._json({"ok": True, "data": self._load_surveys_index()})
+
+    def _save_local_survey(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+            if length > 25 * 1024 * 1024:
+                return self._json({"ok": False, "error": "HTML 文件过大（上限 25MB）。"}, status=413)
+            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            name = str(payload.get("name") or "").strip()
+            original_filename = str(payload.get("filename") or "").strip()
+            content = payload.get("content")
+            if not name:
+                return self._json({"ok": False, "error": "请指定文献综述名称。"}, status=400)
+            if not isinstance(content, str) or not content.strip():
+                return self._json({"ok": False, "error": "HTML 文件内容为空。"}, status=400)
+            stem = re.sub(r"\.(?:html?|HTML?)$", "", original_filename or name)
+            slug = re.sub(r"[^a-zA-Z0-9]+", "-", stem).strip("-").lower()[:48] or "survey"
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+            suffix = uuid.uuid4().hex[:6]
+            stored_name = f"{slug}-{stamp}-{suffix}.html"
+            surveys_dir = self._surveys_dir()
+            surveys_dir.mkdir(parents=True, exist_ok=True)
+            target = (surveys_dir / stored_name).resolve()
+            if target.parent != surveys_dir.resolve():
+                return self._json({"ok": False, "error": "非法文件名。"}, status=400)
+            target.write_text(content, encoding="utf-8")
+            now_iso = utc_now()
+            rel_url = f"docs/surveys/{stored_name}"
+            entry = {
+                "id": f"survey-{stamp}-{suffix}",
+                "name": name,
+                "filename": stored_name,
+                "original_filename": original_filename or stored_name,
+                "path": rel_url,
+                "url": rel_url,
+                "uploaded_at": now_iso,
+            }
+            data = self._load_surveys_index()
+            surveys = [item for item in data.get("surveys", []) if isinstance(item, dict)]
+            surveys.insert(0, entry)
+            data["version"] = 1
+            data["updated_at"] = now_iso
+            data["surveys"] = surveys
+            self._write_surveys_index(data)
+            return self._json({"ok": True, "entry": entry, "data": data})
+        except Exception as exc:
+            return self._json({"ok": False, "error": str(exc)}, status=400)
+
+    def _delete_local_survey(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            survey_id = str(payload.get("id") or "").strip()
+            if not survey_id:
+                return self._json({"ok": False, "error": "缺少综述 ID。"}, status=400)
+            data = self._load_surveys_index()
+            surveys = [item for item in data.get("surveys", []) if isinstance(item, dict)]
+            removed = None
+            kept = []
+            for item in surveys:
+                if item.get("id") == survey_id and removed is None:
+                    removed = item
+                else:
+                    kept.append(item)
+            if not removed:
+                return self._json({"ok": False, "error": "未找到对应的综述记录。"}, status=404)
+            filename = str(removed.get("filename") or "").strip()
+            if filename:
+                surveys_dir = self._surveys_dir().resolve()
+                target = (surveys_dir / filename).resolve()
+                if target.parent == surveys_dir and target.is_file():
+                    target.unlink()
+            data["version"] = 1
+            data["updated_at"] = utc_now()
+            data["surveys"] = kept
+            self._write_surveys_index(data)
+            return self._json({"ok": True, "removed": removed, "data": data})
         except Exception as exc:
             return self._json({"ok": False, "error": str(exc)}, status=400)
 
