@@ -45,17 +45,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-30</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-01</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 33 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 55 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>33</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>55</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-30 04:35:28 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 17:00:16 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -66,7 +66,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本日共对 43 篇完整提取的全文 PDF 进行三维标尺核验，精选并入库 33 篇全文本精读与常规推荐论文（其中 SealedLoop、Boundary Fragility、Models Matter 与 TacInno 为 4 篇今日优先精读，另有 29 篇常规全文本精读；其余 10 篇全文本复核不达标工作已淘汰，13 篇未取全文候选仅留作待续线索）。本日发现显著聚焦于“接口与监督解耦”（SeGo-WAM、La-JEPA、TacInno、SGMR）、“物理接触边界与流形/积分保真”（Models Matter、Boundary Fragility、CarryQ、AngularFM），以及“循环外密封裁判、反事实机理归因与契约级实验审计”（SealedLoop、Expected Gaussian IG、Counterfactual JEPA Audit、RoboFACTS）。</p>
+<p>本日共对 83 篇完整提取的全文 PDF 进行三维反通胀标尺逐篇核验，精选并入库 55 篇全文本精读与常规推荐论文（其中 ARGUS、CamCanvas、Temporal Grounding Video Reasoning 与 Self-Regression-Test 为 4 篇今日优先精读，另有 51 篇常规全文本精读；其余 28 篇全文本核验存在漏洞或不达标的候选已淘汰，未下载全文的 63 篇候选仅留作待续线索）。本日研究显著聚焦于“轻量自博弈 RL + 少量真实特征对齐”（ARGUS、Pisco Sour、RL Generalist Scaling）、“外置几何记忆与少步多尺度世界模型”（CamCanvas、MatNWM、VGGT-μ、Lacuna）、“具身架构与力触觉/实时算子精炼”（CogACT2、Metric-VLA、RALLY、How Force Enters Matters、SGHAQuant）以及“推理证据真依赖与冻结技能回归契约”（Temporal Grounding Audit、SRT、PACE、The Cost of Conversation）。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -75,12 +75,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">33 篇</strong>
+    <strong class="dpr-home-dashboard-count">55 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Keep or Roll Back? Out-of-Loop Judges for Self-Improving VLA and End-to-End Embodied Policies">Keep or Roll Back? Out-of-Loop Judges for Self-Improving VLA and End-to-End Embodied Policies</span></li><li><span class="dpr-home-dashboard-paper-title" title="Boundary Fragility in Chunked Robot Manipulation and Post-Training">Boundary Fragility in Chunked Robot Manipulation and Post-Training</span></li><li><span class="dpr-home-dashboard-paper-title" title="Models Matter: Physical Interaction Effects Reveal the Necessary Model Structure for Reliable Contact-Rich Manipulation Learning">Models Matter: Physical Interaction Effects Reveal the Necessary Model Structure for Reliable Contact-Rich Manipulation Learning</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Argus: From Rasterized-Camera Self-Play to Real-Camera Driving">Argus: From Rasterized-Camera Self-Play to Real-Camera Driving</span></li><li><span class="dpr-home-dashboard-paper-title" title="CamCanvas: Absolute Camera Placement in Video World Models">CamCanvas: Absolute Camera Placement in Video World Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Self-Regression-Test: Persistent Behavioral Contracts for Skill-Evolving Agents">Self-Regression-Test: Persistent Behavioral Contracts for Skill-Evolving Agents</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>22</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>12</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>9</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>8</strong></span><span class="dpr-home-dashboard-tag">General / Foundation <strong>6</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>6</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>31</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>19</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>16</strong></span><span class="dpr-home-dashboard-tag">General / Foundation <strong>16</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>12</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>10</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">

@@ -1,0 +1,2221 @@
+
+[PDF page 1]
+CamCanvas: Absolute Camera Placement in Video World Models
+Haoyang Chen
+Caiwen Ding†
+University of Minnesota, Twin Cities
+CamCanvas
+w/o canvas
+jump back
+A
+B
+C
+D
+E
+A
+B
+C
+D
+E
+Figure 1. Jumping back to a view generated long ago. Left: content CamCanvas generated from the input image, with camera directions
+A to E. After sweeping from A to D, the camera jumps back to A (E). CamCanvas returns within 0.1◦, while the backbone without the
+canvas lands 62.5◦away.
+Abstract
+Interactive video world models generate a world chunk by
+chunk as camera commands arrive. A command should place
+the camera at the requested pose at once, and a revisited
+place should look as it did. Current models meet neither
+requirement: they follow small camera steps but execute only
+a fraction of a large jump, and a camera commanded back
+to a place visited long ago shows a different view. We trace
+this failure to relative pose encodings and a finite attention
+window, and show that such a generator cannot recover a
+first visit that has left the window. Our key insight is that
+returning to a visited pose is a matter of retrieving content
+rather than executing a motion. We present CamCanvas,
+which stores the model’s own generated world outside the
+attention window, as a panorama under rotation and a point
+cloud under translation, keeping the first observation of
+each location. For every chunk, it renders this canvas at
+the commanded pose and supplies the view as a noise-free
+condition bound to each frame. To evaluate this capability,
+we introduce the return test, which commands the camera
+away and back and measures, from the frames alone, the
+viewing-angle difference between the return and the model’s
+own first visit. CamCanvas raises the return AUC from 0
+†Corresponding author.
+to 94.7 on 90◦jump returns, from 0.5 to 96.2 on real video,
+and from 0 to 96.3 in real indoor scenes, and transfers to
+SANA-WM, a world model with a different architecture.
+1. Introduction
+Video world models are becoming interactive environments,
+generating the world chunk by chunk as camera commands
+arrive [1, 13, 21, 45, 47]. Each camera command is a query:
+“put me at this pose and show me what is there.” People ex-
+plore in this way, shifting gaze and head in rapid jumps while
+the world remains stable [12, 55], and virtual reality offers
+snap turning and teleportation as standard controls [29, 41].
+An interactive world model should meet two requirements:
+a command places the camera at the requested pose at once,
+and a place the camera returns to looks as it did.
+Current streaming world models meet neither requirement
+(Fig. 1). They follow camera commands of a few degrees
+per step but execute only a small fraction of the rotation on
+jumps of 51–110◦(Sec. 4.2). When commanded back to a
+place visited long ago, Wan2.2-5B ends a median 70◦from
+the view it generated there on 90◦returns. HY-WorldPlay,
+which retrieves stored views, shows a plausible view at the
+wrong pose and ends a median 81.4◦away. The missing
+capability is absolute camera placement: the commanded
+1
+arXiv:2611.36476v1  [cs.CV]  26 Nov 2026
+
+
+[PDF page 2]
+pose, not the path taken to it, determines which part of the
+generated world is on screen.
+We trace this failure to how camera commands are
+encoded: commands are relative to the frames in view
+[33, 56, 60], and the model attends only to a finite window
+of recent frames, so once a place has left the window nothing
+in the input identifies what was generated there. We prove
+that a generator conditioned only on window frames and
+relative commands cannot recover a first visit beyond what
+the window retains (Theorem 1, Sec. 3.2). Better camera
+encodings or longer training cannot close this gap. Memory
+that retrieves earlier views [32, 54, 58, 65] brings content
+back, but as views taken at other poses, leaving the model to
+work out the requested one. Methods that render a 3D cache
+at the target view, such as GEN3C and Voyager [26, 43],
+supply the requested view directly, but generate offline along
+a trajectory given in advance. Recent streaming variants
+render the cache as commands arrive, yet refresh it with new
+outputs [70] or inject the warped view as a partially noised
+condition [30]. Consequently, a return reads content that
+has drifted since the first visit, or a condition that the model
+regenerates rather than reproduces.
+Our key insight is that returning to a visited pose is a
+matter of retrieving content rather than executing a motion.
+Achieving this in interactive generation requires three prop-
+erties. First, the stored content must preserve the first visit.
+Second, it must reach the model intact and at the commanded
+pose. Third, each frame must read only the view rendered
+for its own pose. We present CamCanvas, which satisfies all
+three (Fig. 2). Specifically, CamCanvas stores the model’s
+own generated world outside the attention window, as a
+panorama under rotation and a point cloud under translation,
+and writes each location only once. For every chunk, it ren-
+ders this canvas at the commanded pose and supplies the
+result as a noise-free condition aligned with the frames to be
+generated, binding each frame to its own rendered view. Our
+experiments confirm that each property is necessary: refresh-
+ing the stored content, noising the condition, or removing
+the binding lowers the return AUC from 93.5 to 4.7, 9.7, and
+68.2, respectively.
+To measure this capability, we introduce the return test,
+which commands the camera away and back and compares
+the return with the model’s own first visit, from the frames
+alone and without aligning trajectories (Sec. 4.1). On 90◦
+jump returns, CamCanvas raises the return AUC, the area
+under the cumulative error curve up to 5◦, from 0 to 94.7
+and reduces the median return error from 70◦to 0.2◦, close
+to the pose estimator’s floor. GEN3C, which also renders
+a 3D cache, reaches 30.0. The AUC rises from 0.5 to 96.2
+on real-video jump returns and from 0 to 96.3 in real indoor
+scenes, and the same condition remains effective on SANA-
+WM [74], a model with a different architecture. As a result,
+a camera command can place the view anywhere in a world
+the model has generated, not only next to where the camera
+currently is.
+In summary, our contributions are as follows:
+• We identify absolute camera placement as a requirement of
+interactive world models and prove that relative commands
+with a finite window cannot meet it once a place has left
+the window (Theorem 1).
+• We propose CamCanvas, which achieves placement by re-
+trieving content rather than executing motion, and identify
+three properties this requires: first-visit storage, an intact
+condition at the commanded pose, and per-frame binding.
+• We introduce the return test, which scores a jump return
+against the model’s own first visit from the frames alone
+and exposes failures that trajectory-averaged camera met-
+rics hide.
+2. Related Work
+Interactive video world models and camera control.
+World models predict an environment’s response to ac-
+tions [4, 15], and block-causal video models do so chunk
+by chunk, responding to camera commands chosen during
+exploration [6, 8, 13, 21, 25, 27, 37, 45, 61, 63]. Camera
+conditioning represents motion through Pl¨ucker rays, rel-
+ative projective encodings, and discrete actions [3, 18, 19,
+21, 33, 51, 56, 60]. These representations support camera
+control, but relative encodings specify movement from visi-
+ble context without locating the camera among previously
+generated scene content [25, 33]. CamCanvas retains this
+camera conditioning and adds a rendered view that ties the
+commanded pose to content in the generated world.
+Long-horizon consistency and memory. Interactive
+world models report preserving the appearance of places
+revisited during exploration [13, 53]. Memory modules store
+past views and retrieve them by time or spatial location [24,
+32, 45, 52, 54, 58, 65, 68]. These methods extend access to
+earlier content beyond the attention window, but a retrieved
+view was observed at another pose, so a return frame can
+preserve scene appearance without placing the camera at
+the commanded pose. CamCanvas instead renders stored
+content at the commanded pose.
+Rendered conditions and geometric caches. GEN3C
+and related methods render stored geometry at target views,
+providing direct visual evidence that improves camera con-
+trol and geometric consistency [5, 23, 26, 43, 66, 67].
+GEN3C and Voyager also extend their caches with gener-
+ated frames [26, 43]. These methods generate offline along
+trajectories specified in advance, so outbound frames are gen-
+erated knowing that the camera will come back. Interactive
+generation instead receives commands one at a time, without
+knowing the future trajectory, and a generated chunk is final.
+Recent streaming methods bring rendered geometry online.
+GeoStream rebuilds its cache from its own outputs at each
+refresh [70], while WorldWarp warps cached content into
+2
+
+
+[PDF page 3]
+new views as a partially noised condition [30]. OctWorld
+fuses generated frames and depth into an octree [39], and
+MoVerse renders a scaffold lifted from a panorama com-
+pleted before exploration [73]. A panorama completed in
+advance holds views from a single camera center and is fixed
+before any command arrives, whereas interactive commands
+arrive during generation and may translate the camera. Both
+of our canvases keep each location’s first observation instead
+of refreshing or fusing it, so a return reads what the first
+visit generated. CamCanvas supplies the rendered view as a
+noise-free condition aligned with the target pose (Sec. 3.4),
+and Table S8 compares these design choices.
+Evaluating camera control and returns.
+Camera
+benchmarks align generated and reference trajectories to
+remove scale or reference-frame differences [10, 35, 71],
+and long-horizon benchmarks assess content preservation
+and drift [59, 64]. Revisit protocols compare return frames
+with earlier observations through image similarity [32, 45],
+which mixes viewpoint error with content change [59] and
+rewards a camera that barely moves [14]. Cycle and forth-
+and-back trajectories bring the camera back along the path
+it took [23, 32], so the return is reached through small rela-
+tive steps. Our return test instead commands jumps back to
+poses whose content has left the attention window. It uses
+the pose estimator VGGT [48] to estimate the viewing-angle
+difference between the return frame and the model’s own
+first-visit frame, without aligning trajectories or comparing
+with a reference video.
+3. CamCanvas
+CamCanvas supplies the view at the commanded pose, so
+that the model need not infer where the camera is from
+relative motion. This raises three questions: what to store so
+that a return can show its first visit (Sec. 3.3), how to supply
+it so that the model reproduces it rather than infers it, and
+which stored view each frame reads (Sec. 3.4). Figure 2 gives
+an overview, and Algorithm S1 in Appendix B summarizes
+generation.
+3.1. Preliminaries
+We build on block-causal Wan2.2-5B [25, 46], which de-
+noises three latent frames zc per chunk in four steps and
+decodes them into pixel frames xc. Its video variational
+autoencoder (VAE) maps 1 + 4n pixel frames to 1 + n latent
+frames and encodes the first frame y0 separately. The key–
+value (KV) window Wc holds up to 18 latent frames with-
+out an attention sink [57], so the first frame is evicted like
+any other frame. Camera commands enter through PRoPE
+[25, 33]: the tokens of latent frame k carry Pk = lift(K)Wk,
+where Wk ∈SE(3) is the commanded world-to-camera pose
+and K holds fixed normalized intrinsics lifted to homoge-
+neous coordinates. As a result, attention depends on poses
+only through relative products:
+ℓij = q⊤
+i (PiP −1
+j
+)kj,
+oi =
+X
+j
+aij(PiP −1
+j
+)vj,
+(1)
+where i, j index frames,
+suppressing token indices;
+qi, kj, vj are query, key, value vectors, ℓij the logit, aij
+its softmax weight, and oi the output. For chunk indices Cc,
+let uc = {PiP −1
+j
+: i ∈Cc, j ∈Wc}. Each chunk is then
+sampled from
+pθ(zc | zWc, uc),
+(2)
+where θ denotes the model parameters and zWc the clean
+context latents in the KV window.
+3.2. Returns and Return Blindness
+Definition 1 (absolute camera placement). Absolute camera
+placement is the ability to put the camera at a commanded
+pose in the generated world, so that the pose alone deter-
+mines which previously generated content is visible.
+Definition 2 (return). A chunk returns when its commanded
+pose is within 10◦and 0.15 ¯D of a pose visited at least two
+chunks earlier, after the camera has departed by at least
+25◦or 0.4 ¯D. Here ¯D is the largest distance from the first
+commanded camera center to any center issued so far, so the
+rule depends only on past commands.
+We call an instantaneous change of the commanded pose
+between chunks a camera jump. Let yj and yc denote the
+model’s first-visit and return frames, with yc the frame of
+the last latent in the returning chunk. With a relative-rotation
+estimator E(y, y′) ∈SO(3) and the geodesic angle ∠from
+the identity, the return error e = ∠E(yj, yc) is the orienta-
+tion difference between the return and the model’s own first
+visit, estimated from the frames without alignment.
+Theorem 1 (return blindness). For any generator of the form
+Eq. (2) and a first visit j /∈Wc, the return satisfies xc ⊥yj |
+(zWc, uc).
+The proof is in Appendix D.2. Once the window no
+longer holds the first visit, its content must be supplied from
+outside the window.
+3.3. Writing and Reading the Canvas
+A return must show what the first visit generated, so the
+canvas keeps each location’s first observation and never over-
+writes it. It is kept outside the attention window: adding
+every stored frame to attention would grow its cost with the
+number of frames, while a fixed window would still bound
+access to earlier content (Theorem 1). A single panorama
+cannot hold views taken from different camera centers, so
+the canvas takes one of two forms. Under pure rotation every
+view is part of one sphere of directions, and the canvas is an
+equirectangular panorama. Under translation, it is a point
+3
+
+
+[PDF page 4]
+noisy target
+render (t= 0)
+cached
+frozen
+LoRA
+Canvas c
+empty
+Panorama (rotation)
+Point cloud (translation)
+First frame
+Commanded
+poses
+Render
+VAE Encoder
+Per-frame binding
+Noise
+KV cache
+DiT
+DiT Block
+DiT Block
+DiT Block
+VAE Decoder
+Output
+Chunk c−1
+Chunk c
+Chunk c+1
+Write back where empty
+Figure 2. Overview of CamCanvas. For every chunk, the canvas is rendered at each commanded pose and placed after the noisy targets at
+timestep zero, with target k attending only to render k. The decoded chunk is written back only where the canvas is still empty.
+cloud. Both are initialized from the first frame and extended
+with the decoded outputs of every chunk.
+Rotation canvas. The state before chunk c is Sc =
+(Cc, Mc), with panoramic content Cc and a binary observed
+mask Mc. We reproject each decoded chunk xc onto the
+panorama to obtain content exc and an in-view indicator Bc,
+and update pixelwise:
+Uc = Bc(1 −Mc),
+Mc+1 = max(Mc, Uc),
+Cc+1 = (1 −Uc)Cc + Ucexc.
+(3)
+The update mask Uc admits only previously unobserved lo-
+cations, so each return reads content whose error is incurred
+once, when it is written and read.
+Translation canvas. The state is a point set Pc of colored
+3D points. For every new chunk we estimate depth with
+VGGT [48] and align its scale to the stored points. As in the
+panorama, pixels where the stored points already render con-
+tent are discarded, and the remaining pixels are unprojected
+at the commanded pose and added to Pc:
+Pc+1 = Pc ∪
+
+π−1
+Wk(u, sc dk(u)), xk(u)
+	
+u∈Vk,
+(4)
+where dk is the estimated depth of frame k, sc the aligned
+scale, Vk the retained pixels, and π−1
+W unprojection at pose
+W. Appendix B gives the alignment and rejection rules and
+the RealEstate10K setting.
+Reading. For each pixel frame p of a chunk, we render
+rp = Π(Sc, W pix
+p
+), where Π is the renderer and W pix
+p
+is
+the commanded pose of that pixel frame, obtained from
+the sequence Wk. Rotations resample the panorama on the
+sphere of directions. Translations splat the stored points
+with a depth buffer, so nearer points occlude farther ones.
+The rendered view covers a fraction κ of the target, and the
+generator completes the remaining 1 −κ. Consequently,
+newly written pixels come from a frame generated with the
+covered part of the same view as its condition, so content on
+both sides of a boundary between stored and new content is
+produced together in one frame.
+3.4. Injecting the Commanded View
+The rendered view and the frames to be generated share
+the commanded pose, so their relative transform in Eq. (1)
+is the identity. This alignment lets attention reproduce the
+requested view directly, without inferring a change of view-
+point.
+Rather than adding rendered views as extra context
+frames, we encode the rendered sequence with the target’s
+video VAE and interleave condition and target tokens on
+the same token grid, which keeps command following intact
+(Sec. 4.3). Each chunk holds its three noisy target latents
+followed by their three condition latents, and each condition
+token carries its target’s pose. The condition is supplied for
+every chunk, not only for returns, since a jump can come
+in any chunk and the model receives no separate signal for
+when a return occurs. The condition tokens stay at timestep
+zero, since noise would remove information needed for re-
+production.
+Per-frame binding. Within a chunk, target latent k at-
+tends to its own condition latent and not to the conditions
+of the other latents in the chunk. History, the other target
+latents, and all condition tokens of earlier chunks remain
+visible. Without this binding, latent k also sees the views
+rendered for the other poses of its chunk, so the content it
+reproduces is not tied to a single view.
+4
+
+
+[PDF page 5]
+Table 1. Panorama jump returns. AUC: area under the curve of the fraction of returns with e below a threshold, for thresholds up to 5◦
+(%); e: median return error (◦); ϕ: out-of-window fraction. Best in bold, second best underlined.
+within window
+51◦
+70◦
+90◦
+110◦
+ϕ = 2%
+ϕ = 23%
+ϕ = 45%
+ϕ = 60%
+ϕ = 77%
+Method
+AUC↑
+e ↓
+AUC↑
+e ↓
+AUC↑
+e ↓
+AUC↑
+e ↓
+AUC↑
+e ↓
+Ground-truth renders
+93.8
+0.2
+95.0
+0.2
+96.1
+0.1
+96.8
+0.1
+97.7
+0.1
+Wan2.2-5B
+0.0
+53.8
+1.6
+60.4
+0.0
+70.0
+0.0
+70.0
+0.0
+53.5
+MiniMax-H3-33B
+5.0
+19.0
+0.0
+24.1
+6.8
+18.9
+28.8
+3.5
+48.4
+2.0
+LingBot-World
+0.2
+64.6
+0.0
+44.3
+0.0
+62.8
+0.0
+74.2
+1.7
+58.1
+HY-WorldPlay
+0.0
+39.3
+0.0
+42.7
+0.0
+63.5
+0.0
+81.4
+0.0
+124.1
+GEN3C
+68.0
+0.6
+69.4
+0.4
+50.3
+1.2
+30.0
+36.8
+48.5
+2.6
+CamCanvas
+89.3
+0.3
+87.3
+0.2
+94.1
+0.3
+94.7
+0.2
+96.0
+0.2
+Table 2. Returns on RealEstate10K. PSNR and LPIPS compare returns with the real frames. Best in bold, second best underlined.
+Jump return to the first frame
+Out and back
+Method
+AUC↑
+e ↓
+PSNR↑LPIPS↓
+¯e ↓
+PSNR↑LPIPS↓MEt3R↓
+Wan2.2-5B
+0.5
+25.2
+9.9
+0.703
+6.3
+10.7
+0.650
+0.329
+HY-WorldPlay
+18.0
+8.7
+10.1
+0.707
+13.0
+9.7
+0.725
+0.291
+LingBot-World
+5.2
+13.3
+12.6
+0.576
+27.4
+10.8
+0.715
+0.414
+GEN3C
+98.4
+0.0
+32.1
+0.057
+0.1
+16.5
+0.379
+0.037
+CamCanvas
+96.2
+0.2
+21.0
+0.199
+0.5
+14.9
+0.430
+0.140
+3.5. Training
+We keep the block-causal Wan2.2-5B world model frozen
+and adapt only its self-attention [25, 46], so that the back-
+bone’s generation is kept and the adapter learns to read
+the condition. We attach rank-32 low-rank adapters [22]
+to the query, key, value, and output projections of all 30
+self-attention blocks (23.6M trainable parameters), while
+cross-attention and feed-forward layers stay frozen.
+We train the adapter with teacher-forced flow matching
+[36] on 21-latent-frame clips, with the per-frame binding
+as at inference. Each three-frame chunk samples its own
+diffusion timestep t and is interleaved at timestep zero with
+its rendered condition rc, which keeps only content observed
+in the first frame or in earlier chunks, rendered at the chunk’s
+commanded poses, as the canvas holds at inference. With
+zt
+c = (1 −t)zc + tϵ and ϵ ∼N(0, I), the loss supervises the
+flow velocity on noisy target tokens only:
+L(ψ) = Ec,t,ϵ
+h
+w(t)
+
+
+vθ,ψ(zt
+c, t | z<c, uc, rc)−v⋆
+c
+
+
+2
+2
+i
+, (5)
+where ψ denotes the adapter parameters, w(t) the scheduler
+weight, z<c the ground-truth context, and v⋆
+c the target ve-
+locity (Appendix B). Training runs for 2000 steps. Rotation
+clips come from about 900 CC0 Poly Haven panoramas [40]
+at 2048 × 4096 and include camera jumps and jumps back
+to earlier views. Translation clips come from TartanAir and
+Sekai, with conditions built by per-chunk depth write-back
+as at inference [34, 50].
+4. Experiments
+We first describe the setup (Sec. 4.1). We then examine
+whether existing world models execute jumps and return
+to their first visit, and whether CamCanvas returns across
+rotation, translation, real video, and indoor scenes (Sec. 4.2).
+Finally, we ablate its design choices (Sec. 4.3).
+4.1. Setup
+Protocols. We evaluate whether models reach the com-
+manded viewpoint and preserve content by commanding
+the camera away and back, using the protocols detailed in
+Appendix A. The panorama protocol tests four jump sizes
+(51◦–110◦) and a within-window return on 91 panoramas,
+with 249 frames per trajectory (Fig. 1). Two protocols use
+300 clips of the RealEstate10K test set [72]: a jump return
+to an earlier real frame and an out-and-back trajectory. Ro-
+tation and translation cycles, in which the camera moves
+out and retraces its path back, use the same 91 panoramas.
+Partial-coverage returns command a return whose target view
+the canvas covers only in part, so that the generator must
+complete the rest. Indoor returns use 40 rendered trajectories
+in ten real HM3D buildings [42], where the camera looks
+away and back with ground-truth renders available for every
+frame. We use jumps because they separate reaching the
+commanded viewpoint from smooth tracking and occur in
+practice as gaze shifts, snap turns, cuts, and navigation goals
+[9, 11, 31, 44].
+5
+
+
+[PDF page 6]
+Metrics. The return test measures the viewing-angle dif-
+ference e between the return and the model’s own first visit,
+estimated by VGGT without alignment [48]. We report its
+median and the return AUC, the area under the curve of the
+fraction of returns with e below a threshold, for thresholds
+from 0 to 5◦, in percent. Ground-truth renders reach 94–98,
+the estimator’s floor. The out-of-window fraction ϕ is the
+share of the target view outside the attention window. PSNR
+and LPIPS [69] compare returns with the real frames on
+RealEstate10K, which tests agreement with the observed
+scene, and with the paired first-visit frames on cycles. We
+also report MEt3R [2] for content consistency and mean
+return error ¯e on cycles and out-and-back trajectories. Un-
+der translation, orientation alone does not show whether the
+camera returned to the correct position, so we also report
+the position error ¯d. It is the distance between the estimated
+camera centers of each return frame and its paired outbound
+frame, normalized by the largest estimated distance from the
+first camera center and averaged over the return. For partial-
+coverage returns we report the return AUC and fidelity on
+covered pixels against the first visit.
+Methods. We compare CamCanvas with the Wan2.2-5B
+block-causal base model [25, 46], MiniMax-H3-33B [25],
+LingBot-World [13], HY-WorldPlay with retrieval-based
+memory [45], and GEN3C, a bidirectional video model that
+renders a 3D cache into every frame [43]. All models re-
+ceive the same commands and first frames through their own
+inference code. GEN3C runs its released code (Cosmos-7B)
+with our per-frame poses and intrinsics and MoGe depth on
+the first frame. It receives the whole trajectory before genera-
+tion, which it splits into segments of 121 frames, so it knows
+each return command while generating the outbound frames.
+Wan2.2-5B and CamCanvas share the backbone, prompts
+and seeds. All results are averaged over three random seeds.
+4.2. Main Results
+Existing models. Existing models follow small smooth com-
+mands but rotate far less than commanded on jumps (Fig. 3).
+Wan2.2-5B, MiniMax-H3-33B and HY-WorldPlay follow
+commands of about 2◦per step, while LingBot-World turns
+0.4◦. Their median jump rotations are 1.6–11.7◦, except for
+Wan2.2-5B’s 27.4◦at 110◦, while the median rotation of
+CamCanvas is within 1.3◦of the command at every level.
+Across four backbones from three families, the return test
+exposes failures to reach the commanded viewpoint (Ta-
+ble 1), and SANA-WM [74] has a median return error of
+4.6◦even on the rotation cycle, where the camera returns
+smoothly. Wan2.2-5B ends a median 54–70◦from its first
+visit at every level, and within-window returns fail as often
+as out-of-window returns. Camera-following metrics aver-
+aged over trajectories made mostly of small steps can remain
+favorable while returns fail, even when the target remains in
+the window.
+smooth
+(≈2°)
+jump
+45°
+51°
+70°
+90°
+110°
+commanded rotation of the step
+1°
+10°
+100°
+executed rotation
+Wan2.2-5B
+MiniMax-H3-33B
+LingBot-World
+HY-WorldPlay
+CamCanvas
+commanded
+Figure 3. Existing models do not jump. Median executed rotation
+per step; grey bars mark the commands. All models follow smooth
+steps, but only CamCanvas executes jumps.
+Panorama jump returns. CamCanvas returns to its own
+first visit at every jump size, close to the estimator’s floor: its
+return AUC is 87.3–96.0 against 93.8–97.7 for ground-truth
+renders and at most 1.7 for Wan2.2-5B, LingBot-World and
+HY-WorldPlay (Table 1, Fig. 5). Those models end 39–124◦
+away from their own first visit, and HY-WorldPlay produces
+a plausible view at the wrong pose (Fig. 4). MiniMax-H3-
+33B keeps its first frame in attention, so its AUC rises only as
+the target moves closer to that frame, not because the camera
+reaches the commanded pose. GEN3C reaches 30.0–69.4,
+with 30.0 at the 90◦level. Within-window returns, whose
+target remains in attention, fail as well: the streaming base-
+lines reach at most 5.0 and GEN3C 68.0, while CamCanvas
+reaches 89.3.
+Real video. The same holds on real video, where a return
+must also reproduce a real frame. CamCanvas reaches a
+return AUC of 96.2 on jump returns to the first frame against
+0.5 for the base model (Table 2), with PSNR 21.0 against
+9.9 dB and LPIPS 0.199 against 0.703. The streaming and
+retrieval-based baselines reach 5.2–18.0 on the same jump
+return. GEN3C reaches 98.4 and reproduces the first frame
+more closely, while CamCanvas reaches 96.2 generating
+chunk by chunk. On out-and-back trajectories, CamCanvas
+reduces ¯e to 0.5◦from the base model’s 6.3◦, compared
+with 13.0–27.4◦for those baselines, and GEN3C reaches
+0.1◦with return PSNR 16.5 dB. CamCanvas reaches return
+PSNR 14.9 against 10.7 dB for the base model and MEt3R
+0.140 against 0.329. Appendix C reports returns to real
+frame 3 (Table S5) and content consistency along return
+paths.
+Rotation and translation cycles. Content scores alone
+reward a camera that barely moves, so we read them to-
+gether with the return error. On the rotation cycle (Table 3,
+Fig. 6), CamCanvas reaches paired-frame PSNR 27.9 dB
+against 15.1 dB for Wan2.2-5B, MEt3R 0.044 against 0.225,
+and a mean return error of 0.6◦against 6.6◦. HY-WorldPlay
+6
+
+
+[PDF page 7]
+jump back 90°
+first visit
+76.0°
+117.1°
+77.9°
+87.1°
+0.1°
+jump back 110°
+first visit
+56.2°
+176.5°
+73.4°
+113.5°
+0.1°
+input
+41.9°
+39.8°
+29.3°
+0.0°
+0.0°
+input
+9.9°
+11.0°
+6.2°
+0.1°
+0.1°
+83.6°
+0.2°
+camera path
+Wan2.2-5B
+HY-WorldPlay
+LingBot-World
+GEN3C
+CamCanvas
+(a) Panorama
+(b) RealEstate10K
+ground truth
+Wan2.2-5B
+CamCanvas
+CamCanvas
+update stored content
+w/o binding
+(c) HM3D indoor, jump back 90°
+(d) Ablation, jump back 70°
+Figure 4. Qualitative returns. (a) Panorama and (b) RealEstate10K jump returns, (c) an HM3D indoor return, and (d) ablation variants.
+Each return shows the method’s own first visit as a blue inset (in (b), the input) and is framed green when its return error, in the corner, is
+below 5◦and red otherwise; in (d), red marks returns whose content differs from the first visit. Baselines land on a different view, while
+CamCanvas shows its first visit again. Updating stored content returns to a changed view, and removing per-frame binding tears the return.
+0
+1
+2
+3
+4
+5
+threshold (°)
+0
+20
+40
+60
+80
+100
+returns below (%)
+(a) Panorama jump returns
+0
+1
+2
+3
+4
+5
+threshold (°)
+(b) RealEstate10K
+Ground-truth renders
+Wan2.2-5B
+MiniMax-H3-33B
+HY-WorldPlay
+LingBot-World
+GEN3C
+CamCanvas
+Figure 5. Return accuracy. Fraction of returns whose return error
+is below a threshold; the area under each curve up to 5◦is the return
+AUC. (a) The 91 out-of-window panorama jump returns over all
+jump levels, with ground-truth renders (dashed) as the estimator
+floor. (b) RealEstate10K returns to the input frame.
+retrieves stored views, yet its ¯e is 27.5◦. LingBot-World
+reaches high content scores only because its camera turns
+1.7◦of the commanded 40◦. On the translation cycle, Cam-
+Canvas lowers the mean return error from 7.9◦to 0.4◦and
+the position error ¯d from 0.38 to 0.036, with paired-frame
+Table 3. Rotation and translation cycles. Metrics compare paired
+return and outbound frames; ¯d is the relative position error (0.06
+on ground-truth renders). Best in bold, second best underlined.
+Rotation cycle
+Translation cycle
+Method
+PSNR↑LPIPS↓MEt3R↓¯e ↓PSNR↑LPIPS↓MEt3R↓¯e ↓
+¯d ↓
+Wan2.2-5B
+15.1
+0.408
+0.225
+6.6
+15.8
+0.463
+0.320
+7.9 0.384
+HY-WorldPlay
+11.2
+0.568
+0.265
+27.5
+14.4
+0.467
+0.296
+4.2 0.305
+LingBot-World
+23.4
+0.164
+0.070
+22.1
+17.2
+0.394
+0.312
+13.9 0.225
+GEN3C
+25.2
+0.130
+0.060
+0.5
+17.8
+0.430
+0.310
+2.0 0.230
+CamCanvas
+27.9
+0.092
+0.044
+0.6
+24.3
+0.156
+0.083
+0.4 0.036
+PSNR 24.3 dB against 15.8 dB. GEN3C reaches a mean re-
+turn error of 2.0◦and ¯d of 0.23, on par with LingBot-World’s
+0.22, whose ¯e is 13.9◦. Its paired-frame PSNR is 17.8 dB.
+Fig. S1 plots PSNR along the return.
+Command following and completion. The canvas helps
+before any return as well: the median outbound orientation
+error is 2.08◦against 7.84◦for Wan2.2-5B (Table 5). Where
+the canvas covers only part of the return target (69% on the
+median clip), the generator completes the rest: CamCanvas
+reaches a return AUC of 72.1 with a median error of 0.76◦
+and reproduces the covered pixels at PSNR 26.3 dB against
+the first visit.
+Indoor scenes. On the HM3D look-back trajectories, the
+7
+
+
+[PDF page 8]
+Wan2.2-5B
+LingBot
+GEN3C
+Ours
+Rotating away
+Rotating back
+12
+60
+182
+230
+12
+60
+182
+230
+12
+60
+182
+230
+12
+60
+182
+230
+Figure 6. Rotation cycle. Frames 182 and 230 return to the poses of
+frames 60 and 12. Wan2.2-5B returns to a different place, LingBot-
+World barely rotates, and GEN3C and CamCanvas return to the
+first-visit view.
+Table 4. SANA-WM transfer on the rotation cycle. Metrics as in
+Table 3. Best results are in bold.
+Rotation cycle, 91 panoramas
+Method
+PSNR↑LPIPS↓MEt3R↓
+¯e ↓
+SANA-WM
+15.4
+0.425
+0.253
+8.0
+SANA-WM + CamCanvas
+23.2
+0.196
+0.118
+1.4
+return AUC is 96.3 for CamCanvas against 0 for Wan2.2-5B,
+with median return error 0.13◦against 53.6◦. On 26 HM3D
+trajectories that orbit an object by 120◦and then jump back,
+CamCanvas ends at a median position return ratio, the re-
+maining distance to the first camera center relative to the
+largest distance along the orbit, of 0.013 against 0.472 for
+Wan2.2-5B, with median rotation error 0.8◦against 36.8◦
+(Table S6).
+Transfer to another architecture. CamCanvas also im-
+proves the rotation cycle on SANA-WM [74], raising PSNR
+from 15.4 to 23.2 dB, lowering LPIPS from 0.425 to 0.196
+and MEt3R from 0.253 to 0.118, and reducing ¯e from 8.0◦
+to 1.4◦(Table 4). SANA-WM uses linear attention [28] and
+8× temporal compression. The same rendered condition car-
+ries over, supplied with a rank-32 adapter on the returning
+chunks that the rule of Sec. 3.2 selects from the commands
+(Appendix B).
+4.3. Ablations
+Table 5 replaces one design choice at a time on a fixed subset
+of 30 panorama trajectories with the same returning chunks
+(Table S1). The choices concern what is stored, how it is
+supplied, and which view each frame reads.
+What is stored. A return can only show what the canvas
+still holds. Updating stored content with every observation,
+as caches refreshed from the model’s outputs do [70], makes
+each return read content that has passed through more gener-
+Table 5. Ablations on panorama jump returns. AUC and e as
+in Table 1; LPIPS compares returns with first visits; eout: median
+outbound error (◦). Best in bold, second best underlined.
+Method
+AUC↑
+e ↓
+LPIPS↓eout ↓
+Wan2.2-5B
+0.0
+63.92
+0.673
+7.84
+CamCanvas
+93.5
+0.22
+0.088
+2.08
+Update instead of first write
+4.7
+8.16
+0.347
+22.46
+Condition noised to target timestep
+9.7
+11.14
+0.505
+3.85
+Canvas kept for one chunk
+16.9
+21.84
+0.463
+2.76
+Canvas as context frames
+54.9
+1.67
+0.289
+10.42
+First frame and last chunk only
+90.7
+0.32
+0.169
+2.58
+Without per-frame binding
+68.2
+1.29
+0.262
+2.42
+ations, and the return AUC drops from 93.5 to 4.7. It also
+degrades the outbound path: each chunk overwrites the re-
+gion it sees with its own output, placed at the commanded
+pose, so a small deviation of one chunk is passed to the next,
+and the outbound error grows steadily to 22.46◦. Keeping
+the canvas for only one chunk drops the AUC to 16.9. Stor-
+ing only the first frame and the last chunk, the cache kept
+by GEN3C’s released code, reaches 90.7, since these targets
+lie within the first 66◦of the sweep. On 30 returns to a view
+generated 114◦into a faster sweep, neither the first frame nor
+recent, its AUC falls to 2.6 against 76.0 for the full canvas.
+How it is supplied. The condition must carry the stored
+content intact and at the target pose. Noising it to the tar-
+get’s timestep, as in partially noised warped conditions [30],
+drops the AUC to 9.7. Supplying the rendered views as ex-
+tra context frames lowers it to 54.9 and loosens command
+following, with the outbound error growing from 2.08◦to
+10.42◦.
+Which view each frame reads. Without the per-frame
+binding, the AUC drops to 68.2 and LPIPS against the first
+visit rises from 0.088 to 0.262: a latent that also sees the
+views rendered for other poses mixes them, and the return
+tears (Fig. 4d).
+5. Conclusion
+We presented CamCanvas, which obtains absolute camera
+placement by retrieving the content generated at the com-
+manded pose instead of executing the motion to it. Relative
+commands with a finite window cannot recover a first visit
+that has left the window (Theorem 1), so CamCanvas keeps
+each location’s first observation outside the window, supplies
+it intact at the commanded pose, and binds each frame to
+its own rendered view. Measured by the return test against
+the model’s own first visit, returns reach the commanded
+pose in panoramas, real videos, and indoor scenes, and on
+SANA-WM, a world model with a different architecture.
+More broadly, these results suggest that an interactive world
+model can return to any place it has generated by retrieving
+8
+
+
+[PDF page 9]
+its own outputs, rather than by attending to a longer history.
+Limitations and future work. CamCanvas assumes
+static scenes: the canvas stores content as first generated,
+so moving objects would be shown where they were. Tra-
+jectories reach 249 frames, and translations stay at room
+scale. The translation canvas inherits monocular depth er-
+rors, which alignment and rejection limit but do not remove.
+Longer explorations, larger translations, and dynamic con-
+tent remain future work.
+References
+[1] Eloi Alonso, Adam Jelley, Vincent Micheli, Anssi Kanervisto,
+Amos Storkey, Tim Pearce, and Franc¸ois Fleuret. Diffusion
+for world modeling: Visual details matter in Atari. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+2024. 1
+[2] Mohammad Asim, Christopher Wewer, Thomas Wimmer,
+Bernt Schiele, and Jan Eric Lenssen. MEt3R: Measuring
+multi-view consistency in generated images. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2025. 6
+[3] Sherwin Bahmani, Ivan Skorokhodov, Guocheng Qian, Ali-
+aksandr Siarohin, Willi Menapace, Andrea Tagliasacchi,
+David B. Lindell, and Sergey Tulyakov. AC3D: Analyzing
+and improving 3D camera control in video diffusion trans-
+formers. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), 2025. 2
+[4] Jake Bruce, Michael Dennis, Ashley Edwards, Jack Parker-
+Holder, Yuge Shi, Edward Hughes, Matthew Lai, Aditi
+Mavalankar, Richie Steigerwald, Chris Apps, Yusuf Aytar,
+Sarah Bechtle, et al. Genie: Generative interactive environ-
+ments. In International Conference on Machine Learning
+(ICML), pages 4603–4623, 2024. 2
+[5] Chenjie Cao, Jingkai Zhou, Shikai Li, Jingyun Liang, Chao-
+hui Yu, Fan Wang, Xiangyang Xue, and Yanwei Fu. Uni3C:
+Unifying precisely 3D-enhanced camera and human motion
+controls for video generation. In ACM SIGGRAPH Asia
+Conference Papers, 2025. 2
+[6] Boyuan Chen, Diego Mart´ı Mons´o, Yilun Du, Max Sim-
+chowitz, Russ Tedrake, and Vincent Sitzmann. Diffusion
+forcing: Next-token prediction meets full-sequence diffu-
+sion. In Advances in Neural Information Processing Systems
+(NeurIPS), 2024. 2
+[7] Thomas M. Cover and Joy A. Thomas. Elements of Informa-
+tion Theory. Wiley, 2 edition, 2006. 20
+[8] Justin Cui, Jie Wu, Ming Li, Tao Yang, Xiaojie Li, Rui
+Wang, Andrew Bai, Yuanhao Ban, and Cho-Jui Hsieh. Self-
+Forcing++: Towards minute-scale high-quality video gener-
+ation. In International Conference on Learning Representa-
+tions (ICLR), 2026. 2
+[9] James E. Cutting, Jordan E. DeLong, and Christine E.
+Nothelfer. Attention and the evolution of Hollywood film.
+Psychological Science, 2010. 5
+[10] Haoyi Duan, Hong-Xing Yu, Sirui Chen, Fei-Fei Li, and
+Jiajun Wu. WorldScore: A unified evaluation benchmark for
+world generation. In IEEE/CVF International Conference on
+Computer Vision (ICCV), 2025. 3
+[11] Yasin Farmani and Robert J. Teather. Viewpoint snapping to
+reduce cybersickness in virtual reality. In Graphics Interface,
+2018. 5
+[12] Edward G. Freedman. Coordination of the eyes and head
+during visual orienting. Experimental Brain Research, 190
+(4):369–387, 2008. 1
+[13] Zelin Gao, Qiuyu Wang, Jiapeng Zhu, Jingye Chen, Zichen
+Liu, Qingyan Bai, Jiahao Wang, Yufeng Yuan, Hanlin Wang,
+Yichong Lu, et al. Infinite worlds with versatile interactions.
+arXiv preprint arXiv:2607.07534, 2026. 1, 2, 6
+[14] Qiwen Gu, Bingjie Gao, Rui Chen, Geng Li, Jifan Li, Qishuai
+Wen, Li Niu, Jing Tang, Xiangxiang Chu, and Junqiao Zhao.
+R2M-Bench: Evaluating revisit memory via relative con-
+sistency in interactive video world models. arXiv preprint
+arXiv:2608.27328, 2026. 3
+[15] David Ha and J¨urgen Schmidhuber. Recurrent world models
+facilitate policy evolution. In Advances in Neural Information
+Processing Systems (NeurIPS), 2018. 2
+[16] Yoav HaCohen, Benny Brazowski, Nisan Chiprut, Yaki Bitter-
+man, Andrew Kvochko, Avishai Berkowitz, Daniel Shalem,
+Daphna Lifschitz, Dudu Moshe, Eitan Porat, Eitan Richard-
+son, Guy Shiran, Itay Chachy, Jonathan Chetboun, Michael
+Finkelson, Michael Kupchick, Nir Zabari, Nitzan Guetta,
+Noa Kotler, Ofir Bibi, Ori Gordon, Poriya Panet, Roi Benita,
+Shahar Armon, Victor Kulikov, Yaron Inger, Yonatan Shif-
+tan, Zeev Melumian, and Zeev Farbman.
+LTX-2: Effi-
+cient joint audio-visual foundation model. arXiv preprint
+arXiv:2601.03233, 2026. 16
+[17] Richard Hartley and Andrew Zisserman. Multiple View Ge-
+ometry in Computer Vision. Cambridge University Press, 2
+edition, 2004. 20
+[18] Hao He, Yinghao Xu, Yuwei Guo, Gordon Wetzstein, Bo
+Dai, Hongsheng Li, and Ceyuan Yang. CameraCtrl: Enabling
+camera control for video diffusion models. In International
+Conference on Learning Representations (ICLR), 2025. 2
+[19] Hao He, Ceyuan Yang, Shanchuan Lin, Yinghao Xu, Meng
+Wei, Liangke Gui, Qi Zhao, Gordon Wetzstein, Lu Jiang, and
+Hongsheng Li. CameraCtrl II: Dynamic scene exploration
+via camera-controlled video diffusion models. In IEEE/CVF
+International Conference on Computer Vision (ICCV), 2025.
+2
+[20] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+Delving deep into rectifiers: Surpassing human-level perfor-
+mance on ImageNet classification. In IEEE International
+Conference on Computer Vision (ICCV), 2015. 15
+[21] Xianglong He, Chunli Peng, Zexiang Liu, Boyang Wang,
+Yifan Zhang, Qi Cui, Fei Kang, Biao Jiang, Mengyin An,
+Yangyang Ren, et al. Matrix-Game 2.0: An open-source real-
+time and streaming interactive world model. arXiv preprint
+arXiv:2508.13009, 2025. 1, 2
+[22] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. In In-
+ternational Conference on Learning Representations (ICLR),
+2022. 5, 15
+[23] JiaKui Hu, Jialun Liu, Liying Yang, Xinliang Zhang, Kaiwen
+Li, Shuang Zeng, Yuanwei Li, Haibin Huang, Chi Zhang,
+9
+
+
+[PDF page 10]
+and Yanye Lu. Geometry-as-context: Modulating explicit
+3D in scene-consistent video generation to geometry context.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2026. 2, 3
+[24] Junchao Huang, Xinting Hu, Boyao Han, Shaoshuai Shi,
+Zhuotao Tian, Tianyu He, and Li Jiang. Memory forcing:
+Spatio-temporal memory for consistent scene generation on
+Minecraft. arXiv preprint arXiv:2510.03198, 2025. 2
+[25] Junchao Huang, Guian Fang, Shengju Qian, Xianghao Kong,
+Zhuoran Zhao, Wei Huang, Yihua Du, Zixin Zhang, Justin
+Cui, Yuchao Gu, Yukang Chen, Xinting Hu, Tianyu He,
+Shaoshuai Shi, Zhuotao Tian, Xin Wang, Mike Zheng Shou,
+and Li Jiang.
+SolarWM: Open data and scalable train-
+ing for long-horizon video world models. arXiv preprint
+arXiv:2609.02886, 2026. 2, 3, 5, 6, 15
+[26] Tianyu Huang, Wangguandong Zheng, Tengfei Wang, Yuhao
+Liu, Zhenwei Wang, Junta Wu, Jie Jiang, Hui Li, Rynson
+W. H. Lau, Wangmeng Zuo, et al. Voyager: Long-range
+and world-consistent video diffusion for explorable 3D scene
+generation.
+ACM Transactions on Graphics, 44(6):1–15,
+2025. 2, 16
+[27] Xun Huang, Zhengqi Li, Guande He, Mingyuan Zhou, and
+Eli Shechtman. Self Forcing: Bridging the train-test gap
+in autoregressive video diffusion. In Advances in Neural
+Information Processing Systems (NeurIPS), 2025. 2, 15
+[28] Angelos Katharopoulos, Apoorv Vyas, Nikolaos Pappas, and
+Franc¸ois Fleuret. Transformers are RNNs: Fast autoregressive
+transformers with linear attention. In International Confer-
+ence on Machine Learning (ICML), 2020. 8
+[29] Jonathan W. Kelly, Taylor A. Doty, Stephen B. Gilbert, and
+Michael C. Dorneich. Field of view restriction and snap
+turning as cybersickness mitigation tools. IEEE Transactions
+on Visualization and Computer Graphics, 31(9):5704–5712,
+2025. 1
+[30] Hanyang Kong, Xingyi Yang, Xiaoxu Zheng, and Xinchao
+Wang. WorldWarp: Propagating 3D geometry with asyn-
+chronous video diffusion. arXiv preprint arXiv:2512.19678,
+2025. 2, 3, 8, 16
+[31] Michael F. Land. The coordination of rotations of the eyes,
+head and trunk in saccadic turns produced in natural situations.
+Experimental Brain Research, 159(2):151–160, 2004. 5
+[32] Runjia Li, Philip Torr, Andrea Vedaldi, and Tomas Jakab.
+VMem: Consistent interactive video scene generation with
+surfel-indexed view memory. In IEEE/CVF International
+Conference on Computer Vision (ICCV), 2025. 2, 3, 14
+[33] Ruilong Li, Brent Yi, Junchen Liu, Hang Gao, Yi Ma, and
+Angjoo Kanazawa. Cameras as relative positional encod-
+ing. In Advances in Neural Information Processing Systems
+(NeurIPS), 2025. 2, 3
+[34] Zhen Li, Chuanhao Li, Xiaofeng Mao, Shaoheng Lin, Ming
+Li, Shitian Zhao, Zhaopan Xu, Xinyue Li, Yukang Feng,
+Jianwen Sun, et al. Sekai: A video dataset towards world
+exploration. In Advances in Neural Information Processing
+Systems (NeurIPS), Datasets and Benchmarks Track, 2025. 5
+[35] Zhiqiu Lin, Siyuan Cen, Daniel Jiang, Jay Karhade, Hewei
+Wang, Chancharik Mitra, Yu Tong Tiffany Ling, Yuhan
+Huang, Rushikesh Zawar, Xue Bai, Yilun Du, Chuang Gan,
+and Deva Ramanan. Towards understanding camera motions
+in any video. In Advances in Neural Information Processing
+Systems (NeurIPS), Datasets and Benchmarks Track, 2025. 3
+[36] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxi-
+milian Nickel, and Matt Le. Flow matching for generative
+modeling. In International Conference on Learning Repre-
+sentations (ICLR), 2023. 5
+[37] Kunhao Liu, Wenbo Hu, Jiale Xu, Ying Shan, and Shijian Lu.
+Rolling forcing: Autoregressive long video diffusion in real
+time. In International Conference on Learning Representa-
+tions (ICLR), 2026. 2
+[38] Ilya Loshchilov and Frank Hutter. Decoupled weight de-
+cay regularization. In International Conference on Learning
+Representations (ICLR), 2019. 15
+[39] Zelong Lv, Sicheng Xu, Jianfeng Xiang, Ruicheng Wang,
+Yue Dong, Yu Deng, Guangzhong Sun, and Jiaolong Yang.
+OctWorld: Long-range world-consistent video generation
+with octree-based 3D mapping. In European Conference on
+Computer Vision (ECCV), 2026. 3
+[40] Poly Haven.
+Poly Haven: The public 3D asset library.
+https://polyhaven.com/, n.d. CC0 assets, accessed
+November 2026. 5, 13
+[41] Aniruddha Prithul, Isayas Berhe Adhanom, and Eelke Folmer.
+Teleportation in virtual reality; a mini-review. Frontiers in
+Virtual Reality, 2:730792, 2021. 1
+[42] Santhosh Kumar Ramakrishnan, Aaron Gokaslan, Erik Wi-
+jmans, Oleksandr Maksymets, Alex Clegg, John M. Turner,
+Eric Undersander, Wojciech Galuba, Andrew Westbury, An-
+gel X. Chang, Manolis Savva, Yili Zhao, and Dhruv Batra.
+Habitat-Matterport 3D dataset (HM3D): 1000 large-scale 3D
+environments for embodied AI. In Advances in Neural Infor-
+mation Processing Systems Datasets and Benchmarks Track,
+2021. 5, 14
+[43] Xuanchi Ren, Tianchang Shen, Jiahui Huang, Huan Ling,
+Yifan Lu, Merlin Nimier-David, Thomas M¨uller, Alexander
+Keller, Sanja Fidler, and Jun Gao. GEN3C: 3D-informed
+world-consistent video generation with precise camera con-
+trol. In IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), 2025. 2, 6, 16, 20
+[44] Manolis Savva, Abhishek Kadian, Oleksandr Maksymets,
+Yili Zhao, Erik Wijmans, Bhavana Jain, Julian Straub, Jia Liu,
+Vladlen Koltun, Jitendra Malik, Devi Parikh, and Dhruv Batra.
+Habitat: A platform for embodied AI research. In IEEE/CVF
+International Conference on Computer Vision (ICCV), 2019.
+5
+[45] Wenqiang Sun, Haiyu Zhang, Haoyuan Wang, Junta Wu,
+Zehan Wang, Zhenwei Wang, Yunhong Wang, Jun Zhang,
+Tengfei Wang, and Chunchao Guo. WorldPlay: Towards long-
+term geometric consistency for real-time interactive world
+modeling. arXiv preprint arXiv:2512.14614, 2025. 1, 2, 3, 6,
+14, 16, 20
+[46] Team Wan, Ang Wang, et al.
+Wan:
+Open and ad-
+vanced large-scale video generative models. arXiv preprint
+arXiv:2503.20314, 2025. 3, 5, 6
+[47] Dani Valevski, Yaniv Leviathan, Moab Arar, and Shlomi
+Fruchter. Diffusion models are real-time game engines. In In-
+ternational Conference on Learning Representations (ICLR),
+2025. 1
+10
+
+
+[PDF page 11]
+[48] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea
+Vedaldi, Christian Rupprecht, and David Novotny. VGGT:
+Visual geometry grounded transformer. In IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+2025. 3, 4, 6, 14, 22
+[49] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang, Yu
+Deng, Xin Tong, and Jiaolong Yang. MoGe: Unlocking accu-
+rate monocular geometry estimation for open-domain images
+with optimal training supervision. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), 2025.
+14, 15
+[50] Wenshan Wang, Delong Zhu, Xiangwei Wang, Yaoyu Hu,
+Yuheng Qiu, Chen Wang, Yafei Hu, Ashish Kapoor, and
+Sebastian Scherer. TartanAir: A dataset to push the limits
+of visual SLAM. In IEEE/RSJ International Conference on
+Intelligent Robots and Systems (IROS), 2020. 5
+[51] Zhouxia Wang, Ziyang Yuan, Xintao Wang, Yaowei Li, Tian-
+shui Chen, Menghan Xia, Ping Luo, and Ying Shan. Mo-
+tionCtrl: A unified and flexible motion controller for video
+generation. In ACM SIGGRAPH Conference Papers, 2024. 2
+[52] Zun Wang, Han Lin, Jaehong Yoon, Jaemin Cho, Yue Zhang,
+and Mohit Bansal. AnchorWeave: World-consistent video
+generation with retrieved local spatial memories. In European
+Conference on Computer Vision (ECCV), 2026. 2
+[53] Zile Wang, Zexiang Liu, Jiaxing Li, Kaichen Huang, Baixin
+Xu, Fei Kang, Mengyin An, Peiyu Wang, Biao Jiang, Yichen
+Wei, Yidan Xietian, Jiangbo Pei, et al. Matrix-Game 3.0:
+Real-time and streaming interactive world model with long-
+horizon memory. arXiv preprint arXiv:2604.08995, 2026.
+2
+[54] Tong Wu, Shuai Yang, Ryan Po, Yinghao Xu, Ziwei Liu,
+Dahua Lin, and Gordon Wetzstein. Video world models with
+long-term spatial memory. In Advances in Neural Information
+Processing Systems (NeurIPS), 2025. 2
+[55] Robert H. Wurtz. Neuronal mechanisms of visual stability.
+Vision Research, 48(20):2070–2089, 2008. 1
+[56] Chendong Xiang, Jiajun Liu, Jintao Zhang, Xiao Yang, Zheng-
+wei Fang, Shizun Wang, Zijun Wang, Yingtian Zou, Hang
+Su, and Jun Zhu.
+Geometry-aware rotary position em-
+bedding for consistent video world model. arXiv preprint
+arXiv:2602.07854, 2026. 2
+[57] Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han,
+and Mike Lewis. Efficient streaming language models with
+attention sinks. In International Conference on Learning
+Representations (ICLR), 2024. 3, 20
+[58] Zeqi Xiao, Yushi Lan, Yifan Zhou, Wenqi Ouyang, Shuai
+Yang, Yanhong Zeng, and Xingang Pan. WorldMem: Long-
+term consistent world simulation with memory. In Advances
+in Neural Information Processing Systems (NeurIPS), 2025.
+2, 20
+[59] Ting-Bing Xu, Jiacheng Sui, Zhe Gao, Kewei Shi, Wenjin
+Yang, Zhicheng Liu, Zhaoxu Sun, Mingchao Sun, Hongyu
+Pan, Fan Jiang, Mu Xu, Qi Fan, Yang Gao, Yong Li, and Bao-
+quan Chen. WorldRoamBench: An open-world benchmark
+for long-horizon stability of interactive world models. arXiv
+preprint arXiv:2606.31672, 2026. 3
+[60] Tian-Xing Xu, Zi-Xuan Wang, Guangyuan Wang, Li Hu,
+Zhongyi Zhang, Peng Zhang, Bang Zhang, and Song-Hai
+Zhang. UCM: Unified modeling of camera control and mem-
+ory with time-aware positional encoding warping for world
+models. In ACM SIGGRAPH Conference Papers, 2026. 2
+[61] Shuai Yang, Wei Huang, Ruihang Chu, Yicheng Xiao, Yuyang
+Zhao, Xianbang Wang, Muyang Li, Enze Xie, Yingcong
+Chen, Yao Lu, Song Han, and Yukang Chen. LongLive:
+Real-time interactive long video generation. In International
+Conference on Learning Representations (ICLR), 2026. 2
+[62] Tianwei Yin, Micha¨el Gharbi, Taesung Park, Richard Zhang,
+Eli Shechtman, Fr´edo Durand, and William T. Freeman. Im-
+proved distribution matching distillation for fast image syn-
+thesis. In Advances in Neural Information Processing Systems
+(NeurIPS), 2024. 15
+[63] Tianwei Yin, Qiang Zhang, Richard Zhang, William T Free-
+man, Fredo Durand, Eli Shechtman, and Xun Huang. From
+slow bidirectional to fast autoregressive video diffusion mod-
+els. In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2025. 2, 15
+[64] Kaining Ying, Hengrui Hu, Siyu Ren, Jiamu Li, Fengjiao
+Chen, Ziwen Wang, Xuezhi Cao, Xunliang Cai, and Henghui
+Ding. WBench: A comprehensive multi-turn benchmark for
+interactive video world model evaluation. arXiv preprint
+arXiv:2605.25874, 2026. 3
+[65] Jiwen Yu, Jianhong Bai, Yiran Qin, Quande Liu, Xintao
+Wang, Pengfei Wan, Di Zhang, and Xihui Liu. Context as
+Memory: Scene-consistent interactive long video generation
+with memory retrieval. In ACM SIGGRAPH Asia Conference
+Papers, 2025. 2, 20
+[66] Mark Yu, Wenbo Hu, Jinbo Xing, and Ying Shan. Trajec-
+toryCrafter: Redirecting camera trajectory for monocular
+videos via diffusion models. In IEEE/CVF International
+Conference on Computer Vision (ICCV), 2025. 2
+[67] Wangbo Yu, Jinbo Xing, Li Yuan, Wenbo Hu, Xiaoyu Li,
+Zhipeng Huang, Xiangjun Gao, Tien-Tsin Wong, Ying Shan,
+and Yonghong Tian. ViewCrafter: Taming video diffusion
+models for high-fidelity novel view synthesis. IEEE Trans-
+actions on Pattern Analysis and Machine Intelligence, 2025.
+2
+[68] Wei Yu, Runjia Qian, Yumeng Li, Liquan Wang, Songheng
+Yin, Sri Siddarth Chakaravarthy P, Dennis Anthony, Yang
+Ye, Yidi Li, Weiwei Wan, and Animesh Garg. MosaicMem:
+Hybrid spatial memory for controllable video world models.
+arXiv preprint arXiv:2603.17117, 2026. 2
+[69] Richard Zhang, Phillip Isola, Alexei A. Efros, Eli Shechtman,
+and Oliver Wang. The unreasonable effectiveness of deep
+features as a perceptual metric. In IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), 2018. 6
+[70] Yizhou Zhao, Yifan Wang, Xiaoyuan Wang, Yushu Wu, Hao
+Zhang, Moayed Haji-Ali, Rameen Abdal, Ashkan Mirzaei,
+Yanyu Li, Willi Menapace, Laszlo Jeni, Sergey Tulyakov,
+Peter Wonka, and Chaoyang Wang. GeoStream: Toward
+precise camera controlled streaming video generation. arXiv
+preprint arXiv:2606.15162, 2026. 2, 8, 16
+[71] Guangcong Zheng, Teng Li, Rui Jiang, Yehao Lu, Tao Wu,
+and Xi Li. CamI2V: Camera-controlled image-to-video dif-
+fusion model. arXiv preprint arXiv:2410.15957, 2024. 3,
+13
+11
+
+
+[PDF page 12]
+[72] Tinghui Zhou, Richard Tucker, John Flynn, Graham Fyffe,
+and Noah Snavely. Stereo magnification: Learning view
+synthesis using multiplane images. ACM Transactions on
+Graphics, 37(4), 2018. 5, 13
+[73] Yang Zhou, Ziheng Wang, Yuqin Lu, Haofeng Liu, Jun Liang,
+Shengfeng He, and Jing Li. MoVerse: Real-time video world
+modeling with panoramic Gaussian scaffold. arXiv preprint
+arXiv:2606.13376, 2026. 3
+[74] Haoyi Zhu, Haozhe Liu, Yuyang Zhao, Tian Ye, Jun-
+song Chen, Jincheng Yu, Tong He, Song Han, and Enze
+Xie. SANA-WM: Efficient minute-scale world modeling
+with hybrid linear diffusion transformer.
+arXiv preprint
+arXiv:2605.15178, 2026. 2, 6, 8, 16
+12
+
+
+[PDF page 13]
+Appendix
+The appendix is organized as follows. Sec. A specifies the evaluation protocols and how returns are scored. Sec. B gives
+training and implementation details. Sec. C reports additional quantitative and qualitative results, including GEN3C under
+interactive control and failure cases. Sec. D states the assumptions and proofs of the theoretical results and measures the terms
+of Theorem 2.
+A. Evaluation Protocols and Scoring
+A command trajectory is T = (W0, . . . , WL−1), where Wk is the commanded world-to-camera pose at latent frame k and L
+is the number of latent frames. The attention window holds Nw = 18 latent frames. A return at latent m to target latent j < m
+sets Wm = · · · = Wm+h−1 = Wj, a camera jump kept for h latent frames. For each return, the out-of-window fraction ϕ is
+the fraction of pixels in the target view whose scene direction was last in view at latent ≤m −Nw. It is computed from the
+commands alone before generation. The target age is m −j latent frames.
+Return rule.
+Definition 2 identifies returning chunks from the camera commands alone. We use the poses Wk and
+chunk indices of Sec. 3.1, with indices starting at zero. Let ck be the camera center obtained from W −1
+k . For chunk c, let
+¯D = maxk≤3c+2 ∥ck −c0∥2 over the commands issued up to that chunk.
+A chunk c is a return when a commanded pose in that chunk is near an earlier pose k, and an intervening command departed
+from k. For three-latent-frame chunks, we test some q ∈{3c, 3c + 1, 3c + 2} and k ≤3c −6. Near means rotational distance
+at most 10◦and camera-center distance at most 0.15 ¯D. Departure means that some j with k < j < 3c has rotational distance
+at least 25◦or camera-center distance at least 0.4 ¯D from k. When ¯D ≤10−3, as on rotation-only trajectories, the translation
+terms are dropped. The departure condition distinguishes a return from continued observation during a slow sweep.
+Table S1 lists the returning chunks of each protocol. Because the rule reads only the commands, it is causal with respect to
+the generated frames and gives the same chunks for every method and ablation variant.
+Table S1. Return schedules. Chunks are zero-based. All
+schedules follow from Definition 2 and are shared by all
+variants. †Including the within-window return.
+Protocol
+Returning chunks
+Panorama jump return†
+18, 19, 20
+RealEstate10K jump return
+7
+Panorama rotation cycle
+15–20
+Panorama translation cycle
+14–20
+Table S2. Panorama jump levels. Target and age are given in latent
+frames. Each clip has one out-of-window return at latent 54 and one
+within-window return at latent 60; the within-window row covers the same
+91 clips.
+Level
+Target
+Age
+Jump (◦)
+ϕ
+Clips
+51◦
+30
+24
+50.8
+0.23
+24
+70◦
+21
+33
+70.4
+0.45
+23
+90◦
+12
+42
+90.4
+0.60
+22
+110◦
+3
+51
+110.1
+0.77
+22
+Within window, 45◦
+36
+24
+44.5
+0.02
+91
+Panorama jump protocol.
+The outbound sweep changes yaw by 2.2◦per latent frame with a 4◦sinusoidal pitch oscillation.
+Each trajectory has L = 63 latent frames, corresponding to 249 pixel frames, with one out-of-window return at m = 54 kept
+for h = 3 latents. Targets j ∈{30, 21, 12, 3} are assigned cyclically across clips with random turn sign. These targets give the
+four out-of-window jump levels in Table S2. Each clip also has a within-window return at m = 60 to j = 36, kept for h = 3
+latents. The protocol uses 91 CC0 Poly Haven panoramas not used in training [40]. Each return is scored against that method’s
+own first-visit frame at the target latent.
+RealEstate10K jump protocol.
+Each trajectory has L = 24 latents, corresponding to 93 pixel frames. Latents 0–20 follow
+the real trajectory. A camera jump at m = 21, kept for h = 3 latents, returns to the pose of real frame 0 in half of the clips and
+of real frame 3 in the other half, visited 21 and 17 latents earlier, respectively. The protocol uses 300 clips of the RealEstate10K
+test set [72]. We take CamI2V’s 1,000 RealEstate10K test clips [71] in order and retain clips whose 16-frame camera path
+ends with displacement between 1.0 and 4.7 in RealEstate10K units and rotation between 5◦and 40◦. We keep the first 300
+qualifying clips, whose identifiers will be released with the code. Table 2 reports the 150 returns to real frame 0, and Table S5
+the 150 returns to real frame 3, whose first-visit frame is latent 4. The return frame yc is at latent 23. PSNR and LPIPS
+compare the 12 pixel frames of the returning chunk with the real frame at the target pose.
+13
+
+
+[PDF page 14]
+RealEstate10K out-and-back protocol.
+Each trajectory has L = 42 latents. Latents 0–20 follow the real trajectory, and
+latents 21–41 revisit the same poses in reverse, with Wk = W41−k for 21 ≤k ≤41. This protocol uses the same 300 clips.
+Each return frame is paired with the outbound frame at the same commanded pose. Six return frames coincide with the poses
+of real frames 0, 3, 6, 9, 12 and 15, and PSNR and LPIPS compare them with those real frames. The translation canvas holds
+the first frame with MoGe depth [49].
+Panorama cycles.
+Each trajectory has L = 63 latent frames, corresponding to 249 pixel frames. Outbound latents 0–31 are
+followed by return latents 32–62 along the outbound path in reverse. The same 91 panoramas each supply one rotation cycle
+and one translation cycle. Each return frame is paired with the outbound frame at the same commanded pose, following the
+pairing used by HY-WorldPlay and VMem [32, 45]. Rotation cycles use the rotation canvas, and translation cycles use the
+translation canvas.
+Partial-coverage protocol.
+The 91 panoramas and out-of-window returns of the panorama jump protocol are reused, but
+each return is commanded to the target orientation offset in pitch by ±15◦, ±25◦or ±35◦, so that the canvas covers only part
+of the return view, a median of 69%. Because the commanded return pose differs from the target, the return error is the angle
+between the executed rotation from the target latent to the last held latent, estimated by VGGT, and the commanded rotation.
+Fidelity is the PSNR on covered pixels between the return frames and the canvas rebuilt from the model’s own frames before
+the return and rendered at the return poses.
+HM3D look-back protocol.
+In each of ten HM3D buildings [42], four camera positions are sampled 1.3 m above the floor,
+at least 0.6 m from any visible surface and with a median scene depth of at least 1.5 m, each with a random initial heading.
+Each of the 40 trajectories follows the panorama jump template (Table S2), with jump level and turn direction cycled, and its
+out-of-window return is scored as in the panorama jump protocol. Ground-truth renders are available for every frame.
+HM3D orbit protocol.
+In HM3D buildings [42], a camera 1.3 m above the floor faces the surface point at the image center,
+1.2 to 3.0 m away. Over latents 0–32 it orbits this point on a horizontal circle by 120◦while facing it, and latents 33–41 jump
+back to the first pose and hold. Every orbit pose sees the point unoccluded. Returns are latents 34–41, compared with frame 0.
+The protocol uses 26 trajectories. Ground-truth renders are available for every frame. The position return ratio is the distance
+of the last estimated camera center from the first, divided by the largest distance from the first along the trajectory. The orbit
+error is the median over latents of the horizontal angle at the orbited point between estimated and commanded camera centers,
+after a least-squares scale fit per clip.
+Pose estimation.
+VGGT-1B estimates the camera at each latent frame from the first pixel frame of that latent, with frame zero
+as the reference [48]. Ground-truth renders pass through the same pipeline and give the estimator floor. VGGT also supplies
+the depth written into the translation canvas (Sec. 3.3). The rotation canvas and the translation canvas on RealEstate10K use
+no VGGT depth.
+B. Training and Implementation
+Algorithm S1 summarizes generation with CamCanvas. This section then describes the backbone and adapter, the training
+objective and data, the canvas settings, and the adaptation to SANA-WM.
+Algorithm S1 Generation with CamCanvas
+Require: First frame y0, commands Wk issued one chunk at a time, frozen generator θ with adapter ψ
+1: Initialize the canvas S0 from y0 (panorama, or point cloud with its depth)
+2: for c = 0, 1, . . . do
+3:
+rp ←Π(Sc, W pix
+p
+) for each pixel frame p of chunk c
+▷render at the commanded pose
+4:
+zc ∼pθ,ψ(zc | zWc, uc, rc)
+▷condition at timestep zero, per-frame binding
+5:
+Decode xc and update Sc+1 by Eq. (3) or Eq. (4)
+6:
+Commit [zc | rc] to the KV window
+7: end for
+14
+
+
+[PDF page 15]
+Backbone and adapter.
+The backbone is a block-causal Wan2.2-5B distilled with Self Forcing from a bidirectional camera-
+conditioned model [25, 27, 62, 63]. It generates three latent frames per chunk with four denoising steps. Output images
+are 864 × 480 pixels, with horizontal and vertical fields of view of 89◦and 58◦. For each adapted projection, the LoRA
+adapter [22] adds (α/r)BA with r = α = 32. Matrix A uses Kaiming initialization [20], and B starts at zero.
+Conditioning and objective.
+Training uses teacher-forced flow matching on 21-latent-frame clips. A diffusion timestep is
+sampled for each three-frame chunk. Clean rendered conditions are interleaved as [3 noisy | 3 condition], producing 42 latent
+frames. Condition timesteps are zero, and each condition has the same pose as its corresponding target. The scheduler-weighted
+masked mean squared error supervises flow velocity on noisy latent frames only, with target
+v⋆
+c = mc ⊙(ϵ −zc) + (1 −mc) ⊙vθ(zt
+c, t | z<c, uc),
+(6)
+where mc marks the latent tokens whose 2 × 2 patch the render covers on average by at least half. Where the render has
+content, the target is the ground-truth velocity. Elsewhere it is the frozen backbone’s prediction without the condition, since
+the condition does not determine that content. Condition frames and the supplied clean first frame are excluded from the loss.
+First-frame conditioning and the complete rendered condition each have dropout probability 0.1.
+Table S3. Adapter optimization settings.
+Training setting
+Value
+Optimizer
+AdamW [38]
+Learning rate
+10−4
+Betas
+(0.9, 0.95)
+Weight decay
+0.01
+Warm-up
+100 steps
+Learning-rate schedule
+Cosine with warm-up
+Gradient norm clipping
+1
+Batch size
+1 clip
+Precision
+bfloat16
+Training duration
+2000 steps
+Table S4. Training mix. Trajectory families in the mixed training set of
+3366 clips, as sampled during training. Shares are rounded and sum to
+101%.
+Trajectory family
+Sampled share
+Translation with depth write-back
+32%
+Random walk
+15%
+Smooth sweep with jumps
+12%
+Jump
+12%
+Smooth sweep
+11%
+Jump back to an earlier view
+10%
+Large jump
+9%
+Training data.
+Rotation trajectory families are smooth sweeps, random walks, jumps, and smooth sweeps with jumps.
+Training jump magnitudes are sampled uniformly from 10◦to 45◦. For each target, the condition retains only content observed
+in the first frame or in earlier chunks, rendered at that target’s command pose. Translation conditions are built by the inference
+write-back: the first frame enters with MoGe depth [49], and later frames are written with VGGT depth aligned as in Eq. (4),
+so the adapter sees the same kind of point-cloud render it reads at inference. Jump-back clips command a return to a view
+outside the window and hold it, and large jumps extend the jump range beyond that of the jump family. Table S4 gives the
+sampled proportions of the 3366 rotation and translation clips.
+Canvas and inference.
+The rotation canvas is 8192 × 16384 pixels, in height-by-width order. It is initialized from the given
+first frame and updated from decoded generated frames, keeping the first observation of each location as in Eq. (3). The
+translation canvas is a point cloud initialized from the first frame with VGGT depth scaled to a median of three units, which
+fixes the unit of commanded translations, and extended by Eq. (4) only where the stored points render no content. Each new
+frame’s depth is estimated jointly with the first frame and the last four written frames, so that it is consistent with what is
+already stored.
+On RealEstate10K, the translation canvas holds the first frame with MoGe depth [49], and pixels it leaves empty are filled
+from the rotation canvas. Alignment uses the median depth ratio on overlapping pixels after rejecting ratios beyond three
+scaled median absolute deviations. Frames with less than 5% overlap or more than 10% relative residual are not written. Pixels
+on depth discontinuities, where the depth range in a 3 × 3 window exceeds 10% of its minimum, are dropped. Written masks
+are eroded by two pixels.
+A read renders the canvas at the commanded pose of each pixel frame. For a rotation jump, the pixel frames of the jump
+latent are rendered at the post-jump pose rather than at interpolated intermediate poses, so the condition never shows a view
+the camera was not commanded to. Uncovered pixels are zero with an associated coverage mask.
+15
+
+
+[PDF page 16]
+Adaptation to SANA-WM.
+As for Wan2.2-5B, the condition is the canvas rendered at the commanded pose and encoded by
+the backbone’s VAE [74]. SANA-WM uses linear attention and an LTX-2 VAE [16] with eightfold temporal compression.
+Condition and target tokens are interleaved on the same token grid, with the per-frame binding and the objective of Sec. 3.5,
+and only rank-32 adapters are trained. The backbone is the chunk-causal SANA-WM checkpoint at 720p with 1.6B parameters.
+The adapters are trained for 2000 steps at learning rate 10−4 on 16-latent-frame panorama rotation clips with the backbone
+frozen.
+C. Additional Results
+This section reports results referenced in Sec. 4. Table S5 reports RealEstate10K jump returns to real frame 3, and Table S6
+the HM3D object orbits with a jump back (Sec. 4.2).
+Table S5. Jump returns to real frame 3 on RealEstate10K. Metrics as
+in Table 2. Best in bold, second best underlined.
+Method
+AUC↑
+e ↓
+PSNR↑
+LPIPS↓
+Wan2.2-5B
+1.6
+18.4
+10.3
+0.690
+HY-WorldPlay
+13.8
+8.7
+10.0
+0.695
+LingBot-World
+13.1
+9.8
+12.0
+0.595
+GEN3C
+81.0
+0.8
+17.9
+0.244
+CamCanvas
+76.4
+1.0
+17.3
+0.285
+Table S6. HM3D object orbits with a jump back. ρpos:
+median position return ratio; erot: median rotation error of
+the return (◦); eorb: median orbit error (◦); LPIPS compares
+returns with first visits.
+Method
+ρpos ↓
+erot ↓
+eorb ↓LPIPS↓
+Wan2.2-5B
+0.472
+36.80
+8.56
+0.677
+CamCanvas
+0.013
+0.80
+1.89
+0.366
+GEN3C with interactive control.
+In Table 2, GEN3C receives the whole trajectory in one 121-frame pass, so its outbound
+frames are generated with the return already known. We also run GEN3C interactively, following its official demo: the first
+pass receives only the outbound poses, and the second pass continues from the last generated frame with the return poses.
+Under interactive control, the AUC of GEN3C drops from 98.4 to 92.7 for returns to the first frame and from 81.0 to 70.0 for
+returns to real frame 3, and its PSNR for returns to the first frame drops from 32.1 to 22.5 dB (Table S7). CamCanvas, which
+generates as a stream, reaches AUC 96.2 and 76.4 on the two returns. Interactive GEN3C keeps a higher PSNR on returns to
+the first frame (22.5 against 21.0 dB), while CamCanvas is higher on returns to real frame 3 (17.3 against 15.6 dB).
+Table S7. GEN3C with interactive control on 300 RealEstate10K jump clips. Metrics as in Table 2. Best in bold, second best underlined.
+Jump return to the first frame
+Jump return to real frame 3
+Method
+AUC↑e ↓PSNR↑LPIPS↓AUC↑e ↓PSNR↑LPIPS↓
+GEN3C, offline
+98.4
+0.0
+32.1
+0.057
+81.0
+0.8
+17.9
+0.244
+GEN3C, interactive
+92.7
+0.1
+22.5
+0.151
+70.0
+1.2
+15.6
+0.332
+CamCanvas
+96.2
+0.2
+21.0
+0.199
+76.4
+1.0
+17.3
+0.285
+Table S8 compares the design choices of methods that condition on stored content (Sec. 2), and Fig. S1 plots PSNR against
+the first visit along the return paths of the cycle and out-and-back protocols.
+Table S8. Design choices of methods that condition on stored content. Interactive: commands arrive one at a time and generated frames
+are final. Stored content: what is kept and how it is updated. Condition: what the generator receives for the target view.
+Method
+Interactive Stored content and update
+Condition for the target view
+GEN3C [43]
+no
+point cloud; first frame plus the latest added frame
+render, concatenated along channels
+Voyager [26]
+no
+point cloud; points added in unseen regions
+RGB-D render
+GeoStream [70]
+yes
+point cloud rebuilt from the latest frame at each
+refresh
+render of the rebuilt cache
+WorldWarp [30]
+yes
+3D Gaussians re-optimized per chunk
+warped content, partially noised
+HY-WorldPlay [45]
+yes
+past frames, retrieved
+frames observed at other poses
+CamCanvas
+yes
+rotation: panorama; translation: point cloud from
+per-chunk depth; both first write
+render at the target pose, noise-free, per frame
+16
+
+
+[PDF page 17]
+0
+10
+20
+30
+10
+15
+20
+25
+30
+PSNR to the first visit (dB)
+panorama, rotation cycle
+0
+10
+20
+30
+15
+20
+25
+30
+panorama, translation cycle
+0
+5
+10
+15
+10.0
+12.5
+15.0
+17.5
+20.0
+RealEstate10K, out and back
+latent frames after the camera turns back
+Wan2.2-5B
+HY-WorldPlay
+CamCanvas
+Figure S1. Content consistency along returns. PSNR against the paired first-visit frames for Wan2.2-5B, HY-WorldPlay, and CamCanvas
+on the panorama rotation cycle, the panorama translation cycle, and RealEstate10K out-and-back trajectories. CamCanvas stays close to the
+first visit along the return, while the baselines keep drifting.
+Qualitative results.
+Figures S2–S6 add returns that do not appear in Fig. 4 and follow its conventions: each return shows the
+method’s own first visit as a blue inset and is framed green when its return error is below 5◦and red otherwise. Each caption
+states how the examples were chosen. Fig. S2 shows one panorama return at each jump level, Fig. S3 RealEstate10K returns to
+real frames 0 and 3, and Fig. S4 HM3D returns against ground-truth renders. Fig. S5 compares offline and interactive GEN3C
+with CamCanvas on the clips where interactive control lowers the return PSNR of GEN3C the most.
+jump back 51°
+first visit
+55.3°
+56.1°
+90.1°
+56.5°
+0.2°
+jump back 70°
+first visit
+71.7°
+40.1°
+24.5°
+0.1°
+0.2°
+jump back 90°
+first visit
+75.5°
+78.9°
+16.0°
+96.5°
+0.2°
+jump back 110°
+first visit
+54.3°
+154.0°
+56.5°
+3.5°
+0.2°
+camera path
+Wan2.2-5B
+HY-WorldPlay
+LingBot-World
+GEN3C
+CamCanvas
+Figure S2. Panorama jump returns at each jump level. Each row is one out-of-window return at the jump level shown in the camera-path
+sketch. For each level, the scene is the one whose CamCanvas return error is closest to the median of that level.
+Failure cases.
+Fig. S6 shows every panorama return of CamCanvas with error above 5◦.
+17
+
+
+[PDF page 18]
+input
+43.4°
+11.3°
+38.8°
+0.4°
+0.2°
+input
+7.8°
+3.3°
+9.6°
+0.0°
+0.0°
+input
+26.6°
+3.6°
+18.5°
+0.3°
+0.3°
+input
+30.3°
+16.1°
+13.3°
+0.4°
+0.8°
+input
+Wan2.2-5B
+HY-WorldPlay
+LingBot-World
+GEN3C
+CamCanvas
+return to real frame 0
+return to real frame 3
+Figure S3. RealEstate10K jump returns. The top two clips return to real frame 0, the input, and the bottom two to real frame 3. For each
+target, the clips are among the five with the highest CamCanvas return PSNR against the real frame.
+32.9°
+0.1°
+19.7°
+0.1°
+58.4°
+0.1°
+28.5°
+0.1°
+ground truth
+Wan2.2-5B
+CamCanvas
+ground truth
+Wan2.2-5B
+CamCanvas
+Figure S4. HM3D returns. The ground truth is the render at the return pose. The four trajectories come from four buildings and are among
+the seven with the highest CamCanvas return PSNR against the ground truth.
+18
+
+
+[PDF page 19]
+input
+0.0°, 32.8 dB
+0.2°, 13.0 dB
+0.1°, 22.0 dB
+input
+0.1°, 35.1 dB
+2.1°, 18.3 dB
+0.1°, 24.2 dB
+input
+1.4°, 17.5 dB
+2.6°, 10.1 dB
+1.3°, 15.6 dB
+input
+0.2°, 19.2 dB
+1.4°, 13.1 dB
+0.2°, 19.0 dB
+input
+GEN3C, offline
+GEN3C, interactive
+CamCanvas
+return to real frame 0
+return to real frame 3
+Figure S5. GEN3C with interactive control. Offline GEN3C receives the whole trajectory in one pass. Interactive GEN3C receives the
+outbound poses first and the return poses in a second pass (Table S7). Labels give the return error and the return PSNR against the real frame.
+For each target, the clips are among the four with the largest drop in return PSNR from offline to interactive GEN3C.
+input
+14.1°
+6.1°
+input
+first visit
+return, 51° jump
+first visit
+return, within window
+Figure S6. CamCanvas returns with error above 5◦. These are the only two of the 182 panorama returns above 5◦, and both come from
+one scene, a studio lit by a single colored light with little texture. The generated views drift toward a uniform color, and pose estimation on
+such frames is unreliable.
+19
+
+
+[PDF page 20]
+D. Theory and Proofs
+D.1. Assumptions and Scope
+The results below use Definitions 1 and 2 of Sec. 3.2 and the following modeling assumptions. Fix a static pinhole scene,
+intrinsics K, and a command sequence Wk ∈SE(3). For a returning chunk c, y∗
+c denotes the ideal view at the commanded
+pose of the content that the model’s own first visit represents (A1). The generator has conditional law pθ(zc | zWc, uc) of
+Eq. (2), with fresh sampling randomness independent of earlier frames given this conditioning set. Write f for the backbone
+generator of decoded chunks, pf for the induced conditional law of decoded chunk xc, and yc for its return frame. Commands
+and other fixed inputs are suppressed in information-theoretic expressions. If commands depend on generated content, they are
+included in the conditioning set. Theorem 1 additionally requires j /∈Wc.
+A0 (estimator). Let d be the geodesic metric on SO(3), so ∠R = d(Id, R). On ideal image pairs, the relative-rotation
+estimator E has error at most ϵE. On the image domain under consideration, it satisfies d(E(y1, y), E(y1, y′)) ≤LE∥y −y′∥,
+where the norm is mean absolute RGB difference with intensities in [0, 1]. The estimator floor is measured with ground-truth
+renders with the same estimator.
+A1 (rendering). On static, jointly visible content with fixed geometry and visibility, the rendered condition rc =
+Π(Sc, W pix
+pc ) satisfies ∥rc −y∗
+c∥Ωc ≤δ, where pc is the pixel frame of yc, Ωc is the covered target region and its area fraction
+is κ ∈[0, 1]. The restricted norm averages over covered pixels. Rotation induces H = KRK−1, with error from writing and
+resampling. Translation additionally includes depth error [17]. For a return scored against the model’s own first visit, the ideal
+target is the view represented by the first observation, so δ bounds reconstruction relative to that observation.
+A2 (reproduction and completion). On covered pixels, ∥yc −rc∥Ωc ≤ϵI. On uncovered pixels, the completion differs
+from the reference view by a mean absolute error of at most ∆. We measure ϵI on the trained adapter (Sec. D.6). A0 is applied
+with the first-visit view of A1 as the reference image. The bound of Theorem 2 concerns returns to the same pose. Definition 2
+counts a command within its tolerance as a return, but a nearby pose is not the same pose: when the commanded pose differs
+from the first-visit pose, the angle between them adds to the bound on the return error.
+D.2. Return Blindness
+Theorem 1 (return blindness). If f is conditioned only on (zWc, uc) and j /∈Wc, then
+xc ⊥yj | (zWc, uc),
+I(xc; yj) ≤I(zWc; yj).
+The information inequality is for fixed commands. Return content can reproduce only information about the first visit
+retained in the window.
+Proof. The decoded chunk xc is a deterministic function of zc, so its law given (zWc, uc) follows from Eq. (2). The
+conditional law defining f gives pf(xc | z<c, uc) = pf(xc | zWc, uc), where z<c denotes the full prior latent history. Including
+yj cannot change this law once the window and commands are fixed, proving conditional independence. The resulting Markov
+chain yj →zWc →xc yields the information inequality by data processing [7]. Equivalently, draw eyj independently from
+p(yj | zWc) conditional on the window. Replacing yj by eyj leaves the joint distribution with xc unchanged, and therefore
+leaves every measurable return-consistency statistic unchanged. Finally, each camera factor in Eq. (1) relates the target to an
+available frame. No such factor supplies the missing first-visit appearance as a target view, so the camera input alone cannot
+supply the first-visit view.
+Scope. Retained information can still support a correct return: the theorem rules out access to first-visit information beyond
+that retained information. Attention sinks [57] or global memory tokens that preserve the first frame violate j /∈Wc for j = 0,
+where the conditioning set must include all retained memory. Retrieval-based memory restores a first-visit frame to that set, but
+the retrieved frame was observed at another pose, so the model must still learn the mapping from relative motion to the view
+[45, 58, 65]. Rendered conditions, including geometric rendering in GEN3C [43], instead supply the view at the commanded
+pose.
+D.3. Return-Error Bound
+Theorem 2 (return-error bound). Under A0, A1, and A2, with the first-visit frame as the reference (A1),
+e ≤ϵE + LE(δ + ϵI) + LE(1 −κ)∆.
+The bound has no explicit dependence on jump angle, the number of chunks since the first visit, or window length:
+same-pose condition tokens make their PRoPE transform the identity, so no term depends on the jump.
+20
+
+
+[PDF page 21]
+Proof. Let y∗
+c be the ideal same-pose reconstruction of the first-visit reference. A1 and A2 give ∥yc −y∗
+c∥Ωc ≤δ + ϵI by
+the triangle inequality. Splitting the full-image mean over covered and uncovered pixels gives
+∥yc −y∗
+c∥≤κ(δ + ϵI) + (1 −κ)∆≤δ + ϵI + (1 −κ)∆.
+By A0, ∠E(yj, y∗
+c) ≤ϵE, and perturbing the second image changes the estimated rotation by at most LE∥yc −y∗
+c∥. A second
+triangle inequality gives the bound on e.
+D.4. Writing the Canvas
+Lemma 1 (written content is fixed). Equation 3 preserves every written pixel through all subsequent writes. On already
+covered regions with fixed geometry, visibility, and sampling, repeated reads have a single write/read error δ. Overwriting on
+every visit admits an additive error recurrence and a linearly accumulating bound.
+Proof. If canvas location s is first written at chunk c0, then Mc0+1(s) = 1. Every subsequent update satisfies Uc(s) =
+Bc(s)(1 −Mc(s)) = 0, so Cc+1(s) = Cc(s). Induction preserves the first written value. A fixed read of those locations
+therefore returns the same samples regardless of intervening chunks. Locations not yet observed may still be written later.
+With a last-write update, Uc = Bc and the stored value depends on newly generated content. Under a nonexpansive read/write
+map with additional error at most δ′ per overwrite, the accumulated error satisfies δc ≤δc−1 + δ′, hence δn ≤δ0 + nδ′ after
+n overwrites. With first writes, Theorem 2 applies at every return with the same render error δ, which does not grow with the
+number of returns. The reproduction error ϵI is measured at each return and may vary.
+D.5. Design of the Condition
+Proposition 1 (noise-free condition). Under a Gaussian render-noise model, a condition at timestep zero attains a lower
+minimum mean squared error of reproduction than a condition noised to the target’s timestep.
+Proof. On the covered region, the Gaussian render-noise model states that the target latent equals the render up to noise:
+z = r + τξ, ξ ∼N(0, I), with τ ≥0 the noise scale. The forward process is zt = αtz + σtε.
+Noise-free condition. Conditioning on (zt, r),
+E[z | zt, r] = r +
+αtτ 2
+α2
+tτ 2 + σ2
+t
+(zt −αtr),
+mmse =
+τ 2σ2
+t
+α2
+tτ 2 + σ2
+t
+≤τ 2.
+As τ →0 the Bayes-optimal denoiser output is the render r itself.
+Condition supplied at the target’s noise level. Let r′
+t = αtr + σtε′, where ε′ ∼N(0, I) is independent of (r, z, zt). This is
+a degraded version of r: (z, zt) →r →r′
+t is a Markov chain. Thus
+E∥z −E[z | zt, r′
+t]∥2 ≥E∥z −E[z | zt, r]∥2.
+Conditioning on a degraded observation of r cannot reduce the minimum mean squared error below conditioning on r,
+with equality when σt = 0. Under the Gaussian prior r ∼N(µ, s2I) with s2 > 0, the inequality is strict for σt > 0:
+r retains positive conditional variance given (zt, r′
+t), and the clean posterior mean depends on r with nonzero coefficient
+σ2
+t /(α2
+tτ 2 + σ2
+t ).
+Conclusion. The noise-free condition attains the smallest minimum mean squared error of the two. This reproduction error
+corresponds to ϵI in A2.
+Scope. This concerns the Bayes-optimal denoiser under a Gaussian render-noise model, not the trained network.
+Proposition 2 (pose alignment). When condition and target share a pose, the target tokens can be formed from the condition
+tokens by attention weights alone. Otherwise, forming them requires a scene-dependent reprojection.
+Proof. With PRoPE, oi = P
+j aij(PiP −1
+j
+)vj.
+Aligned case. A condition token rendered at the target’s commanded pose carries that pose, so PiP −1
+j
+= Id and the
+condition grid is the target grid. Choosing aij concentrated on the aligned token gives oi = vj(i): the target tokens are formed
+from the condition tokens by attention weights alone, with no weight encoding the camera motion.
+Misaligned case. A stored view at pose W ′̸ = W enters with the fixed transform PiP −1
+j
+, which acts on the pose-carrying
+channels. Placing its content into the target view requires the reprojection ΠW ◦Π−1
+W ′, a resampling of token positions
+determined by per-pixel depth and the camera motion, so no assignment of attention weights that is independent of the scene
+realizes it. The mapping must then be learned in the weights, as for relative commands (Theorem 1).
+21
+
+
+[PDF page 22]
+D.6. Measured Constants
+Figure S7 relates the return error to the terms of Theorem 2, and Table S9 reports the constants.
+0
+0.05
+0.10
+reproduction error εI
+0
+1
+2
+5
+10
+20
+return error e (°)
+0
+0.05
+0.10
+render error δ
+40
+60
+80
+100
+commanded rotation (°)
+45° (within window)
+51°
+70°
+90°
+110°
+Figure S7. Return error versus the terms of Theorem 2. Each point is one of the 182 returns, colored by jump level, plotted against the
+reproduction error ϵI, the render error δ, and the commanded rotation. Target coverage is one throughout.
+The constants are measured on 182 returns across 91 panoramas. The canvas is reconstructed from each model’s decoded
+frames preceding the return by keeping the first observation of each location, then rendered at the commanded return poses.
+Coverage is the rendered validity-mask mean. Reproduction error is covered-region mean absolute difference between output
+and render. The render error δ compares the render with the model’s own first-visit frame at the target pose, which is the
+constant of A1. δgt compares the same render with the ground-truth panorama render and also contains the first visit’s drift
+from the commanded sweep. VGGT supplies return error and the ground-truth estimator floor through the same pose pipeline
+[48].
+Table S9. Measured terms of Theorem 2 by jump level. n counts returns. Image errors are mean absolute differences of [0, 1] intensities;
+δ is the render error against the model’s own frames (A1), and δgt the error against ground-truth renders.
+Level
+n
+κ
+δ
+δgt
+ϵI (median)
+ϵE (◦)
+Within-window
+return 45◦
+91
+1.000
+0.037
+0.151
+0.037
+0.30
+51◦
+24
+1.000
+0.034
+0.120
+0.036
+0.24
+70◦
+23
+1.000
+0.034
+0.091
+0.030
+0.18
+90◦
+22
+1.000
+0.025
+0.058
+0.025
+0.15
+110◦
+22
+1.000
+0.023
+0.029
+0.027
+0.10
+Full coverage removes the completion term for every return in Table S9. The return error stays small at every level: its
+median is 0.16–0.31◦, and only 4 of the 182 returns exceed 2◦. Correlations of return error with reproduction error, render
+error against the model’s own frames, ground-truth render discrepancy, and jump angle are 0.32, −0.01, 0.21, and −0.14,
+respectively.
+The two returns above 5◦have reproduction errors of 0.087 and 0.096, among the five largest of all 182 returns, against a
+median of 0.032 for returns below 1◦. These errors come from failures to reproduce the supplied condition rather than from
+the render.
+22

@@ -1,0 +1,2459 @@
+
+[PDF page 1]
+Rectifying Latent Dynamics inside Looped Transformers
+Jizhihui Liu1,2
+Mingyue Guo1* Jinpeng Wang2* Lu Wang3
+Yaowei Wang1,2
+1PengCheng Laboratory
+2Harbin Institute of Technology, Shenzhen
+3University of Chinese Academy of Sciences
+danielement321@gmail.com
+guomy@pcl.ac.cn
+wangjp26@gmail.com
+Abstract
+Looped transformers iteratively refine token representa-
+tions in the hidden space, providing a promising way for
+latent reasoning. However, the test-time scaling of looped
+transformers is limited by the overthinking issue: the per-
+formance first peaks and then drops with the growth of loop
+iterations. We analyse the latent dynamics and identify two
+potential causes for this phenomenon: 1) an excessively
+large update in the first loop directly leads tokens into the
+wrong space; 2) the persistent and stochastic late-stage drift
+pushes the tokens from right to wrong. To address these
+issues, we propose Rectifying Latent Dynamics (RLD), an
+explicit regulation approach comprising three components:
+1) Recurrent Depth Modulator to inject recurrence depth
+signal and dynamically control the update magnitude accord-
+ing to token difficulty and loop iteration; 2) Latent Residual
+Rectifier to capture evolving update directions and rectify
+distorted traces, making the trace smoother and more co-
+herent; 3) Update Clipping to constrain and slow down
+excessive latent updates and underscore step-by-step rea-
+soning potential. With fewer than 5M trainable parameters,
+RLD is easy to deploy and generalizes well to multiple tasks
+and unseen recurrence depths. We evaluate RLD on both
+language and vision-language models across 18 benchmarks.
+Specifically, the vanilla LoopVL model suffers an 80.7% per-
+formance degradation on ChartQA when the inference depth
+is 2× the default depth, while RLD preserves 95.2% of the
+vanilla model score at default depth. For looped language
+models, standard SFT faces a 77.2% drop on GSM8k when
+the depth exceeds the training depth, while RLD only loses
+0.8% of the highest score under this setting.
+1. Introduction
+Reasoning is one of the key pursuits of artificial intelligence.
+Explicit Chain-of-Thought reasoning [13, 21, 42, 44] enables
+Large Language Models (LLMs) [12, 46] to think in the
+*Corresponding author.
+(a) Problem Formulation
+(b) Architecture Improvement
+(c) Method Performance
+P1
+P2
+Correct
+Region
+Late-Stage
+Drift
+P1
+Wrong
+Wrong
+P2
+Correct
+Wrong
+TriviaQA@32
+ChartQA@H6L3
+Coda
+Loop Block
+Prelude
+Coda
+Loop Block
+Prelude
+RDM
+Token Status
+Update Control
+Base Model
+RLD(Ours)
+SFT
+0.6
+17.1
+43.4
+0.0
+44.3
+68.5
+Embedding
+Space
+Vanilla Model
+Vanilla Model + RDM
+ DeepSupervision
+TriviaQA@16
+16.7
+29.0
+43.4
+ChartQA@H4L3
+14.7
+65.9
+72.6
+(unseen depth)
+(unseen depth)
+Figure 1. (a) Problem Formulation: Looped transformers tend to
+have a large update in the first loop iteration, and the subsequent
+loops reflect a persistent late-stage drift in the latent dynamics.
+(b) Architecture Improvement: We parallel an RDM module to
+provide an explicit depth signal to control the update magnitude.
+(c) Method Performance: The performance of Ouro and LoopVL,
+the number after @ denotes the inference-time loop iteration.
+space of natural language by generating abundant thinking
+tokens before the final answer. Intuitively, models do not
+necessarily need to think in the way we humans do. Looped
+transformers [11, 32, 53] extend the reasoning space from
+language to parameters by refining the tokens with a set of
+transformer blocks [41] time by time, providing a promising
+way to enable latent reasoning. However, the inference-
+1
+arXiv:2611.37814v1  [cs.CL]  27 Nov 2026
+
+
+[PDF page 2]
+60
+40
+20
+0
+20
+40
+60
+60
+40
+20
+0
+20
+40
+60
+80
+GSM8K
+Start point
+End point
+First loop
+Later loops
+60
+40
+20
+0
+20
+40
+40
+20
+0
+20
+40
+ARC-C
+Start point
+End point
+First loop
+Later loops
+30
+20
+10
+0
+10
+20
+30
+30
+20
+10
+0
+10
+20
+TriviaQA
+Start point
+End point
+First loop
+Later loops
+1
+4
+8
+12
+16
+Loop iteration
+Figure 2. Trajectory Visualization of Different Tasks. We plot the
+trace of tokens from various tasks using t-SNE [40]. The number
+of loops is set to 16. More examples can be found in Appendix 9.2.
+time scalability of looped transformers faces an overthinking
+issue. As shown in Fig. 1(c), more loops do not necessarily
+result in better performance. Moreover, the optimal loop
+setting varies between tasks (Table 3), making it infeasible
+to find a gold value for all the tasks.
+Since we cannot set a single value suitable for all the
+tasks, a natural idea is to stabilize the model performance
+after reaching the peak. STARS [47] trains the model with
+Jacobian spectral radius regularization to force the model to
+converge toward stable fixed points. However, this method
+modifies the already-learned knowledge in the model and
+faces performance degradation under unseen or challeng-
+ing tasks. RL-Halting [22] and TaH [9] focus on dynamic
+depth and deciding when to stop for a token. These methods
+improve robustness to different computation budgets, while
+they do not necessarily ensure extrapolability to unseen recur-
+rence depths. InfiLoop [24] and [52] preserve intermediate
+states for deeper reference and achieve depth extrapolation.
+Nevertheless, they require training a model from scratch,
+and their efficacy on billion-scale looped models remains
+largely unexplored. To mitigate these issues, we investigate
+approaches that make modifications to the already-learned
+knowledge in the base model as little as possible and remain
+robust to unseen tasks and recurrence depths.
+To understand the cause of overthinking in looped trans-
+formers, we first study the latent dynamics in the model. We
+randomly choose three representative samples: one math
+problem from GSM8k [6], one science reasoning problem
+from ARC-Challenge [5], and one factual knowledge re-
+trieval problem from TriviaQA [18], and plot the latent tra-
+jectory in Fig. 2. Intuitively, difficult tasks require the model
+to think step by step and reason for multiple steps before
+approaching the final answer, while easier tasks need less
+thinking, and the model can get the final answer quickly in a
+few steps. However, the visualization reveals a phenomenon
+contradictory to that intuition: the model tends to have quick,
+one-shot thinking for harder tasks like GSM8k, as the first
+loop almost takes up all the update of one token; while for
+easier tasks like TriviaQA, the model always hesitates and
+keeps changing the answer time by time. This observation
+provides two potential paths for a wrong token: P1: The
+model tends to finish thinking in one go, and once the first
+loop goes wrong, the subsequent loops can make little differ-
+ence and have almost no chance to correct it. This limits the
+model’s potential to think deeper with more loops. P2: Even
+if the first loop succeeds in taking the token to the correct
+region, the accumulated late-stage drift and hesitation may
+push the token to escape, finally leading to a wrong answer.
+We denote these two paths as “wrong →wrong” and “correct
+→wrong”, and illustrate them in Fig. 1(a).
+The key to solving the aforementioned issues lies in two
+aspects: (1) Enabling the model to have a direct percep-
+tion of loop steps so that it can adjust the update magnitude
+according to recurrence depth. (2) Rectifying the update
+direction to avoid the late-stage drift in deeper loops. To this
+end, we propose a Recurrent Depth Modulator in parallel
+to the loop block to provide an explicit depth signal. The
+modulator updates a depth vector along with hidden states,
+and controls the update magnitude based on recurrence depth
+and token type. To rectify the late-stage drift in latent dy-
+namics, we introduce a Latent Residual Rectifier to fix the
+direction of each update. Drawing inspiration from gradient
+clipping in optimizer design [37], we adopt Update Clip-
+ping to constrain extremely large update steps and force the
+model to think “slowly” and step by step in the latent space.
+The only training parameters in RLD are two 3-layer MLPs
+and one linear projection, while the model is always frozen.
+We evaluate RLD on both LLM and VLM, and show its
+stability under high loops and generalization ability across
+unseen depths and tasks. Specifically, the vanilla LoopVL
+model suffers from a 91.6% and 80.7% performance degra-
+dation on the AI2D and ChartQA respectively when the
+inference-time loop is ×2 the training depth, while RLD
+preserves 95.6% and 95.2% results on these settings. On
+depth settings unseen during training, standard SFT faces a
+77.2% drop on GSM8k, while RLD only loses 0.8% of the
+highest score, showing outstanding extrapolation ability.
+Our main contributions are summarized as follows:
+• We analyse the overthinking in looped models and propose
+an explanatory hypothesis from the latent dynamics.
+• We design a Recurrent Depth Modulator and Update
+Clipping to control the update magnitude of latent dynam-
+ics, which helps stabilize performance after the peak and
+avoid shallow in-one-go thinking.
+• We introduce a Latent Residual Rectifier to reduce the
+late-stage drift of tokens in later loop stages, making the
+trajectory smoother and more continuous.
+• We evaluate RLD on both LLMs and VLMs, proving its
+ability to maintain performance after the peak and gener-
+alization to unseen depths or tasks.
+2. Related Works
+Looped Transformers.
+Looped Transformers [7, 23, 36]
+decouple computational depth from model parameters by
+repeatedly applying shared Transformer blocks. They have
+2
+
+
+[PDF page 3]
+achieved comparable or even superior performance to larger
+models across various tasks, demonstrating the effectiveness
+of this paradigm. While LLMs improve reasoning capabili-
+ties through explicit chain-of-thought (CoT), looped Trans-
+formers offer an alternative approach by performing iterative
+reasoning in latent space. Huginn [11] adopts a three-stage
+architecture consisting of a prelude, a recurrent block, and a
+coda. The recurrent block iteratively refines the hidden state
+conditioned on both the input representation and the current
+state. In contrast, Ouro [53] removes the input injection and
+refines the hidden state solely through recurrent computation.
+More recently, LoopVL [32] extends looped Transformers
+to multimodal settings, demonstrating their effectiveness in
+vision-language modeling. We evaluate our method on both
+Ouro and LoopVL, covering language-only and multimodal
+settings. Notably, our method is model-agnostic and is not
+restricted to these specific architectures.
+Dynamic Computation and Depth Robustness.
+Looped
+Transformers enable dynamic computation by adjusting the
+number of recurrent iterations for simple and challenging
+inputs. Ouro [53] learns an exit gate to determine when to ter-
+minate recurrence, while Mixture-of-Recursions [3] employs
+lightweight routers to assign different recursion depths to in-
+dividual tokens. RL-Halting [22] learns a stochastic stopping
+policy during training to improve stability across different
+loop counts. Inspired by shortcut models in image gener-
+ation, LoopFormer [17] introduces a shortcut-consistency
+objective to align representations across different computa-
+tion depths. Compared with the early-exit-based dynamic
+computation methods, research on depth robustness focuses
+on stabilizing the model performance across inference-time
+loop depths. Among them, STARS [47] adds a Jacobian
+spectral regularization during tuning to encourage conver-
+gence. DeepSupervision [4] supervises the output of both
+the final and internal hidden states. In this work, we in-
+troduce two lightweight modules and a clipping policy to
+schedule and stabilize model performance across varying
+depths without retraining the pretrained model.
+3. Method
+RLD is primarily composed of two modules: Recurrent
+Depth Modulator (Sec. 3.1) and Latent Residual Rectifier
+(Sec. 3.2), and one policy: Update Clipping (Sec. 3.3). The
+overall pipeline is shown in Algorithm 1.
+3.1. Recurrent Depth Modulator
+Token updates in looped models are quite similar to parame-
+ter updates in optimizers [20, 27, 34]; however, it remains
+fixed during all iterations, making it unable to adapt to dif-
+ferent recurrent phases. To enable the model to perceive
+thinking depths and dynamic update control, we introduce
+the Recurrent Depth Modulator (RDM), as shown in Fig. 3.
+Prelude
+Coda/LM Head
+RDM
+Block
+Loop Block
+⊗
+Block
+Token
+Stream
+Depth
+Stream
+⊗
+Architecture
+Loop Stream
+Figure 3. Overview of Recurrent Depth Modulator. RDM is
+an encoder-decoder module parallel to the original loop blocks. It
+maintains a depth status s during the loop to provide an explicit
+control signal to the residual stream. During training, the base
+model is always frozen and only the additional module is updated.
+Two key design pursuits of RDM are: (1) Extrapolation:
+The model should work stably on unseen depths during train-
+ing. (2) Adaptivity: Update magnitude differs between
+simple and hard tokens. It is notable that a recurrent archi-
+tecture F already features extrapolation after stability: when
+the input reaches a stable point ht∗at timestep t∗, the output
+has F(ht∗) ≈ht∗, and this trend stabilizes at any subse-
+quent timestep t > t∗ideally. For adaptivity, the RDM must
+have a mutual interaction with the loop blocks to control
+tokens with varying difficulty, which is formulated in Eq. 1.
+RDM
+Update Control ηt
+−−−−−−−−−−⇀
+↽−−−−−−−−−−
+Block Output Zt
+Model.
+(1)
+To this end, RDM is a module parallel to the loop block
+and updates depth states simultaneously with token states.
+Let Ht ∈RN×d and St ∈RN×ds denote the token and
+depth states at loop t, where N, d, ds stand for token number,
+token dimension and depth dimension. RDM first fuses
+the two and updates the depth state with an encoder ERDM,
+and then decodes the updated depth states into a magnitude
+controller ηt ∈RN×1 with a decoder DRDM. The update of
+depth and token stream can be formulated by
+Zt = FL-blk.(Ht−1),
+(2)
+St = ERDM ([LN(Zt)∥LN(St−1)]) + St−1,
+(3)
+ηt = 2σ
+DRDM(St)
+
+∈(0, 2)N×1,
+(4)
+where σ is the sigmoid function, LN denotes layer normal-
+ization [2], and ∥is concatenation. This design ensures the
+update magnitude can be adjusted larger or smaller accord-
+ing to the depth, and considers token difficulty for dynamic
+scheduling. After obtaining ηt, the update is modulated by
+∆t = Zt −Ht−1,
+(5)
+Ht = Ht−1 + ηt ⊙∆t.
+(6)
+3
+
+
+[PDF page 4]
+Table 1. Performance Comparison between Tuning Methods.
+We follow the same training recipe as Sec. 4.1 except using 10%
+training data. Different trainable parameters of LRR are achieved
+by adjusting the MLP size. The number denotes loop iterations.
+Method
+Param.
+Winogrande↑
+CoQA↑
+4
+8
+4
+8
+Vanilla
+-
+71.8
+69.4
+81.6
+79.0
+LoRA
+15.1M
+70.6
+69.0
+82.1
+80.9
+7.6M
+70.6
+68.8
+81.7
+80.6
+3.8M
+70.8
+69.4
+81.7
+80.6
+LRR
+2.4M
+71.3
+69.5
+82.1
+81.1
+1.1M
+71.6
+68.6
+81.8
+81.2
+0.5M
+71.4
+68.9
+82.1
+80.7
+3.2. Latent Residual Rectifier
+Intuitively, requiring ∆t →0 in Eq. 5 can maintain the
+correctness for an already correct token; thus an ideally
+trained looped transformer should not have worse results
+with more loops. However, as illustrated in Fig. 1(a), the late-
+stage drift persists at every step. We attribute this drift to an
+error accumulation feature of the loop block. When the input
+token is optimal, only when all the looped layers recognize
+the optimality can the whole block make no interruption,
+which is hard to achieve since the error is inevitable.
+To mitigate this issue, we apply a Latent Residual Rec-
+tifier (LRR) after the whole loop block to rectify the error.
+LRR is a three-layer MLP RLRR applied between two loop
+iterations in the form of a residual path [14], which ensures
+the training gradient can directly flow through the vanilla
+path. With LRR, the update can be formulated as:
+e∆t = ∆t + RLRR(∆t).
+(7)
+Ht = Ht−1 + ηt ⊙e∆t.
+(8)
+We compare tuning all the layers using LoRA [16] and
+only rectifying the output hidden states in Table 1. The
+results show that a post-connected reflection outside the loop
+block brings slightly better results than tuning all the layers,
+but with much fewer trainable parameters, indicating that all
+the loop layers should be treated as a whole part.
+3.3. Update Clipping
+We plot the L2 distance of adjacent layers in Fig. 4(a). In
+most tasks, the first few loops take up the largest update,
+while the subsequent steps make less difference. This in-
+dicates that the model prefers fast and in-one-go thinking,
+which does not align with the ideal step-by-step thinking
+pattern and tends to cause a wrong path P1 in Fig. 1 since a
+few loops are not enough for hard tasks.
+Inspired by optimizers adopting gradient clipping [37] to
+prevent the model from updating too intensely, we add an
+Algorithm 1 Rectifying Latent Dynamics (RLD)
+Require: Loop block FL-blk., RDM encoder ERDM, RDM
+decoder DRDM, LRR module RLRR, clipping threshold
+c, number of loops T, initial hidden states H0
+Ensure: Final hidden states HT
+1: S0 ←0
+▷Initialize depth states
+2: for t = 1 to T do
+3:
+Zt ←FL-blk.(Ht−1)
+▷Loop forward
+4:
+∆t ←Zt −Ht−1
+5:
+eZt ←LN(Zt),
+eSt−1 ←LN(St−1)
+6:
+St ←ERDM 
+[eZt∥eSt−1]
+
++ St−1
+▷Depth update
+7:
+ηt ←2σ
+DRDM(St)
+
+8:
+e∆t ←∆t + RLRR(∆t)
+▷LRR forward
+9:
+for i = 1 to N do
+10:
+b∆t,i ←e∆t,i · min
+n
+1,
+c
+∥e
+∆t,i∥2+ϵ
+o
+11:
+Ht,i ←Ht−1,i + ηt,i b∆t,i
+▷Token update
+12:
+end for
+13: end for
+14: return HT
+Figure 4. (a) Update Proportion: The L2 distance between adja-
+cent layers in different loop stages. (b) Reasoning under Clipping:
+Winogrande score for models tuned with update clipping.
+update clipping to force the model to think “more slowly ”
+and underscore the potential of multi-step reasoning. Let
+eδt,i = ( e∆t)T
+i,: ∈Rd denote the rectified residual of token i.
+We clip it along the hidden dimension:
+bδt,i = eδt,i min
+(
+1,
+c
+∥eδt,i∥2 + ϵ
+)
+.
+(9)
+where ϵ is a small value to prevent zero-division, and c > 0
+is the update clipping hyperparameter. We choose c for each
+model by letting around 10% of tokens be clipped. After
+clipping, we stack and reassemble b∆t = [bδt,1, . . . , bδt,N]T.
+As shown in Fig. 4(b), this clipping brings better reasoning
+ability than following the original update. The complete
+RLD update with update clipping is
+Ht = Ht−1 + ηt ⊙b∆t.
+(10)
+4
+
+
+[PDF page 5]
+Table 2. Results on LoopVL-1B. The gray percentages indicate performance relative to the default LoopVL training configuration (H2L3)
+on each benchmark. “DS” denotes the compared method DeepSupervision. The downsized number denotes the percentage of the default setting.
+Method
+AI2D
+POPE
+MMEP
+SQAIMG
+InfoVQA
+TextVQA
+RWQA
+VMCB
+ChartQA
+Recurrence Depth = H2L3 (Equivalent Depth = 8)
+LoopVL
+75.3
+91.7
+1292
+73.9
+60.7
+53.1
+70.8
+70.7
+76.3
++SFT
+71.2 95%
+90.7 99%
+1278 99%
+53.5 72%
+55.7 92%
+54.0 102%
+66.0 93%
+68.5 97%
+74.7 98%
++DS
+67.1 89%
+89.1 97%
+1256 97%
+63.3 86%
+50.4 83%
+50.2 95%
+61.3 86%
+66.2 94%
+61.2 80%
++RLD
+71.4 95%
+91.4 100%
+1272 98%
+72.2 98%
+59.5 98%
+52.0 98%
+67.2 95%
+69.7 99%
+74.4 98%
+Recurrence Depth = H3L3 (Equivalent Depth = 12)
+LoopVL
+69.8
+90.6
+1162
+70.3
+32.0
+23.3
+61.4
+67.8
+56.8
++SFT
+71.6 95%
+89.8 98%
+1218 94%
+51.8 70%
+53.8 89%
+52.3 98%
+66.3 94%
+67.0 95%
+73.0 96%
++DS
+66.6 88%
+89.4 97%
+1242 96%
+56.7 77%
+48.1 79%
+47.3 89%
+60.9 86%
+65.8 93%
+61.1 80%
++RLD
+73.2 97%
+90.2 98%
+1322 102%
+73.4 99%
+58.6 97%
+52.5 99%
+69.3 98%
+69.5 98%
+74.0 97%
+Recurrence Setting = H4L3 (Equivalent Depth = 16)
+LoopVL
+6.3
+86.6
+64
+11.8
+7.8
+3.0
+17.6
+35.1
+14.7
++SFT
+69.9 93%
+89.0 97%
+1198 93%
+48.0 65%
+48.4 80%
+45.8 86%
+64.6 91%
+65.9 93%
+65.9 86%
++DS
+63.2 84%
+88.8 97%
+1204 93%
+51.6 70%
+42.9 71%
+40.7 77%
+58.8 83%
+63.9 90%
+54.6 72%
++RLD
+72.0 96%
+89.4 97%
+1306 101%
+72.7 98%
+55.7 92%
+49.4 93%
+68.5 97%
+67.2 95%
+72.6 95%
+3.4. Training Strategy
+Trainable Parameters.
+We always keep the model frozen
+during training, and the only trainable parameters in RLD are
+ERDM, layer normalization scaling parameters, DRDM, and
+RLRR. Compared with fine-tuning all the model parameters,
+this recipe not only reduces the computational burden but
+also helps the new module focus on token dynamic control.
+Training Objective.
+The training of RLD adopts a stan-
+dard Supervised Fine-Tuning (SFT) loss [26]. Given the
+dataset D = {(xi, yi)}N
+i=1 composed of N pairs of prompt
+xi and labeled response yi, the loss is formulated as
+L = −1
+N
+N
+X
+i=1
+1
+Ti
+Ti
+X
+t=1
+log Pθ (yi,t | xi, yi,<t) ,
+(11)
+where θ denotes the RLD parameters, and Ti denotes number
+of response tokens. Only the response tokens are supervised.
+Module Initialization.
+Drawing inspiration from Control-
+Net [50], we aim to teach the model to rectify its latent
+dynamics gradually instead of making a great difference to
+the sufficiently trained loop block. Therefore, the initializa-
+tion should keep the model following its original information
+flow and output logits as much as possible, and also avoid too
+much zero-initialization that may cause slow convergence
+[39]. To this end, we zero-initialize the last layer in ERDM
+and RLRR, along with removing the bias layer in DRDM.
+4. Experiment
+4.1. Experiment Settings
+Models.
+We evaluate RLD on both LLMs and VLMs. For
+LLMs, we adopt the Ouro-1.4B and Ouro-2.6B [53], and
+the early exit gate is disabled during training and evaluation.
+For VLMs, we choose LoopVL [32], which has a standard
+ViT vision encoder and a looped LLM decoder. The decoder
+features two loop blocks, H and L, and utilizes a nested
+looped paradigm. We set two groups of ERDM, DRDM, RLRR
+for H and L blocks. Details are in Appendix 7.1.
+Training Data.
+We adopt the MetaMathQA-400k dataset
+[48] for Ouro-series model training. This dataset contains
+only math problems and helps compare methods’ general-
+ization ability. For LoopVL, we use the DocVQA training
+set [30] and randomly sample 40k text samples from Meta-
+MathQA, forming a multimodal dataset of 80k samples.
+Compared Methods.
+We compare RLD with standard
+SFT [43] and DeepSupervision [4] methods. The SFT is
+implemented by applying LoRA [16] and training with the
+same recipe (depth sampling, training data, optimizer setting,
+loss function) as RLD. DeepSupervision adds explicit super-
+vision to the logits of each loop iteration and sums them up
+to formulate the final loss. In our experiments, DeepSupervi-
+sion shares the same LoRA setting as the SFT group, which
+is presented in the Appendix 7.3.
+Benchmarks.
+We include both text and vision tasks. For
+text tasks, we evaluate the reasoning (MMLU [15], GSM8k
+[6]), conversation understanding (CoQA [33]), and common
+5
+
+
+[PDF page 6]
+Table 3. Model Performance of Ouro-series. The vanilla Ouro models are trained with a fixed depth of 4. The number denotes the number
+of loop iterations during evaluation. The best result of a group is in bold.
+Method
+CoQAF1
+WinoGrandeAcc.
+MMLUAcc.
+TriviaQAMatch
+XQuAD-enF1
+4
+8
+16
+4
+8
+16
+4
+8
+16
+4
+8
+16
+4
+8
+16
+Ouro-1.4B
+81.6
+79.0
+57.7
+71.8
+69.4
+65.6
+68.3
+64.6
+53.1
+44.0
+35.8
+16.7
+66.7
+65.1
+47.5
++ SFT
+81.8
+80.8
+78.0
+70.1
+68.6
+66.6
+65.9
+62.5
+56.6
+44.1
+38.5
+30.0
+67.6
+64.7
+54.7
++ DS
+81.1
+80.3
+77.7
+68.8
+67.7
+66.2
+62.0
+62.0
+57.0
+42.7
+37.1
+29.0
+70.7
+67.4
+62.3
++ RLD
+81.3
+81.3
+81.3
+71.0
+71.4
+72.0
+65.7
+65.9
+65.9
+43.4
+43.5
+43.4
+68.8
+68.2
+68.3
+Ouro-2.6B
+83.2
+83.0
+60.2
+76.1
+75.0
+72.2
+73.7
+70.7
+65.2
+53.1
+48.9
+35.6
+66.8
+65.1
+42.2
++ SFT
+82.4
+82.1
+78.4
+75.5
+74.5
+72.4
+71.2
+66.8
+62.2
+52.6
+48.7
+42.3
+62.0
+56.9
+46.3
++ DS
+82.6
+81.8
+78.6
+75.9
+74.3
+73.3
+71.8
+68.8
+64.2
+51.6
+47.5
+40.9
+67.3
+60.8
+49.7
++ RLD
+83.3
+83.2
+83.2
+75.3
+75.1
+75.1
+71.8
+72.3
+72.3
+52.7
+53.0
+53.0
+67.2
+68.4
+68.3
+sense answering (WinoGrande [35], XQuAD [1]). For vision
+tasks, we choose visual reasoning and understanding (AI2D
+[19], ScienceQA-Image [28]), OCR and document under-
+standing (InfoVQA [31], ChartQA [29], TextVQA [38]),
+general and real-world understanding (VMCBench [51], Re-
+alWorldQA [45]), and hallucination (POPE [25], MME [8]).
+These benchmarks effectively evaluate methods’ comprehen-
+sive ability and generalization beyond the math training data.
+Detailed settings for each benchmark are in Appendix 7.2.
+Implementation Details.
+All the experiments are con-
+ducted on a machine with 4× NVIDIA A800-80G GPUs.
+The update clipping hyperparameter c is set to 20, 24, and
+80 for Ouro-1.4B, Ouro-2.6B, and LoopVL, respectively.
+Following the training recipe from [47], the training depth
+adopts the same log-normal random loop but with a range of
+[2, 16]. Evaluations for text and vision tasks are conducted
+with lm-evaluation-harness [10] and LMMs-Eval
+[49]. Details on the other training hyperparameters and eval-
+uation settings are presented in Appendix 7.3.
+4.2. Main Results
+Evaluations on VLMs.
+We first present results on
+LoopVL in Table 2. Notably, RLD achieves outstanding
+stability across almost all tasks and depths and demonstrates
+superior generalization. On OCR and document understand-
+ing tasks, the vanilla model preserves only 19.2% and 5.7%
+of original performance on ChartQA and TextVQA under the
+H4L3 recurrence setting, while RLD maintains 95.2% and
+93.0% for the two tasks with the same setting, surpassing
+the 86.4% and 86.3% results of standard SFT. On MME-
+Perception, RLD even raises the score from 1272 to 1322
+with more loops, unveiling its potential in test-time scaling.
+RLD and the compared methods are all trained on multi-
+modal document and math text data. On tasks involving mul-
+tiple real-world and out-of-domain images, e.g., ScienceQA
+and RealWorldQA, SFT preserves 65.0% and 91.1% of the
+vanilla model, while RLD maintains 98.4% and 96.6%,
+respectively. These results support RLD’s generalization
+ability across data and tasks, making it insensitive to training
+data. We credit this advantage to the fact that RLD focuses
+on rectifying the latent dynamics of tokens, instead of re-
+establishing the model’s already-learned representations.
+Evaluations on LLMs.
+In Table 3, the vanilla model faces
+a serious performance drop under high loop iterations, as
+TriviaQA decreases from the highest 44.0 to 16.7. Besides,
+this issue is more serious on generation-heavy tasks, e.g.,
+GSM8k (Fig. 5), which faces a 93.4% drop from 8 to 16
+iterations. SFT and DeepSupervision do partially mitigate
+but do not fully solve this issue: SFT achieves 62.7 points
+higher than the base model at 16, but still faces a 7.7-point
+drop from its own peak at the loop iteration of 12.
+Conversely, RLD achieves outstanding stability across
+most depth settings, and its advantage is more pronounced
+under high loop iterations. On the XQuAD task, RLD even
+brings a 2.1- and 1.6-point boost beyond the best results in
+the vanilla 1.4B and 2.6B models. As recurrent depth grows
+from 4 to 16, the performance drop of RLD is consistently
+≤0.6 points across all the tasks. When the loop iteration is 8
+or 16, RLD outperforms all the compared methods and the
+base model, demonstrating excellent stability.
+Depth Extrapolation.
+As shown in Fig. 5, RLD success-
+fully extrapolates to unseen depths and achieves 68.5 on
+ChartQA with H6L3 loops, which is 54.6% higher than SFT.
+On Ouro, the training data contains only math data, so all the
+compared methods outperform the vanilla model. However,
+when the test-time depth exceeds the training depth, both
+SFT and DeepSupervision face a sharp decrease of ∼75%
+on GSM8k, while RLD barely loses any performance. On
+the commonsense reasoning task WinoGrande, compared
+6
+
+
+[PDF page 7]
+H2L3
+H3L3
+H4L3
+H5L3
+H6L3
+Loop iterations
+0.0
+0.2
+0.4
+0.6
+0.8
+Score
+seen depths
+unseen depths
+ChartQA
+LoopVL
+DeepSupervision
+SFT
+RLD(ours)
+2 4
+8
+12
+16
+20
+24
+28
+32
+Loop iterations
+0.0
+0.2
+0.4
+0.6
+0.8
+Score
+seen depths
+unseen depths
+GSM8K
+Ouro-1.4B
+DeepSupervision
+SFT
+RLD(ours)
+2 4
+8
+12
+16
+20
+24
+28
+32
+Loop iterations
+0.60
+0.65
+0.70
+0.75
+Score
+seen depths
+unseen depths
+WinoGrande
+Ouro-1.4B
+DeepSupervision
+SFT
+RLD(ours)
+Figure 5. Extrapolation Results on LoopVL and Ouro. The “seen depths” and “unseen depths” denote the recurrence depths covered and
+not covered in the training depth sampling distribution.
+Table 4. Training and Inference Efficiency Results. We re-
+port trainable parameter size (Param), wall-clock training time
+(Time) for training, and Time-To-First-Token (TTFT/ms), Time-
+Per-Output-Token (TPOT/ms), and max memory (VRAM/GiB) for
+inference. Test samples are from GSM8k and TextCaps.
+Method
+Training
+Inference
+Param↓Time↓
+TTFT↓
+TPOT↓
+VRAM↓
+Ouro-1.4B, Inference Depth = 16
+SFT
+15.1M
+11.6h
+297.8±0.8 302.3±0.8
+3.92
+DS
+15.1M
+12.9h
+298.2±0.5 301.9±0.7
+3.92
+RLD
+4.2M
+8.1h
+309.9±2.0 306.1±1.7
+3.94
+LoopVL-1B, Inference Depth = H2L3
+SFT
+16.5M
+7.3h
+442.0±1.7 172.6±1.1
+6.41
+DS
+16.5M
+7.9h
+442.3±0.9 172.9±1.2
+6.41
+RLD
+4.9M
+4.0h
+454.8±1.1 180.8±0.8
+6.43
+methods start to degrade after the vanilla model peaks, while
+RLD grows steadily and stabilizes at the peak value within
+and beyond the training depth.
+Efficiency Studies.
+As shown in Table 4, RLD effectively
+reduces parameter size and time consumption during train-
+ing, and introduces only little inference overhead. On the
+LoopVL model, RLD reduces 45.2% wall-clock time with
+only 29.7% trainable parameters compared with standard
+SFT, while maintaining the additional prefill latency lower
+than 3%. On Ouro, RLD training consumes less than 62.8%
+of DeepSupervision, and the inference overhead are 3.9%
+and 1.4% for prefill and decode, respectively. For both mod-
+els, the extra memory is 0.02 GiB, which is trivial during
+practical deployment. These results demonstrate the high
+training efficiency and low inference overhead of RLD, mak-
+ing its implementation ideal and lightweight.
+Table 5. Ablation Studies on RDM and LRR. The first group
+are results of GSM8k on Ouro-1.4B, and the second group shows
+results on ChartQA on LoopVL. The Update Clipping is disabled.
+Method
+Seen Depths
+Unseen Depths
+RDM
+LRR
+4
+8
+16
+24
+32
+✓
+45.6
+44.4
+42.8
+40.9
+40.4
+✓
+50.7
+54.1
+5.2
+1.1
+0.5
+✓
+✓
+72.1
+72.3
+72.2
+73.0
+73.0
+H2L3
+H3L3
+H4L3
+H5L3
+H6L3
+✓
+72.4
+72.2
+70.1
+68.1
+65.6
+✓
+73.5
+73.0
+66.7
+52.8
+38.4
+✓
+✓
+74.2
+74.3
+73.2
+71.2
+68.2
+2
+4
+6
+8
+Loop iterations
+50
+55
+60
+65
+70
+75
+Score
++7.8%
+GSM8k
+RLD-10
+RLD-20
+RLD-40
+RLD-
+2
+4
+6
+8
+Loop iterations
+27
+30
+33
+36
+39
+Score
++27.6%
+MATH-500
+RLD-10
+RLD-20
+RLD-40
+RLD-
+Figure 6. Ablation Study on Update Clipping. We retrain RLD
+with different update clipping parameter c. Smaller c has more
+clipping, and “RLD-∞” equals to fully removing Update Clipping
+4.3. Ablation Studies
+Ablation on RDM and LRR.
+Results on ablating RDM
+and LRR are presented in Table 5. The trend on Ouro
+and LoopVL is similar: RDM alone provides stable per-
+formance across depths but yields lower accuracy; LRR
+achieves higher scores at shallow depths but degrades as
+depth increases. We hypothesize that this is attributed to
+RDM changing the magnitude for stability; however, the
+7
+
+
+[PDF page 8]
+Table 6. RLD Results on LoopVL under More Depths. The
+number below each setting denotes the equivalent depth. The gray
+number denotes the percentage of the optimal results.
+Task
+H3L2
+H4L2
+H3L3
+H3L4
+H4L4
+9
+12
+12
+15
+20
+AI2D
+71.5 98% 72.2 99% 73.2 100% 72.4 99% 71.4 98%
+ChartQA 73.6 99% 72.8 98% 74.0 100% 74.1 100% 72.0 97%
+MME
+1299 98% 1283 97% 1322 100% 1308 99% 1286 97%
+POPE
+89.8 100% 89.8 100% 90.2 100% 89.6 99% 89.0 99%
+Figure 7. Attention Visualization on LoopVL and RLD. We
+plot the average attention map of the H block in LoopVL. The blue
+circle denotes the key region corresponding to the prompt.
+hidden space of looped transformers is nonlinear, and the di-
+rection is coupled with magnitude and should be adjusted at
+the same time, which is exactly the role of LRR. Combining
+RDM and LRR therefore achieves a better balance between
+performance and stability than either component alone.
+Ablation on Update Clipping.
+As illustrated in Fig. 6, we
+plot the model’s math reasoning performance with different
+update clipping parameter c. We find that restricting the up-
+date magnitude brings significant benefit when the reasoning
+depth is high, e.g., a 27.6% relative boost on MATH-500.
+These results highlight that Update Clipping effectively un-
+derscores the reasoning potential of looped transformers, and
+supports our manual “slow down” operation.
+4.4. Discussions
+Depth Settings in LoopVL.
+Apart from fixing the L loop
+to 3 in Table 2, we further study adjusting the recurrent depth
+by changing L and present the results of RLD in Table 6. The
+optimal depth setting still prefers L to be 3, since the base
+model is sufficiently trained under this setting. However,
+it is worth noting that the performance difference between
+settings is consistently lower than 3% when the depth grows
+from 9 to 20. These results show RLD’s robustness for
+models with a complex or hierarchical architecture.
+Attention Visualization.
+As illustrated in Fig. 7, we plot
+the attention distribution of LoopVL under different loop
+settings. As the loop iteration grows, the distribution of the
+1
+4
+8
+12
+16
+1
+4
+8
+12
+16
+Latent Dynamic Visualizations
+Vanilla
+RLD
+Loop 1
+Loop 16
+Figure 8. Token-Level Visualizations on Vanilla and Rectified
+Latent Dynamics. The loop iteration for both models is set to 16.
+More examples are provided in Appendix 9.1.
+1
+4
+8
+12
+16
+Loop step t
+0.0
+0.5
+1.0
+1.5
+Step size 
+t
+Slow and Thoughtful
+Reasoning
+Fast
+Reasoning
+Update Magnitude 
+t for Different Tasks
+MAWPS
+GSM8K
+MATH
+Figure 9. Visualization of Update Magnitude with Loop Itera-
+tions. The shaded region represents the envelope containing the
+90% trajectories closest to the mean curve.
+vanilla model disperses and gradually defocuses from the key
+region of the question, i.e., the television in this example. In
+contrast, the attention of RLD consistently concentrates on
+the right place, even when the loop iteration reaches H6L3.
+More examples are provided in Appendix 9.3.
+Latent Dynamic Visualizations.
+As shown in Fig. 8, most
+tokens move randomly and disorderedly in the late stage in
+the vanilla model; this drift consistently pushes the token
+away and makes it unable to stabilize in a correct region,
+causing the P2 in Fig. 1. Conversely, the trace of RLD
+exhibits a smoother and more consistent trend, demonstrat-
+ing much less late-stage drift. This qualitative visualization
+supports the effectiveness of RLD, which makes the latent
+dynamics of looped transformers more controllable.
+Update Magnitude Visualizations.
+The RDM module
+controls how much of the thinking should be accepted at each
+step. We choose three datasets that represent simple algebra,
+primary school math, and competition level, respectively.
+As shown in Fig. 9, RLD tends to assign higher weights
+to harder problems to enable deep, slow thinking, while
+assigning smaller weights to simpler questions to achieve
+fast convergence. Besides, as discussed in Appendix 6, the
+key advantage of RDM is not simply stopping the late-stage
+update, but deciding whether and when to stop dynamically
+and adaptively to fully release the model capability.
+8
+
+
+[PDF page 9]
+5. Conclusion
+In this paper, we analyse the latent dynamics inside looped
+transformers and find that the preferred fast thinking and
+late-stage drift cause the overthinking problem. To stabilize
+the model performance under high loop iterations, we pro-
+pose a Recurrent Depth Modulator to inject task-relevant
+explicit depth signal and control the update magnitude, a
+Latent Residual Rectifier to adjust the evolution direction,
+and an Update Clipping policy to force the model to slow
+down thinking and underscore its reasoning potential. Com-
+bining these three modules, our method effectively stabilizes
+the model under high loop iterations and generalizes to un-
+seen tasks and depths. Beyond the performance gain, RLD
+keeps the base model frozen and is fast to train, making it a
+promising way to improve looped transformers.
+LLM Usage Statement
+OpenAI Codex is only used to assist with the implementation
+of research code. The manuscript text and figures are pre-
+pared by the authors without generative AI assistance. The
+authors have reviewed the code and take full responsibility
+for the implementation, experiments, and manuscript.
+References
+[1] Mikel Artetxe, Sebastian Ruder, and Dani Yogatama. On the
+cross-lingual transferability of monolingual representations.
+In Proceedings of the 58th Annual Meeting of the Association
+for Computational Linguistics, pages 4623–4637, Online,
+2020. Association for Computational Linguistics. 6
+[2] Lei Jimmy Ba, Jamie Ryan Kiros, and Geoffrey E. Hinton.
+Layer normalization. CoRR, abs/1607.06450, 2016. 3
+[3] Sangmin Bae, Yujin Kim, Reza Bayat, Sungnyun Kim, Jiy-
+oun Ha, Tal Schuster, Adam Fisch, Hrayr Harutyunyan, Zi-
+wei Ji, Aaron C. Courville, and Se-Young Yun. Mixture-of-
+recursions: Learning dynamic recursive depths for adaptive
+token-level computation. In Advances in Neural Information
+Processing Systems, 2025. 3
+[4] Yong Xien Chng, Tianyi Chen, Wenwen Tong, Haiwen Diao,
+Zhongang Cai, Lei Yang, Ziwei Liu, Lewei Lu, Dahua Lin,
+and Gao Huang. Looped diffusion transformer. arXiv preprint
+arXiv:2609.40305, 2026. 3, 5
+[5] Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish
+Sabharwal, Carissa Schoenick, and Oyvind Tafjord. Think
+you have solved question answering? try arc, the ai2 rea-
+soning challenge. arXiv preprint arXiv:1803.05457, 2018.
+2
+[6] Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark
+Chen, Heewoo Jun, Lukasz Kaiser, Matthias Plappert, Jerry
+Tworek, Jacob Hilton, Reiichiro Nakano, et al. Training
+verifiers to solve math word problems.
+arXiv preprint
+arXiv:2110.14168, 2021. 2, 5
+[7] Mostafa Dehghani, Stephan Gouws, Oriol Vinyals, Jakob
+Uszkoreit, and Lukasz Kaiser. Universal transformers. In
+International Conference on Learning Representations, 2019.
+2
+[8] Chaoyou Fu, Peixian Chen, Yunhang Shen, Yulei Qin, Meng-
+dan Zhang, Xu Lin, Jinrui Yang, Xiawu Zheng, Ke Li, Xing
+Sun, Yunsheng Wu, Rongrong Ji, Caifeng Shan, and Ran
+He. Mme: A comprehensive evaluation benchmark for mul-
+timodal large language models. In Advances in Neural In-
+formation Processing Systems. Curran Associates, Inc., 2025.
+6
+[9] Tianyu Fu, Yichen You, Zekai Chen, Guohao Dai, Huazhong
+Yang, and Yu Wang. Think-at-hard: Dynamic looped trans-
+formers for improved reasoning. In Proceedings of the 43rd
+International Conference on Machine Learning, pages 32129–
+32154. PMLR, 2026. 2
+[10] Leo Gao, Jonathan Tow, Baber Abbasi, Stella Biderman,
+Sid Black, Anthony DiPofi, Charles Foster, Laurence Gold-
+ing, Jeffrey Hsu, Alain Le Noac’h, Haonan Li, Kyle Mc-
+Donell, Niklas Muennighoff, Chris Ociepa, Jason Phang,
+Laria Reynolds, Hailey Schoelkopf, Aviya Skowron, Lintang
+Sutawika, Eric Tang, Anish Thite, Ben Wang, Kevin Wang,
+and Andy Zou. The language model evaluation harness, 2024.
+6, 2
+[11] Jonas Geiping, Sean McLeish, Neel Jain, John Kirchenbauer,
+Siddharth Singh, Brian Bartoldson, Bhavya Kailkhura, Abhi-
+nav Bhatele, and Tom Goldstein. Scaling up test-time com-
+pute with latent reasoning: A recurrent depth approach. 38,
+Main Conference:41340–41391, 2025. 1, 3
+[12] Aaron Grattafiori, Abhimanyu Dubey, Abhinav Jauhri, Ab-
+hinav Pandey, Abhishek Kadian, Ahmad Al-Dahle, Aiesha
+Letman, Akhil Mathur, Alan Schelten, Alex Vaughan, et al.
+The llama 3 herd of models. arXiv preprint arXiv:2407.21783,
+2024. 1
+[13] Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Peiyi
+Wang, Qihao Zhu, Runxin Xu, Ruoyu Zhang, Shirong Ma,
+Xiao Bi, et al.
+Deepseek-r1: Incentivizing reasoning ca-
+pability in llms via reinforcement learning. arXiv preprint
+arXiv:2501.12948, 2025. 1
+[14] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+Deep residual learning for image recognition. In Proceed-
+ings of the IEEE conference on computer vision and pattern
+recognition, pages 770–778, 2016. 4
+[15] Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou, Man-
+tas Mazeika, Dawn Song, and Jacob Steinhardt. Measuring
+massive multitask language understanding. In International
+Conference on Learning Representations, 2021. 5
+[16] Edward J Hu, yelong shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. In
+International Conference on Learning Representations, 2022.
+4, 5
+[17] Ahmadreza Jeddi, Marco Ciccone, and Babak Taati. Loop-
+former: Elastic-depth looped transformers for latent reason-
+ing via shortcut modulation. In The Fourteenth International
+Conference on Learning Representations, ICLR 2026, Rio de
+Janeiro, Brazil, April 23-27, 2026, 2026. 3
+[18] Mandar Joshi, Eunsol Choi, Daniel S Weld, and Luke Zettle-
+moyer. Triviaqa: A large scale distantly supervised challenge
+9
+
+
+[PDF page 10]
+dataset for reading comprehension. In Proceedings of the
+55th Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 1601–1611, 2017.
+2
+[19] Aniruddha Kembhavi, Mike Salvato, Eric Kolve, Minjoon
+Seo, Hannaneh Hajishirzi, and Ali Farhadi. A diagram is
+worth a dozen images. In Computer Vision – ECCV 2016,
+pages 235–251, Cham, 2016. Springer International Publish-
+ing. 6
+[20] Diederik P. Kingma and Jimmy Ba. Adam: A method for
+stochastic optimization. In 3rd International Conference on
+Learning Representations, ICLR 2015, San Diego, CA, USA,
+May 7-9, 2015, Conference Track Proceedings, 2015. 3
+[21] Takeshi Kojima, Shixiang Shane Gu, Machel Reid, Yutaka
+Matsuo, and Yusuke Iwasawa. Large language models are
+zero-shot reasoners. Advances in neural information process-
+ing systems, 35:22199–22213, 2022. 1
+[22] Hsun-Yu Kuo, El Mahdi Chayti, Patrik Reizinger, Wieland
+Brendel, and Martin Jaggi. Stabilizing extrapolation in looped
+transformers via learned stochastic stopping. arXiv preprint
+arXiv:2606.29983, 2026. 2, 3
+[23] Zhenzhong Lan, Mingda Chen, Sebastian Goodman, Kevin
+Gimpel, Piyush Sharma, and Radu Soricut. ALBERT: A lite
+BERT for self-supervised learning of language representa-
+tions. In 8th International Conference on Learning Repre-
+sentations, ICLR 2020, Addis Ababa, Ethiopia, April 26-30,
+2020. OpenReview.net, 2020. 2
+[24] Pengxiang Li, Dilxat Muhtar, Di He, Guinan Su, Lu Yin,
+and Shiwei Liu. Scaling to tens of thousands of test-time
+iterations with loop-native attention residuals. arXiv preprint
+arXiv:2610.11570, 2026. 2
+[25] Yifan Li, Yifan Du, Kun Zhou, Jinpeng Wang, Wayne Xin
+Zhao, and Ji-Rong Wen. Evaluating object hallucination in
+large vision-language models. In Proceedings of the 2023
+Conference on Empirical Methods in Natural Language Pro-
+cessing, pages 292–305, Singapore, 2023. Association for
+Computational Linguistics. 6, 3
+[26] Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee.
+Visual instruction tuning. Advances in neural information
+processing systems, 36:34892–34916, 2023. 5, 1
+[27] Ilya Loshchilov and Frank Hutter. SGDR: Stochastic gradient
+descent with warm restarts. In International Conference on
+Learning Representations, 2017. 3
+[28] Pan Lu, Swaroop Mishra, Tanglin Xia, Liang Qiu, Kai-Wei
+Chang, Song-Chun Zhu, Oyvind Tafjord, Peter Clark, and
+Ashwin Kalyan. Learn to explain: Multimodal reasoning via
+thought chains for science question answering. In Advances
+in Neural Information Processing Systems, pages 2507–2521.
+Curran Associates, Inc., 2022. 6
+[29] Ahmed Masry, Jia Qing Tan, Shafiq Joty, Enamul Hoque,
+et al. Chartqa: A benchmark for question answering about
+charts with visual and logical reasoning. In Findings of the
+association for computational linguistics: ACL 2022, pages
+2263–2279, 2022. 6
+[30] Minesh Mathew, Dimosthenis Karatzas, and CV Jawahar.
+Docvqa: A dataset for vqa on document images. In 2021
+IEEE Winter Conference on Applications of Computer Vision
+(WACV), pages 2199–2208. IEEE, 2021. 5
+[31] Minesh Mathew, Viraj Bagal, Rub`en Tito, Dimosthenis
+Karatzas, Ernest Valveny, and CV Jawahar. Infographicvqa.
+In 2022 IEEE/CVF Winter Conference on Applications of
+Computer Vision (WACV), pages 2582–2591. IEEE, 2022. 6
+[32] Zhe Qian, Ziyang Gong, Zhongxing Xu, Hehan Li, Zhonghua
+Wang, Fei Luo, Mingxuan Wang, Xue Yang, Yanbiao Ma,
+Junchi Yan, et al. Loopvl: Recurrent visual intelligence. arXiv
+preprint arXiv:2609.38426, 2026. 1, 3, 5
+[33] Siva Reddy, Danqi Chen, and Christopher D. Manning.
+CoQA: A conversational question answering challenge. Trans-
+actions of the Association for Computational Linguistics, 7:
+249–266, 2019. 5
+[34] Herbert Robbins and Sutton Monro. A stochastic approxi-
+mation method. The annals of mathematical statistics, pages
+400–407, 1951. 3
+[35] Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhagavatula,
+and Yejin Choi.
+Winogrande: An adversarial winograd
+schema challenge at scale. Communications of the ACM,
+64(9):99–106, 2021. 6
+[36] Nikunj Saunshi, Nishanth Dikkala, Zhiyuan Li, Sanjiv Kumar,
+and Sashank J. Reddi. Reasoning with latent thoughts: On the
+power of looped transformers. In International Conference
+on Learning Representations, 2025. 2
+[37] Noam Shazeer and Mitchell Stern.
+Adafactor: Adaptive
+learning rates with sublinear memory cost. In Proceedings
+of the 35th International Conference on Machine Learning,
+pages 4596–4604. PMLR, 2018. 2, 4
+[38] Amanpreet Singh, Vivek Natarajan, Meet Shah, Yu Jiang, Xin-
+lei Chen, Dhruv Batra, Devi Parikh, and Marcus Rohrbach.
+Towards vqa models that can read. In Proceedings of the
+IEEE/CVF conference on computer vision and pattern recog-
+nition, pages 8317–8326, 2019. 6
+[39] Ingo Steinwart. A sober look at neural network initializations.
+arXiv preprint arXiv:1903.11482, 2019. 5
+[40] Laurens van der Maaten and Geoffrey Hinton. Visualizing
+data using t-sne. Journal of Machine Learning Research, 9
+(86):2579–2605, 2008. 2
+[41] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszko-
+reit, Llion Jones, Aidan N Gomez, Łukasz Kaiser, and Illia
+Polosukhin. Attention is all you need. Advances in neural
+information processing systems, 30, 2017. 1
+[42] Xuezhi Wang, Jason Wei, Dale Schuurmans, Quoc Le, Ed
+Chi, Sharan Narang, Aakanksha Chowdhery, and Denny Zhou.
+Self-consistency improves chain of thought reasoning in lan-
+guage models. arXiv preprint arXiv:2203.11171, 2022. 1
+[43] Jason Wei, Maarten Bosma, Vincent Zhao, Kelvin Guu,
+Adams Wei Yu, Brian Lester, Nan Du, Andrew M. Dai, and
+Quoc V Le. Finetuned language models are zero-shot learn-
+ers. In International Conference on Learning Representations,
+2022. 5
+[44] Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten Bosma,
+Fei Xia, Ed Chi, Quoc V Le, Denny Zhou, et al. Chain-of-
+thought prompting elicits reasoning in large language models.
+Advances in neural information processing systems, 35:24824–
+24837, 2022. 1
+[45] xAI.
+RealWorldQA.
+https://huggingface.co/
+datasets/xai-org/RealworldQA, 2024. Hugging
+Face Dataset. 6
+10
+
+
+[PDF page 11]
+[46] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan
+Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang,
+Chenxu Lv, et al. Qwen3 technical report. arXiv preprint
+arXiv:2505.09388, 2025. 1
+[47] Xiao-Wen Yang, Ziyu Han, Xi-Hua Zhang, Wen-Da Wei, Jie-
+Jing Shao, Lan-Zhe Guo, and Yu-Feng Li. Stabilizing recur-
+rent dynamics for test-time scalable latent reasoning in looped
+language models. In Proceedings of the 43rd International
+Conference on Machine Learning, pages 144670–144682.
+PMLR, 2026. 2, 3, 6
+[48] Longhui Yu, Weisen JIANG, Han Shi, Jincheng YU, Zhengy-
+ing Liu, Yu Zhang, James Kwok, Zhenguo Li, Adrian Weller,
+and Weiyang Liu. Metamath: Bootstrap your own mathemati-
+cal questions for large language models. In International Con-
+ference on Learning Representations, pages 45040–45061,
+2024. 5
+[49] Kaichen Zhang,
+Bo Li,
+Peiyuan Zhang,
+Fanyi Pu,
+Joshua Adrian Cahyono, Kairui Hu, Shuai Liu, Yuanhan
+Zhang, Jingkang Yang, Chunyuan Li, and Ziwei Liu. Lmms-
+eval: Reality check on the evaluation of large multimodal
+models, 2024. 6, 2
+[50] Lvmin Zhang, Anyi Rao, and Maneesh Agrawala. Adding
+conditional control to text-to-image diffusion models. In
+2023 IEEE/CVF International Conference on Computer Vi-
+sion (ICCV), pages 3813–3824. IEEE, 2023. 5
+[51] Yuhui Zhang, Yuchang Su, Yiming Liu, Xiaohan Wang,
+James Burgess, Elaine Sui, Chenyu Wang, Josiah Aklilu,
+Alejandro Lozano, Anjiang Wei, et al. Automated generation
+of challenging multiple-choice questions for vision language
+model evaluation. In 2025 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 29580–
+29590. IEEE, 2025. 6
+[52] Peilong Zhou, Hongtao Zhang, Yulong Huang, Cangyuan
+Li, Mingyu Chen, and Ying Wang. Learning to compute is
+not learning to retain or reuse in looped transformers. arXiv
+preprint arXiv:2610.19768, 2026. 2
+[53] Rui-Jie Zhu, Zixuan Wang, Kai Hua, Tianyu Zhang, Ziniu Li,
+Haoran Que, Boyi Wei, Zixin Wen, Fan Yin, He Xing, et al.
+Scaling latent reasoning via looped language models. arXiv
+preprint arXiv:2510.25741, 2025. 1, 3, 5
+11
+
+
+[PDF page 12]
+Rectifying Latent Dynamics inside Looped Transformers
+Supplementary Material
+6. Adaptive Update Scheduling
+6.1. Ablation on RDM Paths
+Table 7. Ablation Studies on RDM Paths. All the ablations are
+re-trained with the same setting as the main experiment.
+State Access
+Seen Depths
+Unseen Depths
+Token
+Depth
+4
+8
+16
+24
+32
+MMLU
+✓
+65.1
+65.2
+64.4
+63.8
+62.7
+✓
+65.5
+65.6
+65.6
+65.5
+65.5
+✓
+✓
+65.7
+65.9
+65.9
+66.1
+66.1
+In our full implementation, the RDM module controls
+the token update based on both depth and token states. The
+depth state injects an iteration-loop perception, and the token
+state provides task-aware difficulty information. We quanti-
+tatively evaluate the function of the two paths in Table 7 by
+re-training the model with RDM access to one single path.
+The results show that the depth state mainly accounts for sta-
+bility, as the MMLU score from 4 to 16 changes by only 0.1.
+However, relying solely on the depth state creates a static
+decay policy that stops model updates in the late stage and
+cannot adapt to token difficulty. When combining both depth
+and token states, the model achieves higher accuracy results
+and demonstrates relatively steady performance. These re-
+sults highlight RDM’s advantage over static update stopping
+methods, formulating a task-adaptive update scheduler.
+6.2. Task-Adaptive Stabilization across Depths
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+TriviaQA
+0.68
+0.70
+0.72
+0.74
+0.76
+0.78
+0.80
+WinoGrande
+2
+4
+6
+8
+10
+12
+14
+16
+Loop iterations
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+GSM8K
+(a) Ouro-1.4B
+GSM8K-Vanilla
+GSM8K-RLD
+TriviaQA-Vanilla
+TriviaQA-RLD
+2
+4
+6
+8
+10
+12
+14
+16
+Loop iterations
+0.4
+0.5
+0.6
+0.7
+0.8
+CoQA EM
+(b) Ouro-2.6B
+CoQA-Vanilla
+CoQA-RLD
+WinoGrande-Vanilla
+WinoGrande-RLD
+Figure 10. Model Performance with Depth Sweep. RLD effec-
+tively maintains the accuracy at the depth where the vanilla model
+is optimal for different task types.
+To investigate whether RLD achieves depth robustness
+through task-adaptive regulation rather than uniformly sup-
+pressing late-stage updates, we compare the performance of
+Embedding
+LM Head
+Ouro-1.4B / 2.6B
+Embedding
+LM Head
+RDM-L
+Loop Block-L
+LoopVL
+LRR-L & UC
+Loop Block-H
+LRR-H & UC
+RDM-H
+Loop Block
+LRR & UC
+RDM
+Figure 11. RLD Implementation on Ouro and LoopVL. Ouro
+features only one set of loop blocks, while LoopVL features one
+“L” set and “H” set. For LoopVL, we set two sets of RLD modules
+for “L” and “H”, respectively.
+RLD and the vanilla model across multiple recurrent itera-
+tions in Fig. 10. The vanilla model exhibits distinct perfor-
+mance peaks across tasks: GSM8K continues to benefit from
+loops until approximately 8 loops, whereas CoQA reaches its
+peak at around 4 loops. RLD preserves these task-dependent
+improvement patterns while mitigating the subsequent per-
+formance degradation, stabilizing near 8 loops on GSM8K
+and 4 loops on CoQA, respectively. This task-dependent
+onset of stabilization suggests that RLD does not enforce a
+universal effective computation depth, but instead adapts
+the progression of latent updates to the computational de-
+mands of different tasks. Such behavior is consistent with
+the state-conditioned, token-wise update regulation of RDM,
+allowing useful intermediate refinements to be retained while
+limiting detrimental updates at later stages.
+7. Experiment Details
+7.1. Model Details
+We illustrate the RLD implementation for Ouro and LoopVL
+in Fig. 11. The Ouro model adopts a straightforward and
+simple architecture: all the transformer layers inside the
+loop block are stacked sequentially, and the number of
+calls for each layer is equal. We set only one group of
+ERDM, DRDM, RLRR for Ouro-1.4B and Ouro-2.6B.
+LoopVL is a LLaVA-style [26] VLM with a standard
+ViT vision encoder and a looped LLM decoder. The LLM
+decoder adopts a nested loop paradigm: there are two sets
+of loop blocks in LoopVL, i.e., H and L. The L blocks are
+looped inside H loops, for instance, an H2L3 setting calls
+1
+
+
+[PDF page 13]
+Table 8. Training Hyperparameters for Two Models. Paired
+values in the Ouro column correspond to the 1.4B and 2.6B variants.
+Hyperparameter
+Ouro-1.4B / 2.6B
+LoopVL
+LoRA Settings
+Rank r
+16
+Scaling parameter α
+32
+Scaling factor α/r
+2
+Dropout
+0.05
+0
+Trainable parameters
+15.1M / 30.2M
+16.5M
+Training Settings
+Optimizer
+AdamW
+Learning rate
+1 × 10−4
+Adam (β1, β2)
+(0.9, 0.999)
+Adam ϵ
+1 × 10−8
+Weight decay
+0
+Learning-rate schedule
+Cosine decay
+Warmup ratio
+0.03
+Max gradient norm
+1.0
+Epochs
+1
+Global batch size
+32
+Recurrence Settings
+Depth sampling
+Log normal
+Sampling mean µ
+1.7
+2.0
+Sampling std σ
+0.4
+Depth state dimension ds
+256
+Data Settings
+Text data
+400k MetaMath
+40k MetaMath
+Multimodal data
+-
+40k DocVQA
+the blocks by LLLHLLLH, forming an equivalent recurrent
+depth of 8. In our implementation, we set two groups of
+RDM and LRR parameters for the two blocks, and the two
+blocks share a same clipping threshold c.
+7.2. Benchmark Details
+Our
+evaluations
+are
+conducted
+with
+the
+lm-evaluation-harness v0.4.13
+[10]
+and
+LMMs-Eval v0.7.4 [49]. We have presented the task
+key names in Table 9. All multimodal benchmarks are
+evaluated in a zero-shot setting. For text-only benchmarks,
+we adopt five-shot evaluation for WinoGrande and TriviaQA,
+while CoQA, MMLU, and XQuAD are evaluated in a
+zero-shot setting.
+For GSM8K, we employ zero-shot
+chain-of-thought prompting of “Let’s think step by step.”
+We follow the benchmark-specific evaluation protocols and
+metrics implemented in the respective evaluation harnesses,
+ensuring consistent evaluation settings across all methods.
+7.3. Training Details
+We have presented the training hyperparameters and LoRA
+settings in Table 8. In our implementations, all three meth-
+ods, including RLD, share the same training, recurrence, and
+data settings. We set the maximum learning rate to 1×10−4,
+and train with a global batch size of 32 with 1 epoch for
+all three evaluated models. Compared with Ouro, the depth
+sampling mean µ is slightly larger since the vanilla LoopVL
+model is trained with an equivalent depth of 8, while the
+vanilla Ouro is trained with a depth of 4.
+8. Extended Experiments
+8.1. Comparison with STARS
+We further compare RLD with STARS [47], a closely related
+approach that stabilizes recurrent dynamics through Jaco-
+bian spectral radius regularization. As official fine-tuned
+checkpoints are unavailable and the released implementation
+is incomplete, we reproduce STARS on Ouro-1.4B ourselves.
+STARS requires 23.5 hours of training, approximately 2.9×
+that of RLD. As shown in Table 10, RLD consistently outper-
+forms STARS across all five benchmarks and three evaluated
+recurrence depths. Although STARS effectively mitigates
+performance degradation on GSM8K, it exhibits substantial
+performance drops on several non-math and mixed-domain
+benchmarks, especially MMLU and WinoGrande. These
+results demonstrate that RLD achieves a more favorable bal-
+ance between recurrence-depth stability and cross-task gen-
+eralization while requiring substantially less training time.
+8.2. Benchmark Results
+We have supplemented text and vision results on MMLU-
+subset (Table 11), ARC-Challenge, CoQA, XQuAD (Table
+12), and ChartQA-subset (Table 13). On these benchmarks,
+RLD also maintains promising stability results. Specifically,
+on ARC-Challenge, RLD achieves the optimal results for
+both Ouro-1.4B and Ouro-2.6B across all the depth settings,
+showing good scalability for larger models. On the Aug-
+mented subset of ChartQA, RLD’s performance drop under
+H4L3 is merely 2.0%, while SFT and DS face 10.5% and
+24.3%, respectively. These results further show the superior-
+ity of RLD on different models and benchmarks.
+9. Extended Visualizations
+9.1. Latent Dynamics
+We plot more token traces in Fig. 12. Sharing a similar trend
+with Fig. 8, the vanilla model demonstrates a chaotic and
+random pattern, with most tokens vibrating intensely in the
+late phase. In contrast, the traces of RLD are consistent and
+smooth. Notably, different tokens have different steps before
+approaching the end, indicating that RLD assigns different
+thinking efforts for tokens with different difficulty, rather
+than simply constraining the late-stage update.
+9.2. Different Task Trajectories
+As shown in Fig. 13, we visualize the token traces of mul-
+tiple tasks. In most cases, the first loop takes up the largest
+2
+
+
+[PDF page 14]
+Table 9. Evaluation Settings for Different Benchmarks. Evaluation harnesses, task keys, numbers of few-shot examples, and evaluation
+metrics used in our experiments.
+Task
+Evaluation Harness
+Key
+Shots
+Metric
+AI2D
+LMMs-Eval
+ai2d
+0
+exact match
+POPE
+LMMs-Eval
+pope
+0
+pope f1 score
+MME
+LMMs-Eval
+mme
+0
+mme perception score
+SQA
+LMMs-Eval
+scienceqa img
+0
+exact match
+InfoVQA
+LMMs-Eval
+infovqa val
+0
+anls
+TextVQA
+LMMs-Eval
+textvqa val
+0
+exact match
+RWQA
+LMMs-Eval
+realworldqa
+0
+exact match
+VMCB
+LMMs-Eval
+vmcbench
+0
+average
+ChartQA
+LMMs-Eval
+chartqa
+0
+relaxed overall
+CoQA
+LM Evaluation Harness
+coqa
+0
+f1
+WinoGrande
+LM Evaluation Harness
+winogrande
+5
+acc
+MMLU
+LM Evaluation Harness
+mmlu
+0
+acc
+TriviaQA
+LM Evaluation Harness
+triviaqa
+5
+exact match
+XQuAD
+LM Evaluation Harness
+xquad en
+0
+f1
+GSM8k
+LM Evaluation Harness
+gsm8k cot zeroshot
+0
+exact match (flexible-extract)
+MATH-500
+LM Evaluation Harness
+minerva math500
+4
+math verify
+Table 10. Comparison with STARS on Ouro-1.4B. We reproduce STARS using the same training dataset as RLD and the LoRA
+configuration in Table 8, while following the original STARS paper for the learning rate.
+Method
+CoQAF1
+WinoGrandeAcc.
+MMLUAcc.
+GSM8kEM.
+XQuAD-enF1
+4
+8
+16
+4
+8
+16
+4
+8
+16
+4
+8
+16
+4
+8
+16
+Ouro-1.4B
+81.6
+79.0
+57.7
+71.8
+69.4
+65.6
+68.3
+64.6
+53.1
+52.5
+54.8
+3.6
+66.7
+65.1
+47.5
++ STARS
+79.7
+76.0
+73.0
+64.3
+61.9
+62.4
+48.3
+39.0
+37.4
+72.9
+71.0
+69.7
+66.1
+59.6
+46.6
++ RLD
+81.3
+81.3
+81.3
+71.0
+71.4
+72.0
+65.7
+65.9
+65.9
+75.4
+77.9
+77.9
+68.8
+68.2
+68.3
+update, while the subsequent updates are small. This indi-
+cates that the model prefers to solve the problem within few
+loops, and more loops can make limited differences. Besides,
+this phenomenon happens on various tasks, constraining the
+model’s step-by-step reasoning ability on hard problems.
+9.3. Attention Map in LoopVL
+We randomly choose samples from the POPE [25] dataset
+and plot the attention map of the vanilla model and RLD in
+Fig. 14. In these visualizations, the vanilla model is able
+to keep its attention on the key region under a lower loop.
+However, as the loop setting grows, it gradually loses its
+focus and attends to tokens unrelated to the question. In
+contrast, whether the loop setting is suitable or deeper than
+those seen during training, RLD consistently focuses on the
+regions most related to the question, and the distribution
+shift between loops is quite small. These qualitative results
+show the robustness of RLD under vision tasks.
+3
+
+
+[PDF page 15]
+Table 11. MMLU Results by Subject Group. Zero-shot accuracy (%) on the four MMLU subject groups.
+Method
+Humanities
+STEM
+Social Sciences
+Other
+4
+8
+16
+4
+8
+16
+4
+8
+16
+4
+8
+16
+Ouro-1.4B
+63.8
+61.0
+49.1
+66.8
+61.2
+46.1
+75.3
+71.8
+61.6
+69.7
+66.3
+58.1
++ SFT
+62.0
+59.4
+53.0
+61.9
+57.0
+52.0
+74.1
+70.9
+64.3
+67.5
+64.2
+59.1
++ DS
+58.0
+58.0
+52.7
+57.8
+57.8
+52.5
+70.1
+70.1
+66.0
+64.3
+64.3
+59.0
++ RLD
+61.3
+61.6
+61.6
+64.7
+65.0
+65.0
+71.9
+72.2
+72.2
+67.1
+67.1
+67.1
+Ouro-2.6B
+69.2
+66.5
+61.2
+72.6
+69.0
+62.8
+80.1
+78.0
+71.2
+75.3
+71.8
+67.6
++ SFT
+67.5
+64.3
+59.1
+65.9
+58.7
+52.3
+79.3
+75.7
+72.8
+73.9
+70.0
+66.4
++ DS
+67.3
+64.4
+60.2
+68.7
+63.5
+55.2
+79.8
+77.5
+74.7
+74.0
+72.0
+69.1
++ RLD
+67.0
+66.8
+66.7
+70.8
+71.5
+71.6
+78.5
+79.6
+79.7
+73.5
+74.1
+74.1
+Table 12. Additional Language Benchmark Results. ARC-Challenge (ARC-C) is evaluated with 25 shots using accuracy and normalized
+accuracy; CoQA and XQuAD-en are evaluated zero-shot using exact match (EM). All scores are percentages.
+Method
+ARC-CAcc.
+ARC-CNorm Acc.
+CoQAEM
+XQuAD-enEM
+4
+8
+16
+4
+8
+16
+4
+8
+16
+4
+8
+16
+Ouro-1.4B
+56.1
+53.8
+41.6
+60.8
+58.0
+44.4
+69.1
+66.5
+45.1
+45.0
+45.3
+28.7
++ SFT
+54.7
+53.5
+53.1
+59.3
+58.8
+57.3
+69.5
+68.8
+64.3
+46.3
+43.5
+32.2
++ DS
+53.7
+54.3
+53.0
+58.4
+59.0
+56.5
+69.0
+67.7
+63.8
+49.8
+46.0
+40.7
++ RLD
+56.4
+56.8
+57.0
+59.6
+60.6
+60.4
+68.8
+68.5
+68.3
+47.0
+46.7
+46.7
+Ouro-2.6B
+61.5
+60.8
+58.5
+66.0
+65.5
+61.4
+71.4
+70.8
+44.1
+45.7
+44.0
+23.8
++ SFT
+60.2
+59.3
+58.5
+64.9
+64.0
+62.8
+70.1
+70.0
+64.7
+38.5
+34.1
+22.9
++ DS
+60.3
+58.9
+58.4
+64.5
+63.7
+62.9
+70.5
+69.4
+65.0
+45.6
+38.2
+26.0
++ RLD
+61.2
+61.1
+61.1
+65.6
+65.6
+65.7
+72.0
+72.0
+71.8
+45.8
+47.2
+47.1
+Table 13. ChartQA Results by Question Split. Zero-shot relaxed accuracy (%) on the Human and Augmented splits, together with the
+overall score. Column labels specify the recurrence settings of LoopVL.
+Method
+Human
+Augmented
+Overall
+H2L3
+H3L3
+H4L3
+H2L3
+H3L3
+H4L3
+H2L3
+H3L3
+H4L3
+LoopVL
+67.8
+46.2
+11.6
+84.7
+67.5
+17.8
+76.3
+56.8
+14.7
++ SFT
+64.4
+62.3
+56.1
+85.0
+83.7
+75.8
+74.7
+73.0
+65.9
++ DS
+51.8
+51.7
+45.1
+70.7
+70.6
+64.1
+61.2
+61.1
+54.6
++ RLD
+65.1
+63.9
+62.2
+83.8
+84.1
+83.0
+74.4
+74.0
+72.6
+4
+
+
+[PDF page 16]
+1
+4
+8
+12
+16
+Vanilla Model
+1
+4
+8
+12
+16
+RLD
+Latent Dynamic Visualizations
+Loop 1
+Loop 16
+Figure 12. Extended Visualizations on Latent Dynamics. We adopt the same visualization setting as Fig. 8.
+1
+4
+8
+12
+16
+Loop iteration
+Different Task Trajectory Visualizations
+GSM8K
+ARC-C
+TriviaQA
+Start point
+End point
+First loop
+Later loops
+Figure 13. Extended Visualizations on Different Task Trajectories. We adopt the same visualization setting as Fig. 2.
+5
+
+
+[PDF page 17]
+Figure 14. Extended Visualizations on Attention Map.
+6

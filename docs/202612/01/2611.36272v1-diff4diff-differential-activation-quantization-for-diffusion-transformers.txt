@@ -1,0 +1,2874 @@
+
+[PDF page 1]
+Computing Systems Lab
+Diff4Diff: Differential Activation Quantization
+for Diffusion Transformers
+Philippe Bich, Chiara Boretti, Hyun-Min Chang, Lukas Cavigelli, Lorenz K Muller
+Abstract
+Diffusion transformers require repeated, computationally intensive denoising evaluations, motivating low-bit weight
+and activation quantization. Yet low-bit activation quantization can degrade generation quality. We identify a source of
+this degradation in classifier-free guidance (CFG): existing quantizers process conditional and unconditional branches
+independently, while CFG amplifies their difference. Quantization errors enter both branches before subtraction and are
+amplified by the guidance scale. We introduce Diff4Diff (D4D), a quantizer-agnostic activation transformation applied
+around linear projections. D4D maps paired branch activations to their mean and difference, allowing the quantizer to
+operate on these components before reconstructing the branches. The transformation leaves full-precision projections
+unchanged in exact arithmetic. D4D uses a fixed 2 × 2 transform and its inverse, introducing minimal computational
+overhead without requiring training, calibration data, or estimated statistics for the transformation. The method is
+compatible with different weight and activation quantizers and requires no high-precision correction path. Our evaluation
+on image, video, and 3D diffusion transformers shows that D4D improves fidelity to full-precision outputs when combined
+with existing W4A4 quantizers, reducing LPIPS by up to 11.3%, 29.6%, and 52.8% for images, videos, and rendered 3D
+surface normals, respectively. Fused kernels introduce less than 0.3% end-to-end latency overhead in W4A4 image and
+video pipelines. Code is available at https://github.com/huawei-csl/MACaQ.
+1 Introduction
+Diffusion transformers have become a widely used back-
+bone for visual generation, combining scalable architec-
+tures with strong generative performance [24]. They
+support a broad range of generative tasks, including im-
+age synthesis, video generation, and 3D generation [33,
+27, 15, 4]. However, generating each sample requires re-
+peated evaluations of a large denoising network. Quan-
+tizing both weights and activations can reduce memory
+requirements and accelerate linear projections, but pre-
+serving generation quality at very low precision remains
+challenging [3, 16].
+Recent post-training quantization methods have made
+substantial progress in preserving diffusion-model qual-
+ity at low precision [3, 16]. Activation quantization re-
+mains particularly sensitive because activation distribu-
+tions vary across inputs, layers, and denoising steps [3].
+Moreover, the effect of quantization error depends on
+how the network subsequently combines the quantized
+signals. Alongside improvements to the quantizer, this
+motivates examining whether the activation represen-
+tation exposes the signals that generation needs to pre-
+serve.
+Classifier-free guidance (CFG) provides a concrete rea-
+son to revisit this choice [10]. CFG combines conditional
+and unconditional predictions by amplifying their dif-
+ference. When the branches share a large common com-
+ponent, their difference can be small relative to either
+branch. Quantizing them separately introduces errors
+at the scale of the branch activations, potentially obscur-
+ing this smaller differential signal. At the output, guid-
+ance amplifies the difference between the branch errors.
+Preserving each branch individually therefore need not
+preserve their guidance-relevant difference equally well.
+The relationship between the branches offers structure
+that can be exploited before quantization.
+We introduce Diff4Diff (D4D), an activation transfor-
+mation that maps paired CFG branches to their mean
+and difference before quantization. An existing quantizer
+operates on each component with its own quantization
+scale. Our analysis of guidance-weighted quantization
+error explains how separate scales for the mean and dif-
+ference help preserve the signal amplified by guidance.
+D4D applies this change of coordinates around shared
+linear projections and reconstructs the original branches
+before nonlinear processing. Since both branches use the
+same projection weights, the transformation preserves
+1
+arXiv:2611.36272v1  [cs.CV]  26 Nov 2026
+
+
+[PDF page 2]
+Image generation
+Video generation
+3D generation
+Z-Image
+Wan2.2-TI2V-5B
+3DTopia-XL
+Pixal3D
+“bee . . . compass
+built into its body”
+“Breathtaking galaxy
+that is super colorful”
+“a lioness yawning
+in a ﬁeld”
+Shoe
+Fabric cube
+BF16
+SVDQuant
+W4A4
+SVDQuant
++ D4D
+Figure 1. Image, video, and 3D generation with D4D. We compare SVDQuant W4A4 with and without D4D against BF16, using
+the same inputs and seeds for each example. Prompt excerpts are shown below the images. For video, we show the same frame
+and detail crop across methods; for 3D, colors represent surface normals.
+the unquantized computation in exact arithmetic.
+The same fixed mean–difference transformation can be
+used with different weight and activation quantizers,
+without introducing a new high-precision correction
+path.
+Its coefficients require no training, calibration
+data, or estimated statistics; the underlying quantizer
+retains its own calibration procedure. This separates the
+choice of activation representation from the quantization
+method, allowing D4D to complement existing ap-
+proaches while retaining their weight formats, grouping
+rules, and low-rank components where applicable.
+We evaluate D4D with multiple W4A4 quantizers across
+image, video, and 3D generation, measuring fidelity to
+full-precision outputs and complementary generation-
+quality metrics. Figure 1 illustrates the effect of adding
+D4D to the same base quantization method. We also
+provide fused Triton kernels that incorporate both trans-
+formations into the surrounding computation. In the
+evaluated W4A4 image and video pipelines, D4D adds
+less than 0.3% end-to-end latency relative to matched
+implementations without the transformation.
+Our contributions are:
+• We introduce D4D, a quantizer-agnostic activation
+transformation whose mean–difference coordi-
+nates are motivated by the differential structure of
+CFG.
+• We formulate D4D as a fixed, invertible transfor-
+mation around shared linear projections, preserv-
+ing their computation in exact arithmetic without
+learning or calibrating the transformation.
+• We evaluate D4D across image, video, 3D, and
+speech generation, and provide fused Triton imple-
+mentations with measured kernel and end-to-end
+overhead for image and video generation.
+2 Method and Theory
+2.1 Classifier-free guidance and paired activations
+Classifier-free guidance [10] combines predictions from
+the same denoiser under two conditioning inputs. Let
+v± = fθ(zt, t, c±), where fθ is the denoiser with parame-
+ters θ. The latent zt and timestep t are shared, while c+ is
+the target condition and c−is an unconditional or nega-
+tive condition. CFG is conventionally expressed in terms
+of the two branch predictions. To expose the differential
+signal that motivates D4D, we rewrite it in mean–delta
+2
+
+
+[PDF page 3]
+coordinates, for guidance scale s ≥1:
+g = v−+ s(v+ −v−)
+|
+{z
+}
+standard CFG
+=
+mv + βdv
+|
+{z
+}
+our mean–delta reformulation
+,
+(1)
+where mv
+=
+(v+ + v−)/2, dv
+=
+v+ −v−, and
+β = s −1/2. This reformulation makes the common
+and guidance-weighted differential components explicit,
+motivating our choice of activation coordinates within
+the denoiser.
+The final guidance computation is
+unchanged; D4D applies the mean–delta representation
+locally around linear projections within the denoiser.
+2.2 Mean–delta projection
+Consider corresponding activation rows x+, x−∈R1×K
+entering a linear projection with weights bW ∈RK×O and
+bias b. The weights are the same for both branches and
+may already be quantized. Let Q denote the base activa-
+tion quantizer, including scale selection and dequantiza-
+tion. Independent branch quantization produces
+by±
+B = Q(x±) bW + b.
+(2)
+Each application of Q can select its own scales; indepen-
+dent branch scales are already available to this baseline.
+D4D instead forms the mean and difference before quan-
+tization:
+mx = 1
+2(x+ + x−),
+dx = x+ −x−.
+(3)
+The same base quantizer operates on these two compo-
+nents, using separate scales under its existing grouping
+rules. After projection, D4D reconstructs the branch out-
+puts as
+by±
+D = Q(mx) bW ± 1
+2Q(dx) bW + b.
+(4)
+The change is therefore in what is quantized: the mean
+and delta replace the original branch activations. Their
+formats and bit widths, and the weight artifact bW, remain
+those of the underlying quantizer. Both components are
+retained, and branch coordinates are restored before at-
+tention, normalization, or nonlinear processing. Figure 2
+summarizes the original and D4D projection paths.
+Exact change of coordinates.
+Stacking the branch in-
+puts as X = [x+; x−], Eq. 3 is the fixed transform
+T =
+ 
+1/2
+1/2
+1
+−1
+!
+,
+T−1 =
+ 
+1
+1/2
+1
+−1/2
+!
+.
+(5)
+(a) Independent branch quantization
+ 
+x+
+x−
+!
+Q
+bW
+ 
+by+
+by−
+!
+-
+-
+-
+(b) D4D + the same quantizer
+ 
+x+
+x−
+!
+T
+ 
+mx
+dx
+!
+Q
+bW
+T−1
+ 
+by+
+by−
+!
+-
+-
+-
+-
+-
+-
+Figure 2. Mean–delta quantization around a linear
+projection. D4D adds a fixed transform and its inverse (blue)
+to the original quantized path. The quantizer and weights are
+unchanged; the original bias is added to the branch outputs.
+Since (TX) bW = T(X bW),
+T−1(TX) bW
+ = X bW.
+(6)
+Without activation quantization, insertion and inversion
+leave the projection unchanged in exact arithmetic, in-
+cluding when its weights are quantized. The original bias
+is added after inversion. This follows the computational-
+invariance principle used by rotation-based quantization
+methods such as QuaRot [1], which change activation
+coordinates in channel space while preserving the un-
+quantized computation. D4D makes a principled choice
+of coordinates in CFG space from the structure of CFG:
+one row isolates the common component and the other
+the difference amplified by guidance. The resulting trans-
+form acts across the branches and is fixed, invertible, and
+non-orthogonal; its coefficients follow from the mean–
+delta decomposition rather than a random rotation or a
+fitted change of basis.
+2.3 Computational Cost
+D4D adds elementwise encoding and reconstruction
+around the existing quantized projections. For N paired
+activation rows with input width K and output width
+O, computing the mean and difference requires 3NK
+arithmetic operations.
+Reconstructing both branch
+outputs requires another 3NO, reusing the scaled
+differential output. Compared with the approximately
+4NKO operations of the two branch projections, the
+relative arithmetic overhead is
+3N(K + O)
+4NKO
+= 3
+4
+ 1
+K + 1
+O
+
+.
+(7)
+For square projections of width D, the relative arithmetic
+overhead is 3/(2D), approximately 0.037% at D = 4096.
+Actual latency also depends on memory traffic and kernel
+fusion.
+3
+
+
+[PDF page 4]
+D4D introduces no additional weight parameters and
+preserves the number of activation values passed to the
+quantized projections. Mean and delta can be processed
+together in a single batched matrix multiplication. Tem-
+porary storage and memory traffic depend on how encod-
+ing and reconstruction are fused with the surrounding
+operations. Section 3.5 describes our fused implementa-
+tion and reports measured kernel and end-to-end latency.
+2.4 Guidance and Quantization Error
+In this section we compare two linear CFG models ana-
+lytically: The standard difference formulation
+g± =
+
+sQ(x+) + (1 −s)Q(x−)
+ bW
+(8)
+and our mean delta formulation
+gmd =
+
+Q(mx) + (s −1
+2)Q(dx)
+ bW,
+(9)
+where again Q(·) is the quantization function.
+We
+can either think of this as the minimal version of a
+CFG denoiser, or as a linear approximation of a larger
+model. This linear model/approximation makes the
+error-analysis for D4D tractable.
+We assume a uniform absmax quantization with step
+sizes ∆+, ∆−, ∆m, and ∆d respectively, and define the
+ratio ρ between the maximal entry of x+ and dx
+ρ = ∥dx∥∞
+∥x+∥∞
+= ∆d
+∆+
+.
+(10)
+Under the uniform-noise approximation [8], each error
+has zero mean and variance ∆2
+i /12. Assuming uncorre-
+lated errors and comparable branch and mean step-sizes,
+∆−≈∆m ≈∆+, we obtain a squared-error reduction for
+uncorrelated rounding errors of
+E2±
+E2
+md
+≈Guncorr(ρ) = s2 + (s −1)2
+1 + (s −1
+2)2ρ2 ,
+(11)
+where E2±is the expected squared error of the standard
+CFG formulation and E2
+md of the mean-delta formulation
+respectively. A detailed derivation is given in Appendix
+Sec. A.1.
+When ρ is small (i.e. the infinity-norm of the delta dx is
+smaller than that of x±) and s is large, this error reduction
+becomes large. This is the central theoretical argument
+for the mean-delta basis.
+In Figure 3 we compare the predicted RMS reduction,
+√Guncorr, with measurements from FLUX-2 Klein 4B. We
+take inputs to linear layers in the DiT at different depths
+and denoising steps and evaluate the empirical error
+reduction as
+Gemp =
+
+
+
+ g±|Q=RTN −g±|Q=I
+
+
+
+2
+2
+
+
+
+ gmd|Q=RTN −gmd|Q=I
+
+
+
+2
+2
+(12)
+where I denotes the identity (no activation quantization),
+and the subscripts Q = RTN and Q = I specify the
+activation quantizer used.
+In practice, rounding errors may be correlated. The Gaus-
+sian correction shown in the figure accounts for this effect;
+Appendix A.1 explains this.
+Of course, in the real model the CFG mixing only hap-
+pens at the end, not after each layer; in a full DiT the
+outputs of linear layers propagate through attention, nor-
+malization, and nonlinearities before being combined
+in the CFG formulation. Appendix A.4 examines this
+further: the observed benefit is larger in later layers, con-
+sistent with a shorter propagation path to the final CFG
+readout.
+3 Experiments
+We test D4D on image, video, and 3D generation with sev-
+eral models and quantization methods. For each method,
+we compare W4A4 generation with and without D4D
+using the same inputs, seeds, and sampling settings. We
+measure how closely the generated outputs reproduce
+BF16 results and evaluate their quality using metrics
+appropriate to each task. We also compare alternative
+branch coordinates and measure the latency added by
+D4D, both for individual projections and for complete
+generation pipelines. Calibration settings and implemen-
+tation details are given in Appendix B. We additionally
+evaluate speech generation with CosyVoice2 [6] on Lib-
+riTTS [34]; results and evaluation details are provided
+in Appendix C.
+3.1 Image Generation
+We evaluate Z-Image and Chroma1-HD [19] on MJHQ-
+30K [14], also used in prior work [16, 23]. Our category-
+balanced evaluation comprises 1,000 prompts shared
+across all methods; sampling details are provided in
+Appendix B.1. We compare SVDQuant [16], Q-DiT [3],
+and MACaQ [20] at W4A4, each with and without D4D.
+PSNR and LPIPS [35] measure fidelity to BF16 images
+generated with the same prompts and seeds, while Im-
+ageReward [31] assesses image quality and alignment
+with the prompt. Quantizer configurations are detailed
+4
+
+
+[PDF page 5]
+1
+2
+3
+4
+5
+RMS-error reduction
+8-bit
+p
+Guncorr
+p
+GGaussian
+Measured
+6-bit
+4-bit
+0.0
+0.2
+0.4
+0.6
+0.8
+ρ = ∥dx∥∞/∥x + ∥∞
+0
+2k
+Count
+0.0
+0.2
+0.4
+0.6
+0.8
+ρ = ∥dx∥∞/∥x + ∥∞
+0.0
+0.2
+0.4
+0.6
+0.8
+ρ = ∥dx∥∞/∥x + ∥∞
+Figure 3. Mean–delta quantization reduces local guided error. D4D reduces RMS error relative to quantizing the two branches
+separately at 8, 6, and 4 bits; values above one indicate an improvement. The curves compare the uncorrelated prediction
+√Guncorr (Eq. 11) with the Gaussian correction √GGaussian for correlated errors (App. A.1). The correction follows the
+measurements more closely at small ρ, especially at four bits. Each point corresponds to one prompt, layer, and denoising step,
+and the histograms show the distribution of ρ. We evaluate 25 linear layers of FLUX.2 [klein] 4B Base [2] over 128 prompts and 10
+steps, using per-token symmetric absmax RTN with a 32-channel block Hadamard rotation. The empirical RMS error reduction is
+pGemp (Eq. 12), measured after the shared projection, branch reconstruction, and CFG with s = 4 (Sec. 2.4). Error propagation
+through the denoiser is examined in Appendix A.4.
+in Appendix B.
+Table 1 and Figure 4 show improvements in PSNR, LPIPS,
+and ImageReward across all six model–quantizer pairs.
+On Z-Image, adding D4D reduces LPIPS by 6.2%, 11.3%,
+and 10.5% with SVDQuant, Q-DiT, and MACaQ, respec-
+tively. ImageReward also increases for all three meth-
+ods, with Q-DiT improving from 0.5153 to 0.7547. On
+Chroma1-HD, D4D improves all three metrics with each
+quantizer. These results show that the benefits of mean–
+difference coordinates extend across different quantiza-
+tion methods, improving fidelity to BF16 outputs along-
+side image preference scores.
+3.2 Video Generation
+We evaluate Wan2.2-TI2V-5B and Wan2.2-I2V-A14B on
+image-to-video generation using a subset of VBench-
+I2V [11, 12], conditioning each video on an input im-
+age and its accompanying text prompt. All methods use
+the same image–prompt pairs. Subset selection and sam-
+pling details are provided in Appendix B. Video baselines
+are SVDQuant, Q-DiT, and MACaQ, each evaluated with
+and without D4D. On Wan TI2V-5B, D4D reduces LPIPS
+by 29.6%, 26.4%, and 19.0% with SVDQuant, Q-DiT, and
+MACaQ, respectively, while improving PSNR and I2V
+subject preservation for all three baselines (Table 2, Fig-
+ure 5).
+Table 1. Image generation. Each model uses MJHQ-1K for all
+methods. IR: ImageReward; LPIPS and PSNR (dB) compare
+with BF16. Bold indicates the better score within each
+without/with-D4D pair. Entries are mean scores; paired
+uncertainty is reported in Appendix D. All quantized
+configurations use W4A4.
+Model Base method W/A PSNR ↑
+IR ↑
+LPIPS ↓
+Z-Image
+BF16
+16/16
+–
+0.8945
+–
+SVDQuant
+4/4
+15.165
+0.8435
+0.4958
++ D4D
+4/4
+15.390
+0.8703
+0.4650
+Q-DiT
+4/4
+14.175
+0.5153
+0.6341
++ D4D
+4/4
+14.640
+0.7547
+0.5626
+MACaQ
+4/4
+15.694
+0.8044
+0.4958
++ D4D
+4/4
+16.095
+0.8298
+0.4437
+Chroma1-HD
+BF16
+16/16
+–
+0.7090
+–
+SVDQuant
+4/4
+21.086
+0.6606
+0.2638
++ D4D
+4/4
+21.269
+0.6705
+0.2566
+Q-DiT
+4/4
+18.665
+0.6243
+0.3457
++ D4D
+4/4
+18.920
+0.6424
+0.3401
+MACaQ
+4/4
+20.514
+0.6179
+0.2948
++ D4D
+4/4
+20.629
+0.6301
+0.2912
+5
+
+
+[PDF page 6]
+BF16
+Q-DiT W4A4
++ D4D
+PSNR / LPIPS
+13.62 dB / 0.5688
+14.93 dB / 0.4661
+A futuristic coupe in a coastal village at sunset.
+PSNR / LPIPS
+14.11 dB / 0.5403
+14.34 dB / 0.5228
+A rainy day in central London with reﬂections in puddles.
+Figure 4. Image generation with D4D. Each row compares
+Z-Image outputs with BF16, Q-DiT W4A4, and Q-DiT + D4D,
+using the same prompt and seed. PSNR (dB, higher is better)
+and LPIPS (lower is better) are measured relative to BF16.
+Table 2. Image-to-video generation. Both Wan models use the
+same 128 VBench-I2V conditions. I2V-S measures subject
+preservation; PSNR (dB) and LPIPS compare with BF16. Bold
+marks the better score within each without/with-D4D pair.
+All quantized configurations use W4A4. Full metrics and
+paired uncertainty appear in Appendix D.
+Model Base method W/A PSNR ↑I2V-S ↑LPIPS ↓
+Wan2.2
+TI2V-5B
+BF16
+16/16
+–
+0.9770
+–
+SVDQuant
+4/4
+19.013
+0.9638
+0.2616
++ D4D
+4/4
+20.715
+0.9751
+0.1843
+Q-DiT
+4/4
+18.635
+0.9575
+0.2972
++ D4D
+4/4
+19.914
+0.9723
+0.2187
+MACaQ
+4/4
+18.663
+0.9686
+0.2574
++ D4D
+4/4
+19.900
+0.9791
+0.2085
+Wan2.2
+I2V-A14B
+BF16
+16/16
+–
+0.9776
+–
+SVDQuant
+4/4
+19.810
+0.9585
+0.2102
++ D4D
+4/4
+20.257
+0.9744
+0.1928
+Q-DiT
+4/4
+19.329
+0.9533
+0.2311
++ D4D
+4/4
+19.790
+0.9689
+0.2071
+MACaQ
+4/4
+19.548
+0.9617
+0.2164
++ D4D
+4/4
+19.780
+0.9737
+0.2116
+3.3 3D Generation
+We evaluate Pixal3D and 3DTopia-XL on a shared subset
+of GSO [5], using SVDQuant and MACaQ at W4A4, each
+with and without D4D. We adapt SVDQuant to both ar-
+chitectures and mark this adaptation with an asterisk in
+Table 3. PSNR and LPIPS compare surface-normal maps
+rendered from the quantized and BF16 outputs under
+the same viewpoints, while Chamfer distance measures
+differences between their surfaces. Subset size and selec-
+tion, calibration, and rendering settings are detailed in
+Appendix B.
+Table 3 and Figure 6 show that D4D improves normal-
+map fidelity across both models and quantizers. On
+3DTopia-XL, adding D4D reduces LPIPS by 52.8% with
+SVDQuant and 36.8% with MACaQ, with corresponding
+PSNR gains of 4.96 and 4.06 dB. Both methods also pro-
+duce geometry closer to the BF16 reference. On Pixal3D,
+LPIPS decreases by 19.0% and 10.4%, respectively. These
+results show that the benefits of D4D extend to 3D gen-
+eration, with the largest improvements on 3DTopia-XL.
+Additional geometry metrics and paired confidence in-
+tervals are reported in Appendix D.
+Table 3. Image-to-3D generation on GSO-150. PSNR-N (dB)
+and LPIPS-N compare rendered surface normals; CD is
+symmetric unsquared surface distance. All metrics use
+matched BF16 outputs as reference. ∗Our adaptation of
+SVDQuant. Quantized configurations use W4A4.
+Model Base method W/A PSNR-N↑LPIPS-N↓
+CD↓
+Pixal3D
+BF16
+16/16
+–
+–
+–
+SVDQuant∗
+4/4
+24.25
+0.0717
+0.005412
++ D4D
+4/4
+24.79
+0.0581
+0.005266
+MACaQ
+4/4
+16.82
+0.2827
+0.008781
++ D4D
+4/4
+17.20
+0.2534
+0.008780
+3DTopia-XL
+BF16
+16/16
+–
+–
+–
+SVDQuant∗
+4/4
+11.30
+0.5220
+0.052781
++ D4D
+4/4
+16.26
+0.2463
+0.040248
+MACaQ
+4/4
+7.80
+0.7506
+0.066646
++ D4D
+4/4
+11.86
+0.4744
+0.050159
+3.4 Key Ablations
+Table 4 compares quantization with different branch co-
+ordinates on Z-Image and 3DTopia-XL under matched
+conditions. Mean–anchor replaces the difference with an
+original branch, while anchor–delta replaces the mean.
+D4D explicitly represents the branch mean and differ-
+6
+
+
+[PDF page 7]
+BF16
+SVDQuant W4A4
++ D4D
+Wan2.2-TI2V-5B
+PSNR 16.50 dB
+PSNR 17.05 dB
+Prompt: Two sheep grazing in the grass next to a wooden bridge.
+Wan2.2-TI2V-5B
+PSNR 17.22 dB
+PSNR 18.40 dB
+Prompt: A blue ﬁshing boat is navigating in the ocean next to a cruise ship.
+Figure 5. Video generation with SVDQuant and D4D. Two Wan2.2-TI2V-5B examples comparing BF16, SVDQuant W4A4, and
+SVDQuant W4A4 + D4D. Each example shows one frame, with PSNR averaged over the full generated sequence relative to BF16.
+Prompts appear below each example. Without D4D frames from the quantized model have a granular texture artifact that D4D
+removes.
+ence, using a non-orthogonal normalization rather than
+an orthogonal Hadamard transform. A fixed-direction
+ablation further shows that D4D’s normalization can
+improve reconstruction quality under W4A4 quantiza-
+tion (Appendix E). All variants retaining the difference
+improve both metrics over the original coordinates on
+both models, while mean–anchor degrades fidelity. D4D
+achieves the highest PSNR and lowest LPIPS on Z-Image,
+and the highest PSNR-N and lowest LPIPS-N on 3DTopia-
+XL. To examine how this benefit depends on the am-
+plification of the branch difference, we also vary CFG
+guidance strength with quantized weights held fixed
+(Appendix F).
+3.5 Efficiency
+The arithmetic count in Sec. 2 does not capture mem-
+ory traffic or kernel-launch costs. We therefore evalu-
+ate a fused implementation, first at the projection level
+and then in complete generation pipelines, on a recent
+GPU. Hardware and measurement details are given in
+Appendix G.
+Table 4. Choice of branch coordinates. SVDQuant on
+Z-Image and its adapted implementation on 3DTopia-XL. All
+rows use W4A4; Direct quantizes the two branches without a
+coordinate transform. PSNR and LPIPS compare with BF16
+images; PSNR-N and LPIPS-N compare rendered surface
+normals. Z-Image uses the MJHQ-1K subset from Table 1.
+3DTopia-XL uses the GSO subset from Table 3.
+Z-Image
+3DTopia-XL
+Coordinates
+PSNR↑LPIPS↓PSNR-N↑LPIPS-N↓
+Direct (no transform)
+15.17
+0.4958
+11.30
+0.5220
+Mean–anchor
+15.08
+0.6943
+8.61
+0.6978
+Anchor–delta
+15.29
+0.4863
+15.98
+0.2810
+Hadamard
+15.28
+0.4869
+15.68
+0.3043
+D4D
+15.39
+0.4650
+16.26
+0.2463
+7
+
+
+[PDF page 8]
+Pixal3D
+SVDQuant∗W4A4
+3DTopia-XL
+SVDQuant∗W4A4
+Toy cars
+File sorter
+Cooking pot
+Boot
+BF16
+SVDQuant∗
+PSNR-N 24.51 dB
+PSNR-N 23.39 dB
+PSNR-N 11.64 dB
+PSNR-N 11.21 dB
++ D4D
+PSNR-N 25.07 dB
+PSNR-N 23.94 dB
+PSNR-N 17.71 dB
+PSNR-N 16.49 dB
+Figure 6. 3D generation with SVDQuant and D4D. Two objects per model, with conditioning images above and the same
+viewpoint across BF16, SVDQuant, and SVDQuant + D4D. Colors represent surface normals. Insets show the toy-car underside
+and file-sorter base, using the same crop and magnification across methods. PSNR-N is averaged over all evaluation views of each
+object relative to BF16; ∗denotes our SVDQuant adaptation.
+Fused projection kernels.
+We implement D4D in Tri-
+ton [26], forming mean–delta coordinates during acti-
+vation packing and reconstructing the two branches in
+the GEMM epilogue. This avoids separate transform
+passes and additional matrix multiplications. Our pri-
+mary comparison is between matched Triton implemen-
+tations with and without D4D: both use the same kernel
+configuration, so their latency difference isolates the cost
+of the transformation. Figure 7 reports this comparison
+for square NVFP4 projections, timing activation pack-
+ing, GEMM, and, for D4D, encoding and reconstruction.
+Across the measured width sweep, D4D adds at most
+2.51% latency. To establish that this overhead is mea-
+sured on a competitive implementation, we normalize
+both curves to FlashInfer’s autotuned NVFP4 path [32].
+Its 1× reference provides an external performance check:
+the untransformed Triton path performs comparably
+to this optimized library implementation, making it a
+meaningful baseline for assessing D4D’s incremental cost.
+Hardware, configuration selection, and timing details are
+given in Appendix G.
+End-to-end efficiency.
+We also measure end-to-end im-
+age and video generation latency. Table 5 reports latency
+for Z-Image and Wan-5B using NVFP4 and BF16. Adding
+D4D to the matched Triton implementation increases gen-
+eration time by 0.17% and 0.21% in NVFP4, and by 0.49%
+and 1.40% in BF16, respectively. These measurements
+include both the forward and inverse transformations.
+The optimized library reference contextualizes absolute
+latency; the matched Triton comparison isolates D4D’s
+overhead. Overhead stays below 1.5% across both pre-
+cisions. The Triton kernels and benchmark scripts are
+included in the supplementary material.
+4 Related Work
+Post-training quantization for diffusion models must
+account for activation distributions that change through-
+out denoising.
+Q-Diffusion [17] adapts calibration
+and quantization to this temporal variation and the
+structure of diffusion networks, while PTQD [9]
+analyzes quantization noise within the sampling
+process and introduces corrections to its correlated and
+residual components. Subsequent methods address the
+8
+
+
+[PDF page 9]
+1024
+1536
+2048
+3072
+3840
+4096
+6144
+8192
+Layer width N
+0.95×
+1.00×
+1.05×
+1.10×
+1.15×
+Speedup over
+FlashInfer
+Triton
+Triton + D4D
+Figure 7. D4D projection overhead. Matched Triton kernels
+without and with D4D, normalized to the optimized
+FlashInfer reference (1×; higher is faster). Square NVFP4
+projections with 4096 tokens per CFG branch, corresponding
+to a batch-one workload. Timings include packing, GEMM,
+and D4D transforms where applicable; shading shows 95%
+bootstrap intervals.
+Table 5. End-to-end GPU inference latency. Mean generation
+time in seconds over 20 prompts with three repetitions per
+prompt. Library denotes the optimized reference
+implementation; Triton and Triton + D4D use matched
+execution configurations. ∆is the overhead relative to Triton
+without D4D.
+Triton
+Model
+Format Library w/o D4D w/ D4D ∆(%)
+Z-Image NVFP4
+9.091
+9.064
+9.080 +0.17
+BF16
+16.526
+17.149
+17.233 +0.49
+Wan 5B
+NVFP4
+19.236
+18.224
+18.262 +0.21
+BF16
+24.288
+25.402
+25.757 +1.40
+channel outliers and temporal variability of diffusion
+transformers. PTQ4DiT [29] combines channel salience
+balancing with timestep-aware calibration; Q-DiT [3]
+introduces adaptive quantization granularity and
+dynamic activation quantization; and ViDiT-Q [36]
+develops quantization strategies for image and video
+transformers. SVDQuant [16] absorbs outliers into a
+high-precision low-rank branch, making the remaining
+computation more amenable to four-bit quantization.
+These approaches primarily address how weights and
+activations are quantized within individual projec-
+tions.
+A complementary line of work changes their
+representation while preserving the full-precision com-
+putation.
+SmoothQuant [30] redistributes activation
+magnitudes through equivalent channel rescaling.
+SINQ [21] normalizes weight matrices along both rows
+and columns using Sinkhorn-style scaling, enabling
+calibration-free
+low-precision
+weight
+quantization.
+QuaRot [1] applies feature-space rotations to suppress
+outliers, and SpinQuant [18] learns rotations that
+improve quantized accuracy. D4D operates along the
+conditional–unconditional branch axis, where CFG
+explicitly amplifies the difference between paired
+activations at the network output. Concurrent work,
+GCBT [13], also investigates quantization in branch
+space. It calibrates layer-specific orthogonal rotations
+from cross-branch second moments and the guidance
+direction.
+D4D instead fixes the representation to
+the mean and difference of the branches, following
+the structure of CFG directly rather than fitting the
+coordinate transform to activation statistics. Additional
+comparisons with GCBT are provided in Appendix H.
+Our study examines its effect on guided quantization
+error and its applicability across image, video, and 3D
+generation, together with fused implementations that
+limit the additional computational cost.
+5 Conclusion
+We introduced Diff4Diff, a quantizer-agnostic transfor-
+mation that preserves the differential signal amplified
+by classifier-free guidance. Quantizing paired activa-
+tions in mean–difference coordinates gives this signal its
+own scale while preserving the full-precision computa-
+tion. Our analysis motivates this choice, and experiments
+across image, video, and 3D generation show improved
+fidelity to BF16 outputs with existing W4A4 quantizers.
+The fixed transformation requires no calibration of its
+own. Fused Triton kernels add less than 0.3% end-to-
+end latency in the evaluated W4A4 image and video
+pipelines.
+9
+
+
+[PDF page 10]
+References
+[1] Saleh Ashkboos, Amirkeivan Mohtashami, Maximilian L.
+Croci, Bo Li, Pashmina Cameron, Martin Jaggi, Dan Al-
+istarh, Torsten Hoefler, and James Hensman. QuaRot:
+Outlier-Free 4-Bit Inference in Rotated LLMs. In NeurIPS,
+pages 100213–100240, 2024.
+[2] Black Forest Labs. FLUX.2 [klein] 4B Base. Model check-
+point. https://huggingface.co/black-forest-labs/
+FLUX.2-klein-base-4B, 2026.
+[3] Lei Chen, Yuan Meng, Chen Tang, Xinzhu Ma, Jingyan
+Jiang, Xin Wang, Zhi Wang, and Wenwu Zhu. Q-DiT:
+Accurate Post-Training Quantization for Diffusion Trans-
+formers. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 28306–28315, 2025.
+[4] Zhaoxi Chen, Jiaxiang Tang, Yuhao Dong, Ziang Cao,
+Fangzhou Hong, Yushi Lan, Tengfei Wang, Haozhe Xie,
+Tong Wu, Shunsuke Saito, Liang Pan, Dahua Lin, and
+Ziwei Liu. 3DTopia-XL: Scaling High-quality 3D Asset
+Generation via Primitive Diffusion. In IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+26576–26586, 2025.
+[5] Laura Downs, Anthony Francis, Nate Koenig, Brandon
+Kinman, Ryan Hickman, Krista Reymann, Thomas B.
+McHugh, and Vincent Vanhoucke. Google Scanned Ob-
+jects: A High-Quality Dataset of 3D Scanned Household
+Items. In IEEE International Conference on Robotics and
+Automation (ICRA), 2022.
+[6] Zhihao Du, Yuxuan Wang, Qian Chen, Xian Shi, Xiang
+Lv, Tianyu Zhao, Zhifu Gao, Yexin Yang, Changfeng Gao,
+Hui Wang, Fan Yu, Huadai Liu, Zhengyan Sheng, Yue Gu,
+Chong Deng, Wen Wang, Shiliang Zhang, Zhijie Yan, and
+Jingren Zhou. CosyVoice 2: Scalable Streaming Speech
+Synthesis with Large Language Models. arXiv preprint
+arXiv:2412.10117, 2024.
+[7] Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan
+Alistarh. GPTQ: Accurate post-training quantization for
+generative pre-trained transformers. In ICLR, 2023.
+[8] Robert M. Gray and David L. Neuhoff. Quantization.
+IEEE Transactions on Information Theory, 44(6):2325–2383,
+1998.
+[9] Yefei He, Luping Liu, Jing Liu, Weijia Wu, Hong Zhou,
+and Bohan Zhuang. PTQD: Accurate Post-Training Quan-
+tization for Diffusion Models. In NeurIPS, pages 13237–
+13249, 2023.
+[10] Jonathan Ho and Tim Salimans. Classifier-Free Diffusion
+Guidance. arXiv preprint arXiv:2207.12598, 2022.
+[11] Ziqi Huang, Yinan He, Jiashuo Yu, Fan Zhang, Chenyang
+Si,
+Yuming Jiang,
+Yuanhan Zhang,
+Tianxing Wu,
+Qingyang Jin,
+Nattapol Chanpaisit,
+Yaohui Wang,
+Xinyuan Chen, Limin Wang, Dahua Lin, Yu Qiao, and
+Ziwei Liu. VBench: Comprehensive Benchmark Suite
+for Video Generative Models. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages 21807–
+21818, 2024.
+[12] Ziqi Huang, Fan Zhang, Xiaojie Xu, Yinan He, Jiashuo Yu,
+Ziyue Dong, Qianli Ma, Nattapol Chanpaisit, Chenyang
+Si, Yuming Jiang, Yaohui Wang, Xinyuan Chen, Ying-
+Cong Chen, Limin Wang, Dahua Lin, Yu Qiao, and Ziwei
+Liu. VBench++: Comprehensive and Versatile Bench-
+mark Suite for Video Generative Models. arXiv preprint
+arXiv:2411.13503, 2024.
+[13] Mingrun Jiang, Yuejia Liu, Zishan Shao, Ting Jiang,
+Qinsi Wang, Hancheng Ye, Yixiao Wang, Rui-Feng Wang,
+Kangning Cui, Yixuan Chen, Fan Yang, Xiang Cheng, Hai
+Li, and Yiran Chen. Joint Branch-Space Transform Coding
+for Diffusion Activation Quantization with Classifier-Free
+Guidance. arXiv preprint arXiv:2610.00930, 2026.
+[14] Daiqing Li, Aleks Kamko, Ehsan Akhgari, Ali Sabet, Lin-
+miao Xu, and Suhail Doshi. Playground v2.5: Three In-
+sights towards Enhancing Aesthetic Quality in Text-to-
+Image Generation. arXiv preprint arXiv:2402.17245, 2024.
+[15] Dong-Yang Li, Wang Zhao, Yuxin Chen, Wenbo Hu,
+Meng-Hao Guo, Fang-Lue Zhang, Ying Shan, and Shi-
+Min Hu. Pixal3D: Pixel-Aligned 3D Generation from
+Images. In SIGGRAPH, 2026.
+[16] Muyang Li, Yujun Lin, Zhekai Zhang, Tianle Cai, Xiuyu
+Li, Junxian Guo, Enze Xie, Chenlin Meng, Jun-Yan Zhu,
+and Song Han. SVDQuant: Absorbing Outliers by Low-
+Rank Component for 4-Bit Diffusion Models. In ICLR,
+pages 97831–97858, 2025.
+[17] Xiuyu Li, Yijiang Liu, Long Lian, Huanrui Yang, Zhen
+Dong, Daniel Kang, Shanghang Zhang, and Kurt Keutzer.
+Q-Diffusion: Quantizing Diffusion Models.
+In ICCV,
+pages 17535–17545, 2023.
+[18] Zechun Liu, Changsheng Zhao, Igor Fedorov, Bilge Soran,
+Dhruv Choudhary, Raghuraman Krishnamoorthi, Vikas
+Chandra, Yuandong Tian, and Tijmen Blankevoort. Spin-
+Quant: LLM Quantization with Learned Rotations. In
+ICLR, pages 92009–92032, 2025.
+[19] Lodestone Rock. Chroma1-HD. Model checkpoint. https:
+//huggingface.co/lodestones/Chroma1-HD, 2025.
+[20] Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-
+Min Chang, Jiawei Zhuang, and Lukas Cavigelli. MACaQ:
+Fast, Model Agnostic Calibrated Quantization for Low-
+Precision Weights and Activations.
+arXiv preprint
+arXiv:2611.10649, 2026.
+[21] Lorenz K. Muller, Philippe Bich, Jiawei Zhuang, Ah-
+met Çelik, Luca Benfenati, and Lukas Cavigelli. SINQ:
+Sinkhorn-Normalized Quantization for Calibration-Free
+Low-Precision LLM Weights.
+In ICML, pages 91180–
+91199, 2026.
+10
+
+
+[PDF page 11]
+[22] Open Compute Project. OCP Microscaling Formats (MX)
+Specification. Version 1.0. https://www.opencompute.
+org/documents/ocp-microscaling-formats-mx-v1-0
+-spec-final-pdf, 2023.
+[23] Mingue Park, Prin Phunyaphibarn, Phillip Y. Lee, and
+Minhyuk Sung. DiverseVAR: Balancing Diversity and
+Quality of Next-Scale Visual Autoregressive Models. In
+ECCV, 2026.
+[24] William Peebles and Saining Xie. Scalable Diffusion Mod-
+els with Transformers. In ICCV, pages 4195–4205, 2023.
+[25] Alec Radford, Jong Wook Kim, Tao Xu, Greg Brockman,
+Christine McLeavey, and Ilya Sutskever. Robust Speech
+Recognition via Large-Scale Weak Supervision. In ICML,
+pages 28492–28518, 2023.
+[26] Philippe Tillet, H. T. Kung, and David Cox. Triton: An
+intermediate language and compiler for tiled neural net-
+work computations. In MAPL, pages 10–19, 2019.
+[27] Wan-Video. Wan2.2. Official model repository. https:
+//github.com/Wan-Video/Wan2.2, 2025.
+[28] Hui Wang, Siqi Zheng, Yafeng Chen, Luyao Cheng, and
+Qian Chen. CAM++: A Fast and Efficient Network for
+Speaker Verification Using Context-Aware Masking. In
+Interspeech, pages 5301–5305, 2023.
+[29] Junyi Wu, Haoxuan Wang, Yuzhang Shang, Mubarak
+Shah, and Yan Yan. PTQ4DiT: Post-training Quantiza-
+tion for Diffusion Transformers. In NeurIPS, pages 62732–
+62755, 2024.
+[30] Guangxuan Xiao, Ji Lin, Mickael Seznec, Hao Wu, Julien
+Demouth, and Song Han. SmoothQuant: Accurate and
+Efficient Post-Training Quantization for Large Language
+Models. In ICML, pages 38087–38099, 2023.
+[31] Jiazheng Xu, Xiao Liu, Yuchen Wu, Yuxuan Tong, Qinkai
+Li, Ming Ding, Jie Tang, and Yuxiao Dong. ImageReward:
+Learning and Evaluating Human Preferences for Text-to-
+Image Generation. In NeurIPS, pages 15903–15935, 2023.
+[32] Zihao Ye, Lequn Chen, Ruihang Lai, Wuwei Lin, Yi-
+neng Zhang, Stephanie Wang, Tianqi Chen, Baris Kasikci,
+Vinod Grover, Arvind Krishnamurthy, and Luis Ceze.
+FlashInfer: Efficient and Customizable Attention Engine
+for LLM Inference Serving. In MLSys, 2025.
+[33] Z-Image Team, Huanqia Cai, Sihan Cao, Ruoyi Du,
+Peng Gao, Aiming Hao, Steven Hoi, Zhaohui Hou,
+Shijie Huang, Dengyang Jiang, Yuming Jiang, Xin
+Jin, Liangchen Li, Zhen Li, Zhong-Yu Li, David Liu,
+Dongyang Liu, Qilong Wu, Feng Yu, Zechao Zhan, Chi
+Zhang, Shifeng Zhang, Ruikai Zhou, and Shilin Zhou. Z-
+Image: An Efficient Image Generation Foundation Model
+with Single-Stream Diffusion Transformer. arXiv preprint
+arXiv:2511.22699, 2025.
+[34] Heiga Zen, Viet Dang, Rob Clark, Yu Zhang, Ron J. Weiss,
+Ye Jia, Zhifeng Chen, and Yonghui Wu. LibriTTS: A Cor-
+pus Derived from LibriSpeech for Text-to-Speech. In In-
+terspeech, pages 1526–1530, 2019.
+[35] Richard Zhang, Phillip Isola, Alexei A. Efros, Eli Shecht-
+man, and Oliver Wang. The Unreasonable Effectiveness of
+Deep Features as a Perceptual Metric. In IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+586–595, 2018.
+[36] Tianchen Zhao, Tongcheng Fang, Haofeng Huang, Rui
+Wan, Widyadewi Soedarmadji, Enshu Liu, Shiyao Li, Zi-
+nan Lin, Guohao Dai, Shengen Yan, Huazhong Yang, Xue-
+fei Ning, and Yu Wang. ViDiT-Q: Efficient and Accurate
+Quantization of Diffusion Transformers for Image and
+Video Generation. In ICLR, pages 65811–65841, 2025.
+11
+
+
+[PDF page 12]
+Supplementary Material
+Overview.
+App. A expands the error analysis and
+checks its premise on the evaluated models (App. A.6).
+App. B gives the experimental protocols, including the
+coordinates used for calibration. App. C reports speech
+generation. App. D reports paired statistics, a summary
+over all settings (Tab. 10) and per-prompt win rates
+(Tab. 11). Apps. E–H cover coordinate scaling, guidance
+strength, efficiency and GCBT, including the rotation
+angles GCBT selects (Tab. 20). App. I shows qualitative
+examples. App. J states the scope and limitations of
+D4D.
+A Quantization Error Analysis
+This section expands the error analysis of Sec. 2.4. We
+derive the uncorrelated prediction Guncorr (Sec. A.1),
+describe how the measurements in Fig. 3 relate to it
+(Sec. A.2), derive the Gaussian correction for correlated
+rounding errors (Sec. A.3), and examine how the reduc-
+tion carries through the full denoiser (Sec. A.4).
+A.1 Derivation of the uncorrelated prediction
+For an activation row u, let Q(u) denote its quantized-
+and-dequantized value and eu = Q(u) −u its quantiza-
+tion error. We write e±, em and ed for the errors of x±, mx
+and dx. Subtracting the unquantized outputs from Eqs. 8
+and 9, the two guided outputs differ from the exact one
+by eB bW and eD bW, with
+eB = s e+ + (1 −s) e−,
+eD = em + β ed,
+β = s −1
+2.
+(13)
+The two expressions already show the mechanism. Inde-
+pendent quantization multiplies both branch errors by
+guidance weights of magnitude s and s −1. Mean–delta
+quantization amplifies only the error of the difference,
+while the error of the mean enters with weight one.
+Step sizes.
+An absmax quantizer with b bits maps the
+largest entry of a row (or group) to qmax = 2b−1 −1,
+so its step is ∆= ∥u∥∞/qmax. The four components
+therefore have steps ∆+, ∆−, ∆m and ∆d, and the ratio of
+steps equals the ratio of infinity norms used in Eq. 10:
+ρ = ∆d
+∆+
+= ∥dx∥∞
+∥x+∥∞
+.
+(14)
+The bit width cancels, so ρ is a property of the activations
+alone.
+Uniform noise.
+Under the uniform-noise approxima-
+tion [8], each component of ei has zero mean and vari-
+ance vi = ∆2
+i /12, for i ∈{+, −, m, d}. If the errors of the
+paired components are uncorrelated, the per-coordinate
+mean squared errors of Eq. 13 are
+DB = s2v+ + (s −1)2v−,
+DD = vm + β2vd.
+(15)
+Expressing all steps through ∆+.
+The two branches
+share a large common component, so their ranges are
+similar and the mean lies between them: ∆−≈∆m ≈∆+,
+i.e. v−≈vm ≈v+ = ∆2+/12. The difference has the step
+∆d = ρ∆+, i.e. vd = ρ2∆2+/12. Inserting both into Eq. 15
+gives
+DB ≈
+s2 + (s −1)2∆2+
+12 ,
+DD ≈
+1 + β2ρ2∆2+
+12 .
+(16)
+The common factor ∆2+/12 cancels in the ratio, which is
+Eq. 11:
+DB
+DD
+≈Guncorr(ρ) = s2 + (s −1)2
+1 + β2ρ2
+.
+(17)
+The figures show the RMS ratio √Guncorr.
+Reading the prediction.
+For ρ →0 the reduction ap-
+proaches s2 + (s −1)2, i.e. 25 in squared error (5× in
+RMS) at s = 4. Mean–delta quantization is better when-
+ever Guncorr > 1, i.e. for
+ρ <
+p
+2s(s −1)
+s −1
+2
+,
+(18)
+which is ρ < 1.40 at s = 4. All measured values in Fig. 3
+lie well below this (the largest is ρ ≈0.9). The benefit is a
+consequence of guidance: without guidance (s = 1), the
+prediction becomes 1/(1 + ρ2/4) ≤1 and mean–delta
+quantization offers no advantage.
+Section A.3 extends this analysis to correlated round-
+ing errors and derives the Gaussian correction shown in
+Figure 3.
+A.2 Measured reduction
+Shared projection and reconstruction.
+Eq. 12 mea-
+sures the guided error after the projection bW.
+For
+row errors, let SP = E[e⊤
+P eP] with P ∈{B, D}. The
+projected error energy is E∥eP bW∥2
+2
+=
+tr( bW⊤SP bW).
+12
+
+
+[PDF page 13]
+If the error components are isotropic and the paired
+cross-covariances vanish, SP = DPI and the factor
+∥bW∥2
+F cancels in the ratio: the prediction holds after
+the projection unchanged. Reconstructing the branch
+outputs with Eq. 4 introduces no further error, because
+the reconstruction is linear and its guided combination
+equals eD bW exactly.
+Grouped scales.
+With per-token or per-group scales,
+each group g has its own steps ∆+,g and ∆d,g. Error
+energies add over groups, so the prediction applies with
+the energy-weighted ratio
+ρ =
+
+∑g ng∆2
+d,g
+
+∑g ng∆2+,g
+1/2
+,
+(19)
+where ng is the number of elements in group g. Each
+group contributes its own ratio of infinity norms. This
+pooled ρ is the horizontal axis of Figs. 3 and 8, computed
+for each prompt, layer and denoising step.
+Protocol for Fig. 3.
+We generate 1024 × 1024 images
+with FLUX.2 [klein] 4B Base [2] for 128 prompts, one
+seed each, with 20 denoising steps and CFG scale s = 4.
+The BF16 reference trajectory is never modified: we
+record the inputs of 25 projections (the query projec-
+tion of each of the 5 double-stream blocks and the fused
+QKV/MLP projection of each of the 20 single-stream
+blocks) at 10 of the 20 steps, using 32 uniformly spaced
+image tokens and excluding text tokens. Both branches
+are rotated with an online 32-channel block Hadamard
+transform before quantization, and the projection uses
+bWH⊤, which leaves its unquantized output unchanged.
+Quantization (per-token symmetric absmax RTN), mean–
+delta encoding and reconstruction, and the projection
+are computed in FP32. The points at ρ = 0 come from
+the first projection, where both branches receive identical
+inputs, so dx = 0 and the reduction is exactly one.
+These measurements quantify the local error reduction.
+Section A.4 examines how this reduction propagates
+through the remaining denoiser.
+A.3 Correlated rounding errors
+To keep the expressions short we write A = s2 + (s −1)2
+and C = 2s(s −1), so that Guncorr = A/(1 + β2ρ2).
+Equation 11 assumes that the rounding errors e+ and e−
+are uncorrelated. This fails when dx is small compared
+to the quantization step: x+ and x−then often fall into
+the same rounding cell and receive nearly the same error.
+Let λ be the correlation coefficient of e+ and e−, with
+v+ = v−= v. Then
+E
+(s e+ + (1 −s) e−)2 = (A −Cλ) v,
+(20)
+so correlated errors partly cancel in the guided combina-
+tion and reduce the error of independent quantization.
+Keeping the mean–delta error unchanged, the reduction
+becomes
+GGaussian(ρ) = A −C λ(ρ)
+1 + β2ρ2 .
+(21)
+Computing λ.
+If both branches are rounded on the
+same grid of step ∆, the error difference of two values
+that differ by d depends only on d mod ∆. Averaging
+over Gaussian entries of dx with standard deviation σ
+gives
+λ(ρ) = 6
+π2 ∑
+k≥1
+1
+k2 e−2π2k2a2,
+a = σ
+∆.
+(22)
+For a = 0 (identical branches), λ = 1; for large a, λ →0
+and GGaussian →Guncorr.
+To express a through ρ, note that the absmax quantizer
+sets the largest of the g entries of a group to qmax∆d.
+For Gaussian entries this maximum is on average cgσ,
+with cg the expected maximum of g standard normal
+magnitudes (cg ≈3.73 for the per-token groups of g =
+3072 in Fig. 3). Hence
+a = qmax ρ
+cg
+.
+(23)
+When the correction matters.
+λ is negligible once a ≳
+1
+2, i.e. qmaxρ ≳1.9. This is ρ ≳0.27 at 4 bits, ρ ≳0.06
+at 6 bits and ρ ≳0.015 at 8 bits, which is why the mea-
+surements in Fig. 3 deviate from Guncorr mainly at small
+ρ and 4 bits.
+For heavy-tailed activations (e.g. without rotation) the
+two branches can have different group maxima and there-
+fore different grids; the formula then overestimates the
+reduction. The correction is used only for analysis, not
+during D4D inference.
+A.4 Propagation through the denoiser
+In the full model, CFG is applied at the denoiser output,
+not after each projection. An error introduced at one pro-
+jection passes through the remaining layers separately
+in each branch before the two predictions are combined.
+The local reduction survives only if the remaining net-
+work treats both branches similarly.
+13
+
+
+[PDF page 14]
+Model.
+Let J± be the Jacobians of the remaining de-
+noiser for the two branches, and ϵ an error at the quan-
+tized layer. Assuming ∥J+ϵ∥≈∥J−ϵ∥, we define the
+branch correlation
+r = E⟨J+ϵ, J−ϵ⟩
+E∥J+ϵ∥2
+.
+(24)
+Independent quantization gives uncorrelated branch er-
+rors, so its output error does not depend on r. The mean
+error em, however, enters both branches and only can-
+cels to em in the guided output if r = 1. Repeating the
+derivation of Sec. A.1 with this correlation gives
+Ge2e(ρ, r) =
+A
+(A −Cr) + (A + Cr) ρ2/4.
+(25)
+For r = 1 this is Guncorr; for r = 0 it becomes 1/(1 +
+ρ2/4) ≤1, i.e. a small loss. The reduction is sensitive
+to r near one: at small ρ and s = 4, the RMS reduction
+drops from 5× at r = 1 to 2.7× at r = 0.9.
+Measurement.
+We quantize the input of exactly one of
+the 25 projections (as in Fig. 3) and run the rest of the
+denoiser unquantized. These passes use an FP32 copy
+of the denoiser fed with the inputs of the BF16 reference
+trajectory: in BF16, rounding in the remaining layers is
+as large as the effect being measured. We compare the
+guided predictions of the quantized and unquantized
+passes for 54 prompts at denoising steps 2, 9 and 16.
+Results.
+For a single quantized projection, the median
+RMS reduction is 1.6× at 8 and 6 bits and 1.4× at 4 bits,
+compared with 4.3× and 3.5× locally. The reduction
+grows with depth, see Fig. 8. For depths 1–16, the fitted r
+is roughly constant in ρ, rising from about 0.4 to 0.7 with
+depth. For depths 17–24, r is close to one and decreases
+slowly with ρ, so the reduction approaches Guncorr for the
+last layers. Fits at 8 bits predict 6 bits within 4% without
+refitting; at 4 bits they overestimate by 4–28%, because
+Eq. 25 omits the rounding correlation of Sec. A.3.
+With all 25 projections quantized jointly, the reduction
+is 2.7× at every bit width. The joint error energy equals
+the sum of the single-projection energies (within 0.2%
+at 8 and 6 bits, 3% at 4 bits), so errors from different
+layers add independently. Individual prompts can still
+lose: in the double-stream blocks at steps 9 and 16, up
+to a third of prompts show a reduction below one for a
+single projection. This analysis measures denoiser error;
+sample quality is evaluated in Sec. 3.
+A.5 Choice of coordinates
+Rescaled coordinates.
+An absmax quantizer is scale-
+equivariant: its step follows the row maximum, so
+Q(c u) = c Q(u) for any c > 0. Rescaling the mean and
+difference coordinates therefore leaves the reconstructed
+branches unchanged.
+In particular, the normalized
+Hadamard transform, whose coordinates are
+√
+2 mx and
+dx/
+√
+2, produces exactly the same errors as D4D under
+this model. Differences between the two arise only from
+quantizer details that break scale-equivariance, such as
+power-of-two shared scales (see Appendix E).
+Relation to the branch Hadamard.
+D4D and normal-
+ized Hadamard share the same directions and differ only
+in the scale of each coordinate. In exact arithmetic and
+with ideal per-group absmax scales they give the same
+errors; anchor–delta belongs to the same family, and
+all three improve over the original coordinates (Tab. 4).
+The family is defined by one property: the guidance-
+amplified difference receives its own quantization scale.
+Among its members, D4D is the one with power-of-two
+coefficients { 1
+2, 1}. Its encoding and decoding are exact
+in binary floating point, whereas the 1/
+√
+2 factors of the
+Hadamard are not. Since the ideal model predicts equal
+errors for the two, the differences observed between them
+in Tab. 4 reflect quantizer and implementation details
+outside the model. With power-of-two shared scales
+(MX formats) the normalization matters by construction,
+and D4D outperforms normalized Hadamard by 7.1%
+in LPIPS (App. E). The orthogonal rotations that GCBT
+fits from activation statistics also land close to the D4D
+directions (App. H, Tab. 20).
+Relation to sum–difference coding.
+The pair (mx, dx)
+is the sum–difference transform of classical joint coding
+of two correlated channels, e.g. mid/side stereo coding
+(Johnston and Ferreira, ICASSP 1992). What is specific
+to CFG is that the output weights the two coordinates
+asymmetrically: the error of dx is amplified by β = s −1
+2
+and that of mx is not (Eq. 13). This asymmetry, rather
+than the correlation alone, determines when the trans-
+form pays off (Eq. 18) and why the benefit grows with
+guidance (App. F).
+Anchor coordinate.
+More generally, any coordinate on
+the line through x−and x+ can take the role of the mean.
+Let the anchor be a = mx + t dx, so that t = 0 is D4D and
+t = ± 1
+2 are the original branches x±. The guided output
+is then
+g = a + (β −t) dx.
+(26)
+14
+
+
+[PDF page 15]
+The anchor error enters g with weight one, while the
+error of dx is multiplied by β −t. Since CFG extrapolates
+beyond x+, an anchor closer to x+ shortens this factor,
+and the local prediction becomes A/(1 + (β −t)2ρ2).
+Locally, anchoring on x+ (t = 1
+2) is therefore slightly
+better than D4D: at s = 4 the difference error is amplified
+by 3 instead of 3.5.
+Propagation favors the mean.
+The branches, however,
+pass through the remaining denoiser separately. The
+anchor distributes the difference error unevenly: x+ =
+a + ( 1
+2 −t) dx and x−= a −( 1
+2 + t) dx. With the branch
+correlation r of Sec. A.4, the difference error contributes
+D(t, r) ρ2 to the denominator of Eq. 25, with
+D(t, r) = s2( 1
+2 −t)2 + (s −1)2( 1
+2 + t)2
++ C r ( 1
+4 −t2).
+(27)
+For r = 1 this reduces to (β −t)2 and favors x+. For
+smaller r the optimum moves towards the mean:
+t∗(r) =
+2s −1
+2(A −Cr),
+(28)
+which is t∗= 0.14 for r = 0 and s = 4. Comparing
+the two candidates directly, D4D beats the x+ anchor
+whenever r < (4(s −1)2 −A)/C, i.e. r < 0.46 at s = 4.
+The measured r lies between about 0.4 and 0.7 for the
+first 16 projections and approaches one only for the last
+few (Sec. A.4). For the measured range of r, the locally
+optimal anchor t∗(r) lies on the x+ side of the mean
+(t∗> 0), reaches x+ at r = 0.75 and moves beyond it as
+r approaches one; it depends on r, which varies across
+layers, steps and prompts and is not known before infer-
+ence; the model also omits the correlated rounding of
+Sec. A.3. A fixed anchor therefore has to trade off lay-
+ers with small and large r. We use the symmetric choice
+t = 0, which needs no estimate of r, favors neither branch,
+and keeps power-of-two coefficients. In Tab. 4, D4D and
+anchor–delta (t = 1
+2) perform similarly, and both are
+far better than mean–anchor. Note that mean–anchor
+in Tab. 4 stores (mx, x−), i.e. it replaces the difference
+by a branch, and is not a member of the anchor family
+above; anchor–delta stores (x+, dx) and is the member
+t = 1
+2. An r-dependent anchor per layer is a possible re-
+finement that would require calibration statistics, which
+D4D avoids.
+A.6 Branch statistics of the evaluated models
+Figs. 3 and 8 use FLUX.2 [klein]. To check the premise
+of the analysis on the evaluated models, we compute
+for every D4D-eligible projection the energy ratio
+ρ2 = (E∥dx∥2
+2/E∥x+∥2
+2)1/2 from second moments of
+BF16 branch activations collected on the four calibration
+examples of each model (App. B). ρ2 is an energy-based
+analogue of the range ratio ρ of Eq. 10; it does not
+depend on the base quantizer.
+Tab. 6 reports it for
+the five models with archived paired BF16 activations,
+together with the break-even ratio of Eq. 18 at each
+model’s guidance scale.
+On every eligible projection of every model, ρ2 is below
+the break-even ratio; the largest value is 1.01, against a
+break-even of about 1.4. The premise of the analysis, a
+branch difference that is small relative to the branches,
+therefore holds on the evaluated models as on FLUX.2
+[klein]. These statistics describe the local regime only;
+the size of the end-to-end gain also depends on prop-
+agation (App. A.4) and on the base quantizer, and is
+measured in Sec. 3.
+Table 6. Branch statistics of the evaluated models. ρ2 over
+D4D-eligible projections: median, 10–90% range and maximum. ρ∗:
+break-even ratio of Eq. 18 at the model’s guidance scale s.
+Model
+s
+Proj. ρ2 median
+10–90%
+max
+ρ∗
+Chroma1-HD
+3
+304
+0.56
+0.20–0.70 0.78 1.39
+Wan2.2-TI2V-5B
+5
+90
+0.30
+0.15–0.54 0.59 1.41
+Wan2.2-I2V-A14B 3.5
+240
+0.42
+0.14–0.92 0.98 1.39
+Pixal3D
+7
+384
+0.32
+0.10–0.71 1.01 1.41
+3DTopia-XL
+6
+112
+0.50
+0.19–0.76 0.96 1.41
+B Experimental and Implementation Details
+All comparisons use the same evaluation inputs, gen-
+eration seeds, and sampling settings with and without
+D4D. Calibration data are excluded from evaluation. Ta-
+bles 7 and 8 list the models and sampling settings. The
+D4D transform itself requires no calibration; the base
+quantizers retain their calibration procedures.
+B.1 Image generation
+Z-Image and Chroma1-HD use the same 1,000 MJHQ-
+30K prompts, with 100 per category and one seed per
+prompt. Z-Image uses CFG scale s = 5 in our notation,
+while Chroma uses guidance scale 3 and an empty nega-
+tive prompt.
+SVDQuant uses NVFP4 with groups of 16 and FP8
+(E4M3) scales, rank 128, and GPTQ [7] residual
+quantization. Our Q-DiT adaptation uses asymmetric
+INT4 groups of 128, dynamic activation quantization,
+and GPTQ damping 0.01. MACaQ uses MXFP4 [22]
+15
+
+
+[PDF page 16]
+1
+2
+3
+4
+5
+RMS-error reduction
+fit per group: r = r∞+ (1 −r∞)e−kρ2
+8-bit
+6-bit
+4-bit
+0.0
+0.2
+0.4
+0.6
+ρ = ∥dx∥∞/∥x + ∥∞
+0
+500
+Count
+0.0
+0.2
+0.4
+0.6
+ρ = ∥dx∥∞/∥x + ∥∞
+0.0
+0.2
+0.4
+0.6
+ρ = ∥dx∥∞/∥x + ∥∞
+depth 1-4
+depth 5-10
+depth 11-16
+depth 17-21
+depth 22-24
+p
+Guncorr (r = 1)
+Figure 8. Depth dependence of propagated quantization error. RMS-error reduction at 8, 6, and 4 bits on FLUX.2 [klein] 4B Base [2], grouped by
+layer depth. The dashed curve is the local prediction, colored curves are empirical fits, and histograms show the distribution of ρ. Later layers
+show larger gains and closer agreement with the prediction.
+groups of 32, a width-32 block-Hadamard transform,
+balancing exponent 0.75, ridge factor 1, exponent offsets
+{1, 0, −1}, and up to 512 refinement iterations.
+For Z-Image, Q-DiT and MACaQ each calibrate on 20
+disjoint prompts and 20,480 BF16 activation rows per
+target. Q-DiT samples eight timesteps without progres-
+sive recapture of quantized blocks. Both quantize 238
+attention and feed-forward projections, retaining embed-
+dings, modulation, normalization, and the output head
+in BF16. For Chroma, Q-DiT and MACaQ use four cali-
+bration prompts at timesteps 0, 6, 11, 17, 22, 28, 33, and
+39, with 128 rows per branch and timestep. All three
+Chroma methods quantize 418 projections, of which 304
+are eligible for D4D.
+Z-Image baseline/D4D pairs share quantized weights.
+Text tokens retain branch coordinates.
+Coordinates during calibration.
+In all settings, the
+base quantizers are calibrated once on activations in the
+original branch coordinates (smoothing factors, GPTQ
+statistics, low-rank decompositions, MACaQ balancing),
+and the resulting quantized weights are shared by the
+runs with and without D4D. D4D is then applied at in-
+ference without recalibrating the base quantizer. This
+isolates the effect of the coordinate change: baseline and
+D4D runs differ only in the coordinates passed to the
+same quantizer. In SVDQuant, D4D acts on the 4-bit
+residual path; the BF16 low-rank path receives the origi-
+nal branch activations. All W4A4 settings quantize linear
+projections; attention score and value products remain
+in BF16 for every method.
+B.2 Video generation
+Both Wan models use the same 128 category-stratified
+VBench-I2V image–prompt pairs, selected with seed
+20261101 after excluding 64 calibration and 16 de-
+velopment conditions. Each pair has one generation
+seed shared across methods. The evaluation manifest
+specifies the conditioning images, guidance settings,
+and negative prompts.
+Calibration uses four separate conditions and eight
+timesteps. SVDQuant uses groups of 64, rank 128, and
+GPTQ; its low-rank path remains BF16.
+Q-DiT uses
+asymmetric INT4 groups of 128 and GPTQ damping 0.01.
+MACaQ uses MXFP4 groups of 32 and shares quantized
+weights across the pair. D4D acts on feed-forward and
+self-attention output projections.
+PSNR averages the 60 frames after the conditioning
+frame. AlexNet LPIPS averages frames 4, 12, 20, 28, 36,
+44, 52, and 60 against matched lossless BF16 references.
+We then average scores over videos. VBench-I2V metrics
+use their official dimension-specific subsets.
+B.3 Image-to-3D generation
+Pixal3D and 3DTopia-XL use normalized renders of the
+same 150 GSO objects, with one shared seed per object
+(20262102 + i for manifest index i). Four separate objects
+provide calibration data. Pixal3D-D uses guidance 7 at
+each stage; 3DTopia-XL uses guidance 6.
+Our SVDQuant uses NVFP4 with groups of 16 and FP8
+(E4M3) scales, activation/weight smoothing, GPTQ, and
+rank min(128, din, dout) MACaQ uses groups of 32, 512
+16
+
+
+[PDF page 17]
+refinement iterations, ridge factor 1, and balancing ex-
+ponent 0.75. Cross-attention retains branch coordinates;
+encoders, decoders, conditioning modulation, and ex-
+cluded projections retain their original precision.
+We render world-space vertex normals from 16 fixed
+Fibonacci-sphere cameras at 512 × 512 (radius 2, ortho-
+graphic scale 0.65). PSNR and AlexNet LPIPS are aver-
+aged over views, then objects. Chamfer distance is the
+mean of the two directed, unsquared nearest-neighbor
+distances between 100,000 area-uniform surface samples.
+Both surfaces use the BF16 maximum extent for normal-
+ization, with no independent alignment. References are
+generated BF16 geometry, not ground-truth GSO sur-
+faces. Results in Table 16.
+C Speech Generation
+We evaluate CosyVoice2 [6] on 1,000 LibriTTS [34]
+test-clean utterances from 38 speakers, using a separate
+conditioning recording per speaker. All methods share
+language-model tokens, conditioning, and synthesis
+seeds, with ten flow steps and CFG scale s = 1.7. We
+quantize 352 denoiser linear projections and apply D4D
+to the 336 paired token-wise projections. RTN uses INT4
+groups of 64; MACaQ [20] uses MXFP4 groups of 32,
+calibrated on 32 dev-clean utterances. Each quantizer
+uses the same quantized weights with and without D4D.
+We report CAMPPlus [28] speaker similarity to the con-
+ditioning audio (SIM) and spectral distance to matched
+BF16 outputs (SD). SD averages magnitude-STFT spec-
+tral convergence over FFT sizes 256, 512, and 1024, with
+quarter-window hops.
+D4D reduces spectral distance to BF16 by 11.9% with
+RTN and 7.4% with MACaQ. Speaker similarity improves
+from 0.8267 to 0.8541 with RTN and changes only slightly
+with MACaQ (0.8650 to 0.8659). The benefit is clearest
+in fidelity to BF16 and, for RTN, speaker similarity.
+D Extended Quantitative Results
+Tables 12–17 provide additional metrics and paired dif-
+ferences (D4D minus baseline) with 95% confidence in-
+tervals.
+Typical versus largest gains.
+Tab. 10 collects the rela-
+tive LPIPS reduction of every model–quantizer pair in
+Tabs. 1–3. D4D lowers mean LPIPS in all 16 settings.
+The median reduction is 10.4%; the abstract reports the
+largest value per modality. The smallest reductions oc-
+cur on Chroma1-HD (1.2–2.7%), which uses the lowest
+guidance scale among the image models, consistent with
+the dependence on s in Eq. 11 and App. F. The largest oc-
+cur on 3DTopia-XL, where both W4A4 baselines degrade
+most, and on Wan2.2-TI2V-5B.
+Per-prompt wins.
+Tab. 11 reports, for Z-Image on all
+1,000 MJHQ prompts, how often D4D lowers LPIPS to
+BF16 for an individual prompt. D4D wins on 78–94% of
+prompts with every base quantizer, so the mean gains of
+Tab. 1 are systematic across prompts and not driven by a
+few outliers.
+Additional qualitative comparisons are provided in Ap-
+pendix I.
+E Effect of Branch-Coordinate Scaling
+To isolate the effect of normalization, we keep the mean–
+difference directions fixed and vary their relative scaling:
+T(a) =
+"
+2−a/2
+0
+0
+2a/2
+#
+1
+√
+2
+"
+1
+1
+1
+−1
+#
+.
+(29)
+We apply T(a) to paired branch activations before quanti-
+zation and its inverse to the projected outputs. At a = 0,
+T(a) is normalized Hadamard. At a = 1, it produces
+the mean and difference coordinates used by D4D. Thus,
+D4D shares the Hadamard directions but uses a non-
+orthogonal normalization.
+Figure 9 evaluates this family with Wan2.2-TI2V-5B and
+MACaQ W4A4. Relative to normalized Hadamard, D4D
+reduces LPIPS from 0.2237 to 0.2078 and latent NMSE
+from 0.2568 to 0.2386, a 7.1% reduction in both metrics.
+D4D attains the lowest errors among the evaluated scal-
+ings, tied with a = −1. These observed means favor
+mean–delta normalization in this MXFP4 pipeline.
+MXFP4’s power-of-two scales imply an expected period
+of 2 in a. Increasing a by 2 halves one coordinate and dou-
+bles the other, changes that the quantization scales can
+absorb within their representable range. Finite-precision
+arithmetic can introduce deviations from exact periodic-
+ity.
+When normalization matters.
+Write T(a) = D(a)H,
+where H is normalized Hadamard. If each coordinate
+uses the same positively scale-equivariant quantization
+rule, Q(cu) = cQ(u) for c > 0, then
+T(a)−1Q(T(a)x) = H−1Q(Hx).
+(30)
+17
+
+
+[PDF page 18]
+Table 7. Evaluated models. Checkpoint sources, tasks, and declared model licenses.
+Model
+Checkpoint or source
+Task / license
+Z-Image
+Tongyi-MAI/Z-Image
+T2I / Apache-2.0
+Chroma1-HD
+lodestones/Chroma1-HD
+T2I / Apache-2.0
+Wan 5B
+Wan-AI/Wan2.2-TI2V-5B-Diffusers
+I2V / Apache-2.0
+Wan A14B
+Wan-AI/Wan2.2-I2V-A14B-Diffusers
+I2V / Apache-2.0
+Pixal3D
+TencentARC/Pixal3D-D
+I2-3D / MIT
+3DTopia-XL
+3DTopia/3DTopia-XL
+I2-3D / Apache-2.0
+Table 8. Sampling protocol. Each condition uses one shared seed across BF16 and quantized variants. 50/30/15 denotes the steps in the three
+Pixal3D stages.
+Model / benchmark
+Conditions
+Steps
+Output setting
+Z-Image / MJHQ
+1,000
+28
+1024 × 1024
+Chroma1-HD / MJHQ
+1,000
+40
+1024 × 1024
+Wan TI2V-5B / VBench-I2V
+128
+40
+480 × 832, 61 frames
+Wan I2V-A14B / VBench-I2V
+128
+40
+480 × 832, 61 frames
+Pixal3D / GSO
+150 objects
+50/30/15
+Geometry
+3DTopia-XL / GSO
+150 objects
+25
+Geometry
+Table 9. CosyVoice2 on 1,000 LibriTTS test-clean utterances. Bold
+marks the better value within each quantized pair.
+Method
+SIM ↑
+SD ↓
+BF16
+0.8670
+–
+RTN W4A4
+0.8267
+0.6286
++ D4D
+0.8541
+0.5538
+MACaQ W4A4
+0.8650
+0.3302
++ D4D
+0.8659
+0.3058
+Table 10. Relative LPIPS reduction from D4D in every setting (%,
+computed from Tabs. 1–3; LPIPS-N for 3D). Positive values favor D4D.
+Q-DiT was not evaluated on 3D.
+Model
+SVDQuant
+Q-DiT
+MACaQ
+Z-Image
+6.2
+11.3
+10.5
+Chroma1-HD
+2.7
+1.6
+1.2
+Wan2.2-TI2V-5B
+29.6
+26.4
+19.0
+Wan2.2-I2V-A14B
+8.3
+10.4
+2.2
+Pixal3D
+19.0
+–
+10.4
+3DTopia-XL
+52.8
+–
+36.8
+Median over 16 settings: 10.4; range 1.2–52.8
+Table 11. Per-prompt wins on Z-Image (1,000 MJHQ prompts).
+Fraction of prompts where D4D has lower LPIPS to BF16 than the
+same quantizer without D4D.
+Base
+LPIPS win rate
+SVDQuant
+78.3%
+Q-DiT
+93.9%
+MACaQ
+86.3%
+Table 12. Z-Image on MJHQ-1K. Mean paired differences with 95%
+bootstrap confidence intervals.
+Metric
+Mean difference
+95% interval
+SVDQuant
+LPIPS ↓
+−0.03088
+[−0.03422, −0.02749]
+PSNR ↑(dB)
++0.2246
+[+0.1667, +0.2828]
+ImageReward ↑
++0.02680
+[+0.00611, +0.04736]
+Q-DiT
+LPIPS ↓
+−0.07146
+[−0.07511, −0.06784]
+PSNR ↑(dB)
++0.46405
+[+0.41863, +0.50903]
+ImageReward ↑
++0.23939
+[+0.21011, +0.26900]
+MACaQ
+LPIPS ↓
+−0.05212
+[−0.05581, −0.04846]
+PSNR ↑(dB)
++0.40106
+[+0.34214, +0.46076]
+ImageReward ↑
++0.02537
+[+0.00266, +0.04775]
+18
+
+
+[PDF page 19]
+Table 13. Chroma1-HD on MJHQ-1K. Mean paired differences with
+95% confidence intervals.
+Metric
+Mean difference
+95% interval
+SVDQuant
+LPIPS ↓
+−0.0072
+[−0.0091, −0.0054]
+PSNR ↑(dB)
++0.183
+[+0.102, +0.261]
+ImageReward ↑
++0.0099
+[+0.0018, +0.0194]
+Q-DiT
+LPIPS ↓
+−0.0056
+[−0.0078, −0.0039]
+PSNR ↑(dB)
++0.255
+[+0.194, +0.321]
+ImageReward ↑
++0.0181
+[+0.0067, +0.0289]
+MACaQ
+LPIPS ↓
+−0.0036
+[−0.0052, −0.0017]
+PSNR ↑(dB)
++0.115
+[+0.038, +0.187]
+ImageReward ↑
++0.0122
+[+0.0031, +0.0228]
+-2
+-1.5
+-1
+-0.5
+0
+0.5
+1
+1.5
+2
+0.205
+0.210
+0.215
+0.220
+0.225
+LPIPS ↓
+0.2237
+0.2078
+-2
+-1.5
+-1
+-0.5
+0
+0.5
+1
+1.5
+2
+Scaling parameter a
+0.235
+0.240
+0.245
+0.250
+0.255
+0.260
+Latent NMSE ↓
+0.2568
+0.2386
+Hadamard
+D4D
+Figure 9. Effect of branch-coordinate scaling. LPIPS and latent NMSE
+relative to BF16 on a subset of 16 image–prompt pairs from
+VBench-I2V with Wan2.2-TI2V-5B and MACaQ W4A4. We vary a from
+−2 to 2 in increments of 0.5, keeping quantized weights, calibration
+parameters, evaluated inputs, and sampling settings fixed.
+Normalized Hadamard (a = 0) and D4D (a = 1) are highlighted.
+Lower is better.
+This identity assumes matched grouping and inde-
+pendent scales, and holds in exact arithmetic. It also
+holds after a shared linear projection. Thus, unequal
+scaling is not an intrinsic advantage for ideal absmax
+INT4. MXFP4’s restricted scale grid and finite-precision
+arithmetic can break this equivalence.
+F Sensitivity to CFG Guidance Strength
+CFG amplifies the difference between conditional and
+unconditional predictions. We evaluate how changing
+this amplification affects D4D’s benefit on Z-Image [33]
+with SVDQuant [16] W4A4.
+We use the same 100 MJHQ-30K [14] prompts, balanced
+across categories, with matched seeds at CFG scales
+s ∈{3, 5, 7}. Quantized weights and calibration parame-
+ters remain fixed. Each setting has its own BF16 reference
+for LPIPS and PSNR. ImageReward evaluates image pref-
+erence and prompt alignment. At s = 5, we reuse the
+existing outputs for the same prompts.
+Table 18 reports the metrics, and Figure 10 compares D4D
+with its quantized baseline. The mean gains from D4D
+increase across the tested guidance settings, consistent
+with stronger amplification of the branch difference at
+higher guidance scales.
+3
+5
+7
+0.00
+0.02
+0.04
+LPIPS reduction ↑
+3
+5
+7
+0.0
+0.2
+PSNR gain ↑ (dB)
+3
+5
+7
+CFG scale s
+0.000
+0.025
+0.050
+ImageReward gain ↑
+Figure 10. Sensitivity to CFG guidance strength. Improvements over
+SVDQuant W4A4 on Z-Image, using the same 100 prompts at each
+guidance setting. We show the LPIPS reduction and the PSNR and
+ImageReward gains. Higher values favor D4D.
+19
+
+
+[PDF page 20]
+Table 14. Additional VBench-I2V metrics. Following the benchmark annotations, I2V-S (subject preservation), MS (motion smoothness), and DD
+(dynamic degree) use the 78 subject examples, while I2V-B (background preservation) uses the 50 background examples. PSNR and LPIPS use all
+128 videos.
+Model
+Base method
+W/A
+I2V-S ↑
+I2V-B ↑
+MS ↑
+DD ↑
+PSNR ↑
+LPIPS ↓
+Wan2.2
+TI2V-5B
+BF16
+16/16
+0.9770
+0.9858
+0.9746
+0.7564
+–
+–
+SVDQuant
+4/4
+0.9638
+0.9804
+0.9739
+0.6795
+19.013
+0.2616
++ D4D
+4/4
+0.9751
+0.9853
+0.9770
+0.6923
+20.715
+0.1843
+Q-DiT
+4/4
+0.9575
+0.9778
+0.9757
+0.6410
+18.635
+0.2972
++ D4D
+4/4
+0.9723
+0.9839
+0.9782
+0.6538
+19.914
+0.2187
+MACaQ
+4/4
+0.9686
+0.9835
+0.9768
+0.6282
+18.663
+0.2574
++ D4D
+4/4
+0.9791
+0.9873
+0.9781
+0.6410
+19.900
+0.2085
+Wan2.2
+I2V-A14B
+BF16
+16/16
+0.9776
+0.9917
+0.9807
+0.6795
+–
+–
+SVDQuant
+4/4
+0.9585
+0.9827
+0.9813
+0.6410
+19.810
+0.2102
++ D4D
+4/4
+0.9744
+0.9896
+0.9813
+0.6410
+20.257
+0.1928
+Q-DiT
+4/4
+0.9533
+0.9777
+0.9796
+0.5897
+19.329
+0.2311
++ D4D
+4/4
+0.9689
+0.9869
+0.9803
+0.6410
+19.790
+0.2071
+MACaQ
+4/4
+0.9617
+0.9831
+0.9826
+0.6154
+19.548
+0.2164
++ D4D
+4/4
+0.9737
+0.9893
+0.9831
+0.6410
+19.780
+0.2116
+Table 15. Paired video differences. D4D minus each matched W4A4 baseline, with 95% bootstrap confidence intervals.
+Model
+Base method
+∆PSNR (dB)
+95% interval
+∆LPIPS
+95% interval
+Wan2.2
+TI2V-5B
+SVDQuant
++1.7021
+[+1.3812, +2.0349]
+−0.0773
+[−0.0863, −0.0684]
+Q-DiT
++1.2790
+[+0.9221, +1.6398]
+−0.0785
+[−0.0897, −0.0667]
+MACaQ
++1.2365
+[+0.9495, +1.5255]
+−0.0488
+[−0.0569, −0.0403]
+Wan2.2
+I2V-A14B
+SVDQuant
++0.4469
+[+0.1395, +0.7532]
+−0.01749
+[−0.02932, −0.00588]
+Q-DiT
++0.4610
+[+0.0846, +0.8184]
+−0.02403
+[−0.03725, −0.01033]
+MACaQ
++0.2315
+[−0.0672, +0.5258]
+−0.00487
+[−0.01352, −0.00117]
+Table 16. Additional 3D metrics on GSO-150. Fidelity to matched BF16 outputs. ∗Our adaptation of SVDQuant.
+Model
+Base method
+W/A
+PSNR-N↑
+LPIPS-N↓
+CD↓
+Pixal3D
+BF16
+16/16
+–
+–
+–
+SVDQuant∗
+4/4
+24.25
+0.0717
+0.005412
++ D4D
+4/4
+24.79
+0.0581
+0.005266
+MACaQ
+4/4
+16.82
+0.2827
+0.008781
++ D4D
+4/4
+17.20
+0.2534
+0.008780
+3DTopia-XL
+BF16
+16/16
+–
+–
+–
+SVDQuant∗
+4/4
+11.30
+0.5220
+0.052781
++ D4D
+4/4
+16.26
+0.2463
+0.040248
+MACaQ
+4/4
+7.80
+0.7506
+0.066646
++ D4D
+4/4
+11.86
+0.4744
+0.050159
+G Efficiency and Numerical Validation
+All latency measurements use a GPU with 500 TFLOPS
+at FP16 and 1.8 TB/s memory bandwidth. All measured
+tensors and model components remain on the device.
+We compare matched Triton [26] paths with and with-
+out D4D; FlashInfer [32] and PyTorch provide external
+NVFP4 and BF16 references, respectively.
+Projection benchmark.
+Square projections use M =
+8192 activation rows (4096 tokens per CFG branch, batch
+size one) and input/output feature width N ∈{1024,
+20
+
+
+[PDF page 21]
+Table 17. Paired 3D differences. Mean differences with 95% bootstrap confidence intervals over objects.
+Model
+Base method
+∆PSNR-N
+∆LPIPS-N
+∆CD
+Pixal3D
+SVDQuant∗
++0.542 [+0.284, +0.797] -0.0136 [-0.0161, -0.0112] -0.000146 [-0.000375, -0.000012]
+Pixal3D
+MACaQ
++0.385 [+0.154, +0.617] -0.0292 [-0.0334, -0.0250] -0.000001 [-0.000001, -0.000001]
+3DTopia-XL SVDQuant∗
++4.966 [+4.613, +5.316] -0.2756 [-0.2887, -0.2624] -0.012533 [-0.016188, -0.008900]
+3DTopia-XL MACaQ
++4.058 [+3.854, +4.269] -0.2763 [-0.2873, -0.2655] -0.016486 [-0.018464, -0.014508]
+Table 18. Effect of CFG guidance strength on Z-Image. Results on a
+category-balanced subset of 100 MJHQ-30K prompts. Each quantized
+output is compared with BF16 at the same guidance setting, prompt,
+and seed. The CFG scale s = 5 is used in the main experiments.
+s Method
+LPIPS↓PSNR↑
+IR↑
+3
+BF16
+–
+–
+0.9473
+SVDQuant W4A4
+0.4263
+17.29
+0.7474
++ D4D
+0.4120
+17.34
+0.7763
+5
+BF16
+–
+–
+1.0753
+SVDQuant W4A4
+0.4952
+15.38
+0.9809
++ D4D
+0.4720
+15.47
+1.0328
+7
+BF16
+–
+–
+1.0317
+SVDQuant W4A4
+0.5464
+14.13
+1.0197
++ D4D
+0.5006
+14.41
+1.0791
+1536, 2048, 3072, 3840, 4096, 6144, 8192}. Activations are
+quantized from BF16 to NVFP4 using RTN with groups
+of 16. Projection outputs are stored in BF16. Timings
+include activation packing, GEMM, and D4D reconstruc-
+tion where applicable; weights are prepared offline. Con-
+figuration selection and timing use separate inputs, and
+Triton configurations remain fixed between D4D variants.
+After warmup, 31 paired repetitions each measure 50 ex-
+ecutions per method in randomized order with synchro-
+nized device timing. Figure 7 reports ratios of median
+latencies with paired bootstrap intervals.
+End-to-end
+benchmark.
+Z-Image
+[33]
+generates
+1024 × 1024 images with 28 steps and CFG scale s = 5;
+Wan2.2-TI2V-5B [27] generates frames at the same
+480 × 832 resolution and guidance scale 5. Both use
+jointly evaluated CFG branches.
+Each model uses
+20 fixed prompts and seeds, three repetitions, and
+randomized method order. Timings include prompt
+encoding, denoising, decoding, and output conversion,
+excluding model loading, compilation, tuning, and static
+weight preparation. In BF16, encoding is fused into
+preceding operations where possible and reconstruction
+into the GEMM epilogue.
+All paths share common
+pipeline optimizations; differences from external library
+references therefore include integration effects. Table 19
+reports paired overhead uncertainty.
+Table 19. Uncertainty of end-to-end D4D overhead. Paired 95%
+bootstrap intervals over the 20 prompt clusters (20,000 bootstrap
+resamples), relative to matched Triton without D4D.
+Model
+Format
+Overhead (%)
+95% interval
+Z-Image
+NVFP4
++0.17
+[+0.15, +0.19]
+BF16
++0.49
+[+0.46, +0.52]
+Wan 5B
+NVFP4
++0.21
+[+0.20, +0.22]
+BF16
++1.40
+[+1.39, +1.40]
+Numerical validation.
+Packed values and scales are
+checked against the reference quantizer, and projection
+outputs against independently decoded FP32 products.
+Fused implementations are checked against their un-
+fused counterparts before timing. These checks do not
+imply equality between D4D and untransformed BF16 in
+finite precision. The BF16 end-to-end overhead benefits
+from fusion with preceding operations; the NVFP4 pro-
+jection overhead bound does not extend to standalone
+BF16 kernels.
+H Comparison with GCBT
+D4D and concurrent GCBT both operate in CFG
+branch space. GCBT [13] selects layer-specific orthog-
+onal branch transforms from uncentered moments
+Σℓ= E[xx⊤] and guidance gs = (s, 1 −s)⊤.
+For
+orthonormal rows r⊤
+i , its surrogate is
+Dsur(R) =
+2
+∑
+i=1
+(r⊤
+i gs)2(r⊤
+i Σℓri).
+(31)
+It assumes error variances proportional to coordinate
+second moments and neglects cross-coordinate errors.
+Its optimum is θ⋆
+ℓ= (ϕs + ψℓ)/2 −π/4 modulo π/2,
+where ψℓis the dominant-eigenvector angle and ϕs =
+atan2(1 −s, s). Optimality concerns this surrogate, not
+generation quality.
+D4D explicitly exposes the branch difference amplified
+by CFG, using fixed mean–difference directions without
+transform statistics or guidance-dependent coefficients.
+Orthogonal transforms can also expose the difference.
+D4D’s unequal normalization, TT⊤= diag(1/2, 2), has
+quantizer-dependent effects. Both methods retain host-
+quantizer calibration.
+21
+
+
+[PDF page 22]
+Matched image comparison.
+Table 21 compares our
+GCBT implementation with D4D on 100 MJHQ prompts
+using Z-Image and frozen SVDQuant W4A4 weights.
+Prompts, seeds, BF16 references, 1024 × 1024 resolution,
+28 steps, and CFG s = 5 match. GCBT moments use all
+aligned image-token values after host smoothing across
+all 28 native-quantized trajectory steps on 64 calibra-
+tion prompts. These and the 20 host-weight calibration
+prompts exclude evaluation. Both transforms act on 224
+projections. Text tokens retain branch coordinates and
+the BF16 low-rank path is unchanged. The analytic solu-
+tion matches dense-grid optimization over 20,001 angles
+on all 224 saved statistics. D4D has lower LPIPS on this
+subset. The table reports paired intervals for both met-
+rics. These 100 prompts are a different subset from the
+one used in App. F, so absolute values differ between
+the two tables. This supports the fixed transform in this
+configuration, without establishing general superiority.
+Angles selected by GCBT.
+For each projection, GCBT
+selects a rotation angle θ⋆
+ℓfrom activation statistics.
+Tab. 20 summarizes these angles on the D4D-eligible
+projections of all six evaluated models, shown modulo
+90◦so that the sum–difference directions of D4D and
+normalized Hadamard are at 45◦.
+For Z-Image the
+angles come from the GCBT statistics of the matched
+comparison above; for the other models they are
+computed with GCBT’s formula on BF16 activations of
+the calibration examples (App. B). On every model, 90%
+of the selected angles lie within 6◦of the sum–difference
+directions, and the median offset is between 1.9◦and
+5.6◦. The statistics-driven rotation thus lands close to
+the fixed directions that D4D uses without any statistics.
+Table 20. Branch-rotation angles selected by GCBT on D4D-eligible
+projections (degrees, modulo 90◦; sum–difference directions at 45◦).
+Z-Image: statistics of the matched comparison in Tab. 21; other
+models: diagnostic fit on BF16 calibration activations.
+Model
+Proj.
+Median
+5%
+95%
+Z-Image
+224
+48.2
+47.1
+48.8
+Chroma1-HD
+304
+50.6
+49.9
+50.9
+Wan2.2-TI2V-5B
+90
+48.2
+47.8
+48.3
+Wan2.2-I2V-A14B
+240
+49.7
+48.5
+50.1
+Pixal3D
+384
+47.1
+44.7
+47.4
+3DTopia-XL
+112
+46.9
+45.1
+47.8
+Video comparison.
+We compare GCBT and D4D on
+a subset of 16 VBench-I2V image–prompt pairs using
+Wan2.2-TI2V-5B with MACaQ W4A4 (Table 22). Weights,
+inputs, sampling, and transformed projections match.
+GCBT statistics use 64 training conditions at steps 4, 20,
+Table 21. Branch-space transforms on Z-Image with SVDQuant
+W4A4. Means over 100 matched prompts. The final rows report D4D
+minus GCBT with paired 95% percentile bootstrap intervals over
+prompts using 20,000 resamples. ∗Our implementation of GCBT’s
+published formulation.
+Method
+LPIPS↓
+PSNR (dB)↑
+SVDQuant
+0.4893
+15.429
++ GCBT∗
+0.4658
+15.642
++ D4D
+0.4529
+15.709
+∆
+−0.01287
++0.06698
+95% interval [−0.02241, −0.00338] [−0.07452, +0.21870]
+and 36, passing cached BF16 trajectory states through the
+native quantized model. LPIPS averages eight frames
+per clip; latent NMSE compares final latents with BF16.
+Table 22. Branch-space comparison on Wan2.2-TI2V-5B. Mean
+fidelity to BF16 on a subset of 16 VBench-I2V image–prompt pairs.
+∗Our implementation of GCBT’s published formulation.
+Method
+LPIPS↓
+Latent NMSE↓
+MACaQ
+0.2693
+0.3126
++ GCBT∗
+0.2173
+0.2674
++ D4D
+0.2078
+0.2386
+22
+
+
+[PDF page 23]
+I Additional Qualitative Results
+We provide additional qualitative comparisons of BF16 outputs and quantized outputs with and without D4D. How
+often D4D helps across all prompts is quantified by the paired statistics and per-prompt win rates of App. D.
+Example 1
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant
+Q-DiT
+MACaQ
+Example 2
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant
+Q-DiT
+MACaQ
+Figure 11. Additional Z-Image comparisons. Two Z-Image-generated examples with BF16 references and all evaluated W4A4 quantizers, with
+and without D4D. Each example uses the same prompt and seed across methods.
+23
+
+
+[PDF page 24]
+Example 1
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant
+Q-DiT
+MACaQ
+Example 2
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant
+Q-DiT
+MACaQ
+Figure 12. Additional Chroma1-HD comparisons. Two matched examples with BF16 references and all evaluated W4A4 quantizers, with and
+without D4D.
+Example 1
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant
+Q-DiT
+MACaQ
+Example 2
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant
+Q-DiT
+MACaQ
+Figure 13. Additional Wan2.2-TI2V-5B comparisons. Two examples with BF16 references and all evaluated W4A4 quantizers, with and without
+D4D. Each example shows the same video frame across methods, using the same conditioning image, prompt, and seed.
+24
+
+
+[PDF page 25]
+Example 1
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant∗
+MACaQ
+Example 2
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant∗
+MACaQ
+Figure 14. Additional Pixal3D comparisons. Two examples with BF16 references and W4A4 quantizers, with and without D4D. Each row uses
+the same surface-normal view across methods. The asterisk denotes our SVDQuant adaptation.
+Example 1
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant∗
+MACaQ
+Example 2
+BF16
+W4A4
+without D4D
+W4A4
+with D4D
+SVDQuant∗
+MACaQ
+Figure 15. Additional 3DTopia-XL comparisons. One surface-normal view per example, with and without D4D. Both base quantizers share the
+same BF16 reference. The asterisk denotes our SVDQuant adaptation.
+25
+
+
+[PDF page 26]
+J Scope and Limitations
+Where D4D applies.
+D4D acts wherever both CFG
+branches of a sample pass through the same projection
+call with aligned tokens, the standard batched CFG of
+all evaluated models. Single-branch samplers, such as
+guidance-distilled, few-step or CFG-free models, have no
+branch pair and run their base quantizer unchanged; the
+same holds at steps where a sampler skips the uncondi-
+tional branch. The benefit grows with the guidance scale;
+at s = 1 the analysis predicts no benefit but a small loss
+(App. A.1, App. F). Serving the two branches on different
+devices would require exchanging activations at every
+projection and is not considered here. Within a model,
+text tokens keep branch coordinates because the two
+branches have different text inputs, and in the 3D models
+cross-attention keeps branch coordinates (App. B).
+Analysis and evaluation.
+The analysis of Sec. 2.4 pre-
+dicts the local error reduction and its dependence on
+ρ and s. After propagation through the denoiser, the
+measured reduction per projection is smaller (App. A.4).
+The premise of the analysis, a small branch difference,
+holds on all evaluated models (App. A.6), but the analy-
+sis does not predict the size of the end-to-end gain. D4D
+targets activation error; weight error is shared by both
+branches. End-to-end results are W4A4; lower activation
+error at 6 and 8 bits is shown locally (Fig. 3). Following
+common practice in diffusion PTQ, e.g. SVDQuant and
+ViDiT-Q, quality is measured mainly as fidelity to the
+matched BF16 output, complemented by ImageReward
+and VBench dimensions.
+26

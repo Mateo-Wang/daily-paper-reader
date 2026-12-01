@@ -1,0 +1,1732 @@
+
+[PDF page 1]
+Pisco Sour: Blending Distillation and Demonstrations for End-to-End Driving
+Daniel Dauner1,2*
+Maximilian Igl1
+Peter Karkus1
+Kashyap Chitta2,3
+Lan Feng1,4
+Yuxiao Chen1
+Alexander Naumann1
+Jef Packer1
+Andreas Geiger2,5
+Boris Ivanovic1
+Marco Pavone1,6
+1NVIDIA
+2KE:SAI
+3ELLIS Institute T¨ubingen
+4EPFL
+5University of T¨ubingen, T¨ubingen AI Center
+6Stanford University
+danieldauner.github.io/pisco-sour
+Abstract
+End-to-end driving policies that imitate human driving
+logs are limited by the state coverage of the recordings,
+which makes these models prone to compounding errors
+in closed-loop deployment.
+Addressing this via closed-
+loop training, such as reinforcement learning (RL), remains
+challenging. RL for end-to-end driving requires exploration
+in costly sensor simulations to optimize a reward function
+that specifies only a subset of the desired qualities of driv-
+ing behavior. In this work, we propose Pisco Sour, a post-
+training recipe for end-to-end driving models that mixes on-
+policy distillation of a student policy from a privileged RL
+teacher (Pisco) with human demonstrations (Sour).
+The
+teacher is trained with RL in lightweight simulations of
+bounding boxes and maps, while our distillation in a sensor
+simulator uses about 700× fewer environment interactions
+than training the teacher. Regularizing the distillation with
+human demonstrations reduces undesired behaviors that the
+student would otherwise inherit from the teacher’s limited
+observation space and reward function. In AlpaSim, Pisco
+Sour raises the distance driven per infraction of a 68M-
+parameter TransFuser from 1.7 to 3.1 km and of the 10B-
+parameter vision-language-action model FlashDrive from
+0.9 to 5.6 km. Pisco gives most of the score gain, and Sour
+restores human driving norms at equal or higher score.
+1. Introduction
+End-to-end (E2E) learning has become the dominant
+paradigm in autonomous driving [6, 8, 26, 66], where a sin-
+gle network maps raw sensor data directly to driving out-
+puts. Human demonstrations provide easy-to-collect labels
+of safe and natural driving behavior for behavior cloning
+(BC) [9, 54]. However, this supervision is limited to the
+demonstrator’s own state distribution, and the resulting dis-
+*Work performed in part during an internship at NVIDIA.
+Human demonstrations
+Privileged teacher ¼ ⋆
+Student ¼µ in E2E simulator
+Pisco Sour
+(o; ¿E)
+Distillation
+(ot; ¿ ⋆
+t )
+Update µ via
+`(¼µ(o); ¿)
+Observations ot
+¿ ⋆
+t
+Human ¿E
+Target ¿ ⋆
+t
+Plan ¼µ(ot)
+Figure 1. Pisco Sour. An end-to-end student policy πθ is rolled
+out in simulation to generate planned trajectories from visual ob-
+servations ot (top right). At every step, a privileged teacher π⋆
+provides a target trajectory τ ⋆
+t for the student’s current state, based
+on privileged map and bounding box annotations.
+Pisco: The
+teacher’s targets are distilled into the student using the on-policy
+pairs (ot, τ ⋆
+t ) (bottom left). Sour: Each update also mixes in hu-
+man demonstrations (o, τE) with the same loss ℓ(top left).
+tribution shift leads to compounding errors and poor robust-
+ness once the policy drives in closed loop [10, 16, 56].
+Training on closed-loop rollouts of the policy itself can
+mitigate this distribution shift, but has two requirements.
+First, such training requires a simulator, since training on
+public roads is dangerous. Advances in neural reconstruc-
+tion [7, 33, 47, 63] have enabled E2E simulators, such as Al-
+paSim [50] and HUGSIM [73], that provide photorealistic
+observations of states the recording vehicle has not visited.
+Second, closed-loop training requires a feedback signal at
+every step, which existing methods formalize differently.
+In reinforcement learning (RL) [27, 62], the policy is op-
+timized through large-scale exploration to maximize a re-
+ward function. On high-definition (HD) map and bounding
+box observations, RL has yielded robust privileged planners
+that outperform rule-based planners in closed-loop driv-
+ing [14, 29].
+For sensor-based policies, such as vision-
+language-action (VLA) models [52, 66, 74], every step re-
+1
+arXiv:2611.37909v1  [cs.RO]  27 Nov 2026
+
+
+[PDF page 2]
+quires running a large network and rendering camera im-
+ages in an E2E simulator, which makes exploration at scale
+prohibitively expensive [14, 15].
+In addition, a reward
+function for real-world driving is hard to design [37] and
+specifies only a subset of the desired driving behavior, e.g.
+progress and safety based on scene annotations [24, 29, 32].
+In contrast, methods like DAgger [57] or on-policy dis-
+tillation [1, 15] roll out the policy and query an expert for
+a label at every visited state, thereby training with a super-
+vised objective directly on the policy’s own state distribu-
+tion. While less data intensive than RL, this requires a scal-
+able source of labels for arbitrary states, which human anno-
+tation cannot provide. RoaD [22] avoids the expert by guid-
+ing the rollouts towards the human log, which restricts the
+supervision to states close to the recorded drive. Privileged
+RL planners [15] can provide such expert labels at any state.
+The expensive exploration and training of RL can take place
+in lightweight simulators that only model boxes and maps.
+The trained teacher can then be queried on states a student
+visits to gather recovery trajectories, as shown in Fig. 1.
+We argue that RL teachers alone cannot replace behavior
+cloning of human driving. Human demonstrations reflect
+safe, comfortable driving based on social norms, though
+their supervision signal is fixed to states visited during data
+collection. RL teachers can provide trajectory labels at ar-
+bitrary states, but perceive only an abstract representation
+of a scene, and act based on an engineered reward function
+used during training [14, 29, 72]. Indeed, we find that stu-
+dents trained to imitate RL teachers inherit weaknesses of
+the teacher’s inputs and reward design, such as running red
+lights or tailgating, and effectively forget behaviors learned
+during pre-training on human demonstrations. In prior work
+on RL teacher distillation, human demonstrations either
+serve only as a pre-training prior [15] or are omitted entirely
+for pure teacher-only supervision [25, 58, 69, 72].
+In this paper, we propose a training recipe consisting of
+two parts (Fig. 1). Pisco (Policy imitation through student-
+controlled rollouts) distills a privileged RL teacher into a
+pre-trained end-to-end student on the student’s own state
+distribution to learn recovery drives for closed-loop robust-
+ness. Sour (Supervision from open-loop human recordings)
+mixes human demonstrations during the distillation train-
+ing, counteracting the limitations in the teacher’s observa-
+tion space and reward design.
+Our contributions are: (1) Pisco Sour, a post-training
+strategy for any end-to-end driving model with trajectory
+predictions in closed-loop simulation, where we mix on-
+policy distillation from RL teachers with human supervi-
+sion. Our method applies to both a 68M-parameter Trans-
+Fuser [8, 48] and the 10B-parameter VLA FlashDrive [40,
+66], and raises the distance driven per infraction from 1.7 to
+3.1 km and from 0.9 to 5.6 km, respectively. (2) A compar-
+ison of RL teachers for distillation, trained with log-replay
+on semantic camera or bird’s-eye-view rasters [29], or by
+self-play on vectorized inputs [12]. We confirm that strong
+RL teachers can be trained from semantic camera rasters
+alone [71], but do not find evidence that this camera per-
+spective makes the teacher easier to distill than a bird’s-eye-
+view teacher in our setting. (3) An analysis of mixing with
+Sour, showing that human demonstrations partially recover
+the traffic-rule compliance and driving conventions that the
+teacher’s inputs and reward do not cover. However, we find
+that domain gaps between simulator and real data can limit
+this effect for recorded camera logs.
+2. Related Work
+Reinforcement Learning for Driving: Early RL methods
+for driving were mostly trained in slow game-engine sim-
+ulators [19, 41, 64], which hindered scaling. Lightweight
+simulators instead reduce the driving scenes to bounding
+boxes and HD maps, which enables scaling to billions of
+interactions [12, 14, 29, 32]. For instance, Gigaflow [14]
+scales Proximal Policy Optimization (PPO) [60] with self-
+play in synthetic scenes, and CaRL [29] scales log-
+replay simulation, both yielding state-of-the-art planners.
+SPICED [13] and related methods [11] regularize RL with
+human demonstrations to keep human driving conventions.
+Recently, Pictura [71] trained driving agents on perspective
+renderings of the abstract environment, so that the agents
+act only on what a camera could observe. All these policies
+see the scene only through the abstraction and are rewarded
+on the same annotations. RL on camera inputs avoids the
+abstraction, but the number of interactions is limited by
+the cost of sensor simulation with 3DGS reconstructions or
+with world models [21, 39, 49, 70]. In this work, we train a
+teacher with RL based on CaRL that, like Pictura, observes
+semantic rasters from the viewpoint of the student’s cam-
+eras. We unroll the teacher to provide distillation targets for
+end-to-end driving models. We mix human demonstrations
+into the distillation rather than into the teacher’s training,
+since the teacher observes the annotated scene and cannot
+relate human behavior to cues outside the annotation.
+Distillation for End-to-End Driving: End-to-end policies
+are mostly trained by imitating real-world recordings of hu-
+man demonstrators [3, 26, 36] or by imitating privileged
+experts in simulation [5, 55, 72]. LEAD [48] shows that
+such experts act on information the student cannot perceive,
+and reduces this asymmetry by aligning the expert with the
+student’s sensors.
+RAP [20] augments human logs with
+rasterized views of perturbed states, while Gigapixel [58],
+DriveZero [25] and TerraTransfer [69] replace human tar-
+gets with RL teachers on vectorized inputs. These students
+train either in closed loop on simplified renderings or in
+open loop on recorded images. RoaD [22] trains on closed-
+loop rollouts of the student that are guided towards the hu-
+2
+
+
+[PDF page 3]
+man log, which keeps the supervision close to the recorded
+drive. Concurrent to our work, OPTED [15] unrolls an RL
+teacher with vectorized inputs to label closed-loop rollouts
+in AlpaSim [50], but shows improvements on weaker stu-
+dent policies and uses human demonstrations only for pre-
+training. We find that students distilled from an RL teacher
+inherit limitations of the teacher, and mix human demon-
+strations into the distillation to mitigate them.
+3. Background
+We post-train a pre-trained end-to-end driving policy πθ, re-
+ferred to as the student. At each step t, the student observes
+ot = O(st), the camera images and ego status of the scene
+state st, and predicts a trajectory τt = (w1, . . . , wH) of fu-
+ture waypoints [5, 8, 26, 66], which a controller converts
+into an action at. In closed-loop driving, πθ induces a dis-
+tribution dπθ over the visited states st. Training objectives
+differ in the states on which the policy is trained and in the
+signal that supervises the policy at these states.
+Behavior Cloning (BC): The student imitates a demon-
+strator πE, usually a human driver, by minimizing a training
+loss ℓon the demonstrator’s states,
+LBC(θ) = Es∼dπE
+
+ℓ
+πθ(O(s)), τE(s)
+
+,
+(1)
+where τE(s) is the target trajectory of the demonstrator at
+state s. The loss ℓdepends on the student, e.g., a distance
+for regression or a flow-matching objective with τE(s) as
+the clean sample for generative heads [45], as in our stu-
+dents [40, 48]. The target reflects human driving, and train-
+ing does not require a simulator. The supervision of BC
+is limited to dπE, whereas the student is deployed on dπθ,
+leading to compounding errors as the student moves further
+from the training distribution [10, 56].
+Reinforcement Learning (RL):
+Driving in RL is
+formulated
+as
+a
+Markov
+decision
+process
+M
+=
+(S, A, P, r), in which a simulator provides the transitions
+P(st+1|st, at) and a reward r(st, at) scores each step [27,
+62].
+A policy π(at|st) maximizes the return J(π) =
+Eπ,P
+ P
+t γtr(st, at)
+
+with discount factor γ. In contrast
+to BC, training and deployment share the state distribution
+dπ, resulting in closed-loop robustness and the ability to re-
+cover from mistakes. The supervision, however, is a scalar
+reward instead of a target trajectory. A hand-designed re-
+ward has to specify good driving [37], and exploration is
+needed to learn strong policies. Lightweight simulators of
+maps and boxes enable exploration at scale and yield ro-
+bust privileged planners [14, 29]. For camera-based poli-
+cies, every transition requires rendering O(st+1) and run-
+ning a large network [66, 70], which makes exploration at
+this scale costly.
+4. Method
+Our method combines both approaches from Section 3.
+We train an RL teacher π⋆on privileged annotations, i.e.,
+semantic camera or bird’s-eye-view (BEV) rasters (Sec-
+tion 4.1).
+Pisco trains the student on the student’s own
+closed-loop states s ∼dπθ, as in RL, with the teacher’s
+trajectories τ ⋆(s) as targets, as in BC (Section 4.2). Sour
+keeps the BC loss of Eq. (1) on human demonstrations in
+every update.
+4.1. Reinforcement Learning Teacher
+Pisco and Pisco Sour require a privileged teacher π⋆that
+outputs targets for the student during on-policy rollouts.
+Privileged observations in BEV or vectorized states can in-
+clude regions outside the student cameras’ field-of-view,
+which creates a learner-expert asymmetry for imitation
+learning, as studied in LEAD [48]. We train our teacher π⋆
+with PPO [60] and compare different observation spaces,
+including semantic camera rasters from the student’s view-
+point. We simulate with a kinematic bicycle model for the
+ego vehicle and non-reactive replay of other agents and ob-
+jects in the scene. The teacher trains for 1B environment
+steps on 100k scenes from the nuPlan training split [31]
+and 16,070 NuRec scenes [53] that do not overlap with the
+scenes used for student distillation.
+Observation:
+The teacher π⋆(a|o⋆) observes o⋆
+=
+O⋆(s) = ({Rk}4
+k=1, z): rasters Rk from the four cameras
+of the PAI-AV rig [51] (see Fig. 2), and a measurement vec-
+tor z with the ego kinematics, the previous action, and route
+coordinates. Each raster stacks the last three frames and
+shows lane centerlines, road edges, crosswalks, stop zones,
+and surrounding agents as 3D boxes, as well as traffic lights
+in the nuPlan scenes, where the logs record the signal states.
+Architecture: We embed the rasters Rk with a shared con-
+volutional encoder as in [29, 72]. We pass all raster em-
+beddings through a single cross-attention layer [65, 71], to-
+gether with a learned query embedding to pool all images.
+Following [29], an MLP fuses the pooled embedding with z
+and outputs Beta distributions over normalized acceleration
+and steering angle, which the ego bicycle model executes at
+10 Hz. Our teacher has 6.2M parameters.
+Reward:
+Our reward uses a combination of multiplier
+penalties and a weighted average of driving metrics:
+r(st, at) =
+Y
+i
+mi(st) ·
+X
+j
+λj cj(st, at).
+(2)
+The metrics cj ∈[0, 1] are route progress, time-to-collision,
+speed-limit compliance, and comfort, with weights λj from
+the nuPlan closed-loop score [31], normalized to P
+j λj =
+1. The penalties mi ∈[0, 1] reduce the reward for leaving
+the route, deviating from the lane center, and falling behind
+the progress of the log. At-fault collisions and leaving the
+3
+
+
+[PDF page 4]
+Front
+Front-Tele
+Left
+Right
+©
+R kª4
+k=1 ¼ ⋆
+z
+acc.
+steer
+Front Camera
+action
+at + k
+observation
+O ⋆(st + k)
+RL Teacher ¼ ⋆
+bus
+Teacher target
+¿ ⋆(st)
+Figure 2. Teacher Rollout. The teacher π⋆maps rasters {Rk} of
+four cameras and measurements z to acceleration and steering. We
+generate a target trajectory τ ⋆(st), at a student state st, by rolling
+out π⋆for 20 steps in co-simulation.
+road end the episode with zero reward. The reward has no
+traffic-light term, as our training scenes inconsistently pro-
+vide annotations for their states. The supplementary mate-
+rial details the observation, architecture, reward, and train-
+ing hyperparameters.
+4.2. On-Policy Distillation
+On-policy distillation commonly matches the output distri-
+butions of teacher and student by minimizing a Kullback–
+Leibler divergence [1, 23, 59]. Our RL teacher outputs ac-
+tions, as is common for RL driving policies [14, 29, 72],
+whereas end-to-end driving models typically output trajec-
+tories [8, 17, 26, 36, 66]. We therefore unroll the teacher in-
+stead (Fig. 2). We copy the visited state s into the teacher’s
+simulator and unroll π⋆for H⋆= 20 steps (2 s) with the
+mean action, where the other agents are replayed from the
+log. The ego poses of the rollout form the target τ ⋆(s) =
+(w⋆
+1, . . . , w⋆
+H⋆). We then minimize
+LPisco(θ) = Es∼dπθ
+
+ℓ
+πθ(O(s))1:H⋆, τ ⋆(s)
+
+,
+(3)
+where the subscript 1:H⋆selects the first H⋆waypoints of
+the student’s plan τ = (w1, . . . , wH). For a flow-matching
+head, the clean sample is completed after H⋆, and the loss is
+masked to the first H⋆waypoints, so later waypoints receive
+no teacher supervision.
+Training Loop:
+We outline our training in Algorithm 1.
+The student drives K scenes in parallel in neural reconstruc-
+tions of recorded drives [38, 53], and the teacher is rolled
+out at every state visited by the student (Fig. 2). After these
+rollouts, Sour adds human pairs from a dataset D to make
+up a share f of all pairs (e.g., half of the pairs at f = 0.5,
+doubling the optimizer steps). The student takes one pass
+over all pairs and minimizes
+LPisco Sour(θ) = (1 −f) LPisco(θ) + f LBC(θ).
+(4)
+Algorithm 1 Pisco and Sour.
+Require: student πθ, teacher π⋆, scenes X, passes N, parallel
+scenes K, human data D, share f
+1: for n = 1, . . . , N do
+▷passes over X
+2:
+for each batch of K scenes of shuffled X do
+3:
+B ←∅
+4:
+for each scene of the batch, in parallel do
+5:
+s ←initial state of the scene
+6:
+while scene not finished do
+7:
+o ←O(s)
+▷neural rendering
+8:
+τ ⋆←UNROLL(π⋆, s, H⋆)
+▷teacher, Fig. 2
+9:
+B ←B ∪{(o, τ ⋆)}
+10:
+a ←CONTROL(πθ(o))
+▷student
+11:
+s ←P(s, a)
+12:
+end while
+13:
+end for
+14:
+B ←B ∪{
+f
+1−f |B| pairs (o, τE) ∼D}
+15:
+for each minibatch b ⊂B do
+16:
+update θ on P
+(o,τ)∈b ℓ(πθ(o), τ)
+17:
+end for
+18:
+end for
+19: end for
+In LBC, the human target supervises all H waypoints. The
+samples are then discarded, so the on-policy pairs of every
+update come from the current student. The updated student
+drives the next K scenes, for N passes over the complete
+training scene set X.
+Data Aggregation:
+As a variant, Pisco+ aggregates
+the teacher-labeled data over multiple rounds, as in DAg-
+ger [57]. In each of N rounds, the current student drives all
+training scenes in X, the teacher labels every visited state,
+and the student trains for one pass over the data of all rounds
+so far. Pisco+ Sour initializes the aggregated dataset with
+the human demonstrations of all training scenes. Over N
+rounds, Pisco+ Sour therefore uses the same student envi-
+ronment interactions and trains N times on every human
+demonstration, like Pisco Sour at f = 0.5.
+5. Experiments
+We first describe our experimental setup and compare Pisco
+Sour with other post-training strategies in closed-loop eval-
+uation (Section 5.1). We further compare different teachers
+(Section 5.2). Next, we study which behaviors the student
+inherits from the teacher and how human drives counter-
+act them (Section 5.3). Finally, we evaluate the students on
+other closed-loop benchmarks (Section 5.4).
+5.1. Closed-Loop Training
+Students: We post-train two students. (1) TransFuser [48]
+with three input cameras (front wide, cross left and right)
+with 68M parameters, pre-trained on PAI-AV [51] and
+nuPlan [31] recordings, following the training recipe of
+4
+
+
+[PDF page 5]
+py123d garage [18].
+TransFuser receives the current
+and 1 s old frames, together with route target points 40,
+60 and 80 m ahead, and predicts a 6.4 s trajectory with a
+flow-matching head. We train the whole network by de-
+fault. (2) FlashDrive [40] is an optimized variant of the 10B
+vision-language-action model Alpamayo 1.5 [66], with the
+VLM quantized to 4-bit weights and 8-bit activations for
+faster inference [42]. FlashDrive reads four frames of four
+PAI-AV cameras (front wide, front tele, cross left and right)
+and drives without a route condition. We post-train only the
+2.3B flow-matching head and disable the reasoning trace for
+faster inference. Implementation details are provided in the
+supplementary material.
+Baselines:
+We compare against two post-training strate-
+gies.
+(1) Supervised fine-tuning (SFT) trains on the re-
+rendered human drives of the training scenes for 4 epochs,
+to measure the real-to-sim gap of each student.
+(2)
+RoaD [22] samples 64 trajectories from the student at each
+step, executes the one closest to the human log over the
+first 2 s (with recovery trajectories at >3 m deviation), and
+trains on the executed 6.4 s trajectories. We post-train each
+student with both variants of our method from Section 4.2,
+Pisco and Pisco+, each with and without Sour. All closed-
+loop methods train for N = 4 passes over the training
+scenes, i.e., 1.4M environment steps vs. 1B for the teacher.
+We further evaluate public model releases of VaVAM [2],
+Qwen-Drive 1.0 [74] and Alpamayo 2 Super [52] as refer-
+ences on the validation set.
+Benchmark & Metrics: We evaluate in AlpaSim [50] on
+the official Val441 set, which includes 441 NuRec recon-
+structions [53] of 20 s duration each. All methods post-
+train on the 1,761 NuRec training scenes, which share no
+clips with Val441. AlpaSim assigns each scene v a score
+σv. A scene fails on an at-fault collision, an off-road event,
+or a lateral corridor deviation of more than 4 m from the
+recorded path. Since the other agents are non-reactive, only
+front and lateral collisions count as at fault. With ρv the
+progress along the recorded path relative to the log, the
+scene score is
+σv =
+(
+0
+if scene v fails,
+min
+ρv/0.8, 1
+
+otherwise,
+∈[0, 1]
+(5)
+so progress counts fully from 80 % on. We further report
+the distance driven per at-fault collision or off-road event
+(km/inf.), which normalizes these failures by the distance
+driven, the share of scenes with each failure type (at-fault
+collisions, off-road, corridor), and the mean progress.
+Results:
+In Table 1, we compare both students post-
+trained with Pisco with and without aggregation or adding
+Sour, against the baselines and reference models.
+Both
+pre-trained students already outperform the strongest ref-
+erence model, Alpamayo 2 Super (59.3 and 69.9 vs. 53.0 %
+Closed-loop
+ADE2s
+Method
+Score
+↑
+km/inf.
+↑
+Coll.
+↓
+Offr.
+↓
+Corr.
+↓
+Prog.
+↑
+NuRec
+↓
+Real
+↓
+VaVAM [2]
+6.9
+0.08 17.2 37.0 44.0
+32.1
+–
+–
+Qwen-Drive 1.0 [74]
+22.1
+0.19 15.9 22.2 21.3
+39.0
+–
+–
+Alpa. 2 Super [52]
+53.0
+0.84
+5.2 12.2 26.5
+73.8
+–
+–
+TransFuser [48]
+69.9
+1.70
+4.5
+5.0
+1.8
+70.1
+0.34 0.26
+SFT
+82.1
+2.40
+2.7
+4.8
+3.6
+83.0
+0.28 0.26
+RoaD [22]
+77.4
+1.70
+4.1
+5.9
+2.0
+77.8
+0.31 0.26
+Pisco
+83.8
+2.08
+4.5
+3.9
+3.6
+85.0
+0.59 0.56
+Pisco+
+85.7
+2.71
+2.5
+4.1
+4.1
+86.7
+0.44 0.42
+Pisco Sour
+86.9
+3.11
+3.2
+2.7
+3.2
+87.7
+0.35 0.34
+Pisco+ Sour
+86.3
+2.86
+3.9
+2.5
+3.9
+87.5
+0.35 0.34
+FlashDrive [40]
+59.3
+0.88
+5.4 13.4 20.0
+80.4
+0.22 0.18
+SFT
+60.4
+0.77
+2.5 16.8 15.6
+75.1
+0.16 0.15
+RoaD [22]
+68.7
+1.41
+3.2
+9.3 15.6
+82.9
+0.20 0.18
+Pisco
+79.5
+4.05
+2.3
+2.3 13.6
+86.2
+0.41 0.36
+Pisco+
+81.6
+5.95
+1.4
+1.8 12.9
+87.7
+0.39 0.35
+Pisco Sour
+83.5
+5.58
+0.7
+2.7 11.6
+88.8
+0.23 0.21
+Pisco+ Sour
+81.9
+4.32
+2.0
+2.5 12.2
+89.3
+0.25 0.21
+Table 1. Closed-loop results in AlpaSim (Val441). The Flash-
+Drive and TransFuser rows show the base models. Pisco: on-
+policy distillation, Pisco+: with data aggregation as in DAg-
+ger [57]. Score, at-fault collisions (Coll.), off-road (Offr.), corridor
+exits (Corr.) and progress (Prog.) in %; ADE2s to the human drive
+in m, on NuRec renders and recorded PAI-AV frames.
+score). Our two base students have different failure modes,
+e.g., TransFuser goes off-road less than FlashDrive (5.0 vs.
+13.4 %). Models such as TransFuser with target point inputs
+often learn to bias their trajectories towards the navigation
+coordinates [28], with the side effect of lower off-road rates.
+Without target points, the base TransFuser leaves the road
+and the route corridor more often (see supplementary ma-
+terial). The base TransFuser, however, has low progress
+in comparison (70.1 vs. 80.4 %).
+SFT mostly raises the
+progress of TransFuser (70.1 to 83.0 %), while the off-road
+rate stays similar. Since the other actors replay the log, a
+standing ego vehicle can be hit from the front or side, which
+counts as at fault. SFT keeps pace with the log progress
+and avoids most of these collisions (4.5 to 2.7 %, see sup-
+plementary material). In contrast, FlashDrive shows less
+improvement from SFT with lower collision rates but an
+increase in off-road events.
+Since closed-loop strategies
+also train on rendered data, adapting to the simulator is part
+of why such methods can improve in AlpaSim. However,
+SFT does not resolve all failure modes (e.g., collisions), and
+FlashDrive barely benefits from SFT at all.
+Closed-loop training with RoaD improves the score of
+FlashDrive from 59.3 to 68.7 % and reduces off-road events
+from 13.4 to 9.3 %. This indicates that training on the stu-
+dent’s own state distribution can improve recovery behavior.
+For TransFuser, RoaD raises the score from 69.9 to 77.4 %,
+below SFT. With target points as input, we find that the tra-
+jectory distribution of TransFuser is less diverse, which lim-
+5
+
+
+[PDF page 6]
+Score 5%
+TransFuser
+t = 0 s
+0 km/h
+waits at red
+t = 2 s
+0 km/h
+t = 6 s
+2 km/h
+starts on green
+t = 10 s
+0 km/h
+stationary
+Score 100%
++ Pisco
+2 km/h
+16 km/h
+runs red light
+33 km/h
+37 km/h
+Score 100%
++ Pisco Sour
+0 km/h
+waits at red
+0 km/h
+7 km/h
+starts on green
+27 km/h
+Figure 3. Pisco vs. Pisco Sour. Closed-loop TransFuser rollouts in AlpaSim (plan in green with car-width polygon). The base TransFuser
+waits at the red light but barely moves on green and becomes stationary (score 5%). The teacher of Pisco nudges the student towards
+progress but cannot perceive traffic lights, so the distilled policy runs the red light and still scores 100%, since the AlpaSim score does not
+consider traffic lights. With human data mixed in, Pisco Sour waits at the red light and starts on green, also receiving a 100% score.
+its RoaD in selecting suitable candidate target trajectories.
+In contrast to SFT and RoaD, supervision from our
+teacher improves both students considerably.
+The effect
+is largest for FlashDrive, where Pisco raises the score
+from 59.3 to 79.5 % and decreases off-road events (13.4
+to 2.3 %). For TransFuser, the improvement stems mainly
+from higher progress (70.1 to 85.0 %), whereas the collision
+rate remains similar to the base model (i.e., 4.5 %). Aggre-
+gating the data of all previous rounds improves both stu-
+dents further: Pisco+ reaches scores of 81.6 and 85.7 % and
+increases the distance per infraction to 5.95 and 2.71 km. As
+Pisco+ trains largely on states visited in earlier iterations,
+the higher scores suggest that restricting supervision to the
+current policy is not advantageous in our setting. However,
+Pisco+ processes 2.5× the gradient samples of Pisco, which
+makes training more expensive.
+We obtain the strongest students by adding human super-
+vision with Sour. Both students progress further and collide
+less than with Pisco alone. Part of this gain could come
+from more updates, as Sour processes about 2× the gradi-
+ent samples of Pisco at f = 0.5. Pisco+, however, trains on
+even more samples (2.5×) and does not exceed the score of
+Pisco Sour for either student. Adding Sour to Pisco+ raises
+the progress but barely the score, and Pisco+ Sour does not
+improve over Pisco Sour.
+Teacher and human supervision have complementary ef-
+fects, which we analyze further in Section 5.3. The open-
+loop ADE indicates that the students keep the human behav-
+ior with Sour. Pisco moves the plans of both students away
+from the human drive (0.22 to 0.41 m for FlashDrive and
+Method
+Score↑km/inf.↑Coll.↓Offr.↓Corr.↓Prog.↑
+TransFuser
+69.9
+1.70
+4.5
+5.0
+1.8
+70.1
+SFT
+82.1
+2.40
+2.7
+4.8
+3.6
+83.0
+PufferDrive [12]
+87.7
+6.52
+0.9
+1.8
+4.3
+85.7
+Pisco
+83.4
+1.88
+3.4
+5.7
+2.7
+84.4
+Pisco+
+83.6
+2.30
+3.2
+4.5
+4.5
+85.3
+Pisco Sour
+83.4
+2.11
+4.1
+4.5
+4.5
+86.7
+Pisco+ Sour
+83.8
+2.36
+3.4
+4.3
+5.0
+86.9
+CaRL [29]
+87.1
+3.44
+4.1
+1.4
+3.9
+88.8
+Pisco
+82.3
+2.04
+2.9
+5.2
+2.9
+83.2
+Pisco+
+84.8
+2.33
+3.6
+3.9
+3.2
+85.7
+Pisco Sour
+86.0
+2.50
+2.9
+4.3
+2.5
+86.6
+Pisco+ Sour
+86.7
+3.20
+2.3
+3.4
+3.4
+87.2
+Sem. Camera (ours)
+89.9
+6.50
+1.4
+1.6
+3.9
+90.2
+Pisco
+83.8
+2.08
+4.5
+3.9
+3.6
+85.0
+Pisco+
+85.7
+2.71
+2.5
+4.1
+4.1
+86.7
+Pisco Sour
+86.9
+3.11
+3.2
+2.7
+3.2
+87.7
+Pisco+ Sour
+86.3
+2.86
+3.9
+2.5
+3.9
+87.5
+Table 2. Choice of teacher. Each privileged teacher drives by a
+2-second trajectory unroll; the indented rows below it are Trans-
+Fuser post-trained from that teacher. Columns as in Table 1.
+0.34 to 0.59 m for TransFuser). With Sour, the plans stay
+as close to the human as those of the pre-trained students,
+with and without aggregation, and with the same trend on
+the real PAI-AV frames. With more updates but without hu-
+man data, the plans of Pisco+ remain far from the human
+drive (0.39 and 0.44 m).
+5.2. Teacher Comparison
+We compare our semantic camera teacher from Section 4.1
+with two other teachers.
+(1) PufferDrive [12] is trained
+6
+
+
+[PDF page 7]
+0
+25
+50
+75
+70
+80
+90
+AlpaSim score (%) "
+0
+25
+50
+75
+0
+20
+40
+60
+80
+Red lights run (%) #
+0
+25
+50
+75
+0
+10
+20
+30
+Tailgating (%) #
+0
+25
+50
+75
+0
+1
+2
+3
+4
+5
+Path drift (m) #
+0
+25
+50
+75
+75
+80
+85
+90
+Comfort (%) "
+Human share f of training samples (%)
+Pisco (0%)
+NuRec (re-rendered)
+PAI-AV (real camera)
+PAI-AV, frozen
+RL teacher
+Base (pretrained)
+SFT (NuRec)
+Human (log)
+Figure 4. Human mixing. Closed-loop metrics of TransFuser over the human share f of training samples, for re-rendered NuRec drives
+and recorded PAI-AV camera logs with a trainable or frozen backbone. At f = 0, the student trains on teacher targets only (Pisco).
+by self-play in procedurally generated traffic on 128 trans-
+formed variants of the eight CARLA towns [19], for 15.6B
+agent steps. PufferDrive observes vectorized lanes, road
+boundaries, other agents and traffic controls, and drives to-
+wards goal points along the route.
+(2) CaRL [29] takes
+a 256×256 bird’s-eye-view raster as input, at a resolu-
+tion of 0.5 m per pixel. We train CaRL with the same re-
+ward, scenes, and number of environment steps (1B) as our
+teacher. For each teacher, we post-train TransFuser with
+Pisco and Pisco+, each with and without Sour, as in Sec-
+tion 5.1. We evaluate the teachers in the same closed-loop
+setting as the students. As for the distillation targets, each
+teacher drives by unrolling a 2 s trajectory in co-simulation,
+which the controller then follows. During the unroll, the
+other agents are replayed from the log, so the teacher sees
+their future motion.
+Results: All privileged teachers have higher performance
+than the students in Table 2. Our semantic camera teacher
+achieves the highest score (89.9 %) and progress (90.2 %).
+PufferDrive, trained only with self-play, reaches 87.7 %
+and collides least (0.9 %), but progresses less (85.7 %), as
+PufferDrive often stops behind parked vehicles. The raster
+of CaRL is coarse and reaches only 78 m ahead, leading to
+a higher collision rate (4.1 % vs. 1.4 % for our teacher), es-
+pecially at high speeds and in tight maneuvers.
+The TransFuser students reach 82.3 to 83.8 % with Pisco
+and 83.6 to 85.7 % with Pisco+. With Pisco alone, the stu-
+dents score only slightly above SFT (82.1 %), which also
+adapts TransFuser to the rendered scenes.
+Adding Sour
+raises the score again for the semantic camera teacher and
+CaRL (to 86.9 and 86.0 %), whereas the PufferDrive stu-
+dent remains at 83.4 %. Interestingly, all students of CaRL
+collide less than the teacher itself (2.3 to 3.6 vs. 4.1 %). The
+students keep part of the larger following distances learned
+in pre-training and avoid most of CaRL’s collisions.
+While our semantic camera teacher performs best in
+three of the four distillation settings, we do not find that the
+camera perspective makes the teacher easier to distill. The
+gap between our teacher and student remains substantial
+(89.9 vs. 83.8 %). As all three teachers create targets with
+knowledge of the future motion of other agents, there re-
+mains a fundamental asymmetry between the student’s and
+teacher’s inputs, even when their perspective is aligned.
+5.3. Blending Human Demonstrations
+Our teacher has limitations, as both the observation and
+the reward function are computed from scene annotations.
+These annotations can be incomplete, e.g., NuRec does not
+provide traffic-light states, and a reward on these annota-
+tions has to weigh all intended behaviors against each other,
+e.g., safety against progress and comfort. We next study
+how blending in human demonstrations can prevent the stu-
+dent from imitating undesired behavior of the teacher.
+We post-train TransFuser with Pisco Sour at human
+shares f ∈{0.25, 0.5, 0.75}, where f = 0 corresponds to
+Pisco. We compare two sources of human drives: NuRec re-
+renderings of the human drives in the 1,761 training scenes,
+which match the appearance of the simulation, and the
+recorded camera frames of 150k PAI-AV training clips [51]
+used during pre-training. For PAI-AV mixing, we addition-
+ally freeze the backbone and train only the planning decoder
+(15.5M of the 68M parameters), which limits the model’s
+capacity to distinguish rendered from real data and overfit
+to specific behaviors for each. All other experiments use
+f = 0.5, which we fixed before this study.
+Metrics: We use the recorded human drive of each scene
+as the reference to infer traffic-rule compliance and the fol-
+lowing metrics. Red lights: If the log vehicle waits at a
+traffic-light stop line without a vehicle in front, we treat the
+light as red (35 scenes). The policy runs the light if the
+policy crosses the line while the log vehicle brakes for or
+waits at the line. We provide thresholds and visualizations
+of the events in the supplementary material. Tailgating: The
+policy tailgates if the policy keeps a time headway (in sec-
+onds) to the lead vehicle below 0.7× that of the log vehicle
+(181 scenes). Path drift: Mean distance of the policy from
+the path of the log vehicle. Comfort: Share of comfortable
+scenes under the nuPlan comfort metric [31], with thresh-
+olds for acceleration, jerk, yaw rate and yaw acceleration.
+7
+
+
+[PDF page 8]
+HD-Score ↑
+Method
+Avg.
+E
+M
+H
+X
+RC ↑
+C ↑
+VAD [30]
+13.4
+36.3
+9.5
+8.0
+11.5
+31.4
+–
+LTF [8]
+23.7
+58.9
+18.0
+9.8
+25.9
+38.9
+–
+UniAD [26]
+32.7
+64.9
+45.8
+20.6
+6.6
+45.9
+–
+DrivoR [36]
+35.7
+73.3
+34.6
+18.8
+32.5
+49.8
+–
+DrivoR-Scale [36]
+38.1
+64.8
+50.3
+16.8
+25.8
+46.4
+–
+Gigapixel [58]
+38.5
+67.4
+51.9
+19.1
+21.6
+50.1
+–
+DriveZero [25]
+39.4
+78.5
+47.2
+16.0
+28.7
+53.9
+–
+DriveZero-Scale [25]
+46.6
+81.9
+60.5
+24.7
+27.6
+54.5
+–
+TransFuser [48]
+30.8
+52.1
+46.5
+19.3
+6.6
+37.4
+99.9
+Pisco
+42.5
+76.1
+50.8
+24.3
+29.0
+58.6
+94.0
+Pisco Sour
+40.4
+77.1
+46.7
+28.6
+21.8
+53.4
+97.6
+Table 3. Closed-loop results on HUGSIM [73]. HD-Score on
+easy (E), medium (M), hard (H) and extreme (X) scenarios, route
+completion (RC) and comfort (C). Results with the same protocol
+are taken from [25, 36, 58].
+Results: Fig. 4 shows that students trained only with Pisco
+inherit the limitations of the teacher. At f = 0, Trans-
+Fuser runs 63 % of the red lights and tailgates in 24 % of
+the scenes, similar to the RL teacher (74 % and 30 %). The
+base and SFT models rarely run red lights (3 and 9 %) or
+tailgate (11 and 8 %). Adding Sour with re-rendered human
+demonstrations reduces these deviations as the human share
+grows. From f = 0 to f = 0.75, red-light violations fall
+from 63 to 26 %, tailgating from 24 to 14 %, and path drift
+from 4.4 to 2.2 m. Sour also improves comfort from 84 to
+90 % already at f = 0.25. The AlpaSim score stays above
+Pisco and SFT, varying little with f (84.9 to 86.9 %).
+Sour with real camera logs helps only partially. With
+PAI-AV drives, red-light violations drop only at f = 0.25
+(40 %) and rise again to 66 % at f = 0.75, while tailgating
+(28 to 30 %) and path drift (3.9 to 4.6 m) show no improve-
+ment over Pisco. We expect that the student distinguishes
+real from rendered observations and imitates either the hu-
+man demonstrator or the teacher accordingly. Freezing the
+backbone when mixing real PAI-AV behaves similarly to
+Sour on rendered NuRec data. The score, however, is lower
+(84.6 vs. 86.9 % at f = 0.5), since the frozen backbone
+cannot adapt to the simulator and closed-loop states of the
+student. Moreover, prior research suggests that even frozen
+image encoders can identify the source dataset of an im-
+age [46], so freezing cannot ensure that the student treats
+real and rendered images alike. Human mixing is effective,
+as we show with rendered data, but Sour with real data re-
+mains challenging due to the visual sim-to-real gap.
+5.4. Cross-Benchmark Evaluation
+We complement our AlpaSim evaluation with two further
+closed-loop benchmarks. (1) HUGSIM [73] contains the
+345 pre-challenge scenarios of nuScenes [4], PandaSet [67],
+KITTI-360 [44] and Waymo [61] in four difficulty levels.
+We report the HD-Score, route completion (RC) and com-
+Non-reactive
+Reactive
+Method
+RDS ↑
+SDC ↑
+C ↑
+RDS ↑
+SDC ↑
+C ↑
+LTF [8]
+20.1
+95
+96
+23.0
+93
+93
+ReCogDrive [68]
+21.5
+83
+98
+26.3
+84
+98
+DiffusionDrive [43]
+35.9
+100
+99
+41.0
+100
+99
+DrivoR [36]
+36.5
+90
+60
+41.4
+89
+64
+SafeDrive [34]
+44.4
+82
+44
+48.9
+79
+49
+SafeDrive + filter [34]
+54.4
+96
+100
+56.1
+96
+100
+TransFuser [48]
+46.6
+99
+75
+50.7
+97
+84
+Pisco
+59.8
+90
+40
+58.2
+92
+34
+Pisco Sour
+59.6
+96
+64
+64.1
+98
+56
+Table 4. Closed-loop results on Odyssey [35]. Route driving
+score (RDS), SD-route compliance (SDC) and comfort (C) in non-
+reactive and reactive traffic. Baseline results are taken from [35].
+fort (C). The HD-Score combines the route completion with
+averaged scores for no collisions, drivable area compliance,
+time to collision and comfort. (2) Odyssey [35] contains
+100 nuPlan test scenes in non-reactive and reactive traffic.
+The route driving score (RDS) combines the route comple-
+tion with penalties for collisions, off-road driving and traffic
+violations. We further report the share of episodes that stay
+on the route (SDC) and the share of comfortable episodes
+(C). For this evaluation, we post-train TransFuser on the
+NuRec scenes and 12,134 additional nuPlan training scenes
+of 8 s duration, rendered with MTGS [38], and Sour mixes
+in the recorded camera logs of the PAI-AV and nuPlan train-
+ing splits, none of which overlap with Odyssey.
+Results:
+Pisco improves the base model on both bench-
+marks. On HUGSIM (Table 3), Pisco raises the HD-Score
+of TransFuser from 30.8 to 42.5 and Pisco Sour to 40.4, sec-
+ond only to DriveZero-Scale (46.6). On Odyssey (Table 4),
+Pisco and Pisco Sour reach the highest RDS of all methods
+(59.8 and 59.6 non-reactive, 58.2 and 64.1 reactive), above
+SafeDrive with test-time safety filtering (54.4 and 56.1).
+In reactive traffic of Odyssey, the gain of Pisco Sour over
+Pisco comes from fewer collisions and better route compli-
+ance. On both benchmarks, Sour keeps the score of Pisco
+and drives more comfortably (94.0 to 97.6 on HUGSIM, 40
+to 64 % comfortable episodes on Odyssey). Without train-
+ing on additional nuPlan scenes, the gains are smaller, espe-
+cially on Odyssey, whose simulations come from the nuPlan
+test split (see supplementary material).
+6. Conclusion
+We present Pisco Sour, a post-training recipe for end-to-
+end driving. Pisco distills a privileged RL teacher into the
+student, while Sour mixes human demonstrations into the
+distillation. The same recipe improves a 68M-parameter
+TransFuser and the 10B-parameter FlashDrive, achieving a
+new state of the art in AlpaSim. Pisco Sour with additional
+nuPlan scenes also improves TransFuser on HUGSIM and
+Odyssey. Our experiments show that the student inherits the
+8
+
+
+[PDF page 9]
+limitations of the teacher with Pisco alone, and that human
+demonstrations through Sour can counteract these limita-
+tions while keeping the achieved improvements.
+Limitations:
+In our experiments, the teacher unroll in
+Pisco supervises only the first 2 s of the student’s 6.4 s long
+output trajectories, with longer horizon distillation necessi-
+tating additional computational overhead. It also introduces
+an asymmetry between the teacher and student, wherein the
+teacher observes the scene’s logged future. Distilling in the
+action space of the teacher would avoid the unroll, but re-
+stricts the approach to students that output the same low-
+dimensional actions, which is uncommon for existing end-
+to-end models. We leave these explorations to future work.
+LLM Usage Statement
+We used Claude (Anthropic) and Codex (OpenAI) as coding
+assistants to write and debug training, evaluation and anal-
+ysis code, to write scripts and monitor experiments, and to
+write plotting scripts for figures and tables. We also used
+Claude to draft and edit parts of the text and to check gram-
+mar. The authors designed the method and experiments, re-
+viewed the code, verified all results and text, and selected all
+citations. The authors take full responsibility for the content
+of this paper.
+References
+[1] Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Piotr
+Stanczyk, Sabela Ramos Garea, Matthieu Geist, and Olivier
+Bachem. On-policy distillation of language models: Learn-
+ing from self-generated mistakes. In Proc. of the Interna-
+tional Conf. on Learning Representations (ICLR), 2024. 2,
+4
+[2] Florent Bartoccioni, Elias Ramzi, Victor Besnier, Shashanka
+Venkataramanan, Tuan-Hung Vu, Yihong Xu, Loick Cham-
+bon, Spyros Gidaris, Serkan Odabas, David Hurych, et al.
+Vavim and vavam: Autonomous driving through video gen-
+erative modeling. arXiv.org, 2025. 5
+[3] Mariusz Bojarski, Davide Del Testa, Daniel Dworakowski,
+Bernhard Firner, Beat Flepp, Prasoon Goyal, Lawrence D.
+Jackel, Mathew Monfort, Urs Muller, Jiakai Zhang, Xin
+Zhang, Jake Zhao, and Karol Zieba. End to end learning
+for self-driving cars. arXiv.org, 1604.07316, 2016. 2
+[4] Holger Caesar, Varun Bankiti, Alex H Lang, Sourabh Vora,
+Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Gi-
+ancarlo Baldan, and Oscar Beijbom.
+nuscenes: A multi-
+modal dataset for autonomous driving. In Proc. IEEE Conf.
+on Computer Vision and Pattern Recognition (CVPR), 2020.
+8
+[5] Dian Chen, Brady Zhou, Vladlen Koltun, and Philipp
+Kr¨ahenb¨uhl. Learning by cheating. In Proc. Conf. on Robot
+Learning (CoRL), 2019. 2, 3
+[6] Li Chen, Penghao Wu, Kashyap Chitta, Bernhard Jaeger, An-
+dreas Geiger, and Hongyang Li.
+End-to-end autonomous
+driving: Challenges and frontiers. IEEE Trans. on Pattern
+Analysis and Machine Intelligence (PAMI), 2024. 1
+[7] Ziyu Chen, Jiawei Yang, Jiahui Huang, Riccardo de Lutio,
+Janick Martinez Esturo, Boris Ivanovic, Or Litany, Zan Go-
+jcic, Sanja Fidler, Marco Pavone, et al. Omnire: Omni ur-
+ban scene reconstruction. Proc. of the International Conf. on
+Learning Representations (ICLR), 2025. 1
+[8] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao Yu,
+Katrin Renz, and Andreas Geiger.
+Transfuser: Imitation
+with transformer-based sensor fusion for autonomous driv-
+ing. IEEE Trans. on Pattern Analysis and Machine Intelli-
+gence (PAMI), 2023. 1, 2, 3, 4, 8
+[9] Felipe Codevilla, Matthias M¨uller, Antonio L´opez, Vladlen
+Koltun, and Alexey Dosovitskiy.
+End-to-end driving via
+conditional imitation learning. In Proc. IEEE International
+Conf. on Robotics and Automation (ICRA), 2018. 1
+[10] Felipe Codevilla, Eder Santana, Antonio M. L´opez, and
+Adrien Gaidon.
+Exploring the limitations of behavior
+cloning for autonomous driving. In Proc. of the IEEE In-
+ternational Conf. on Computer Vision (ICCV), 2019. 1, 3
+[11] Daphne Cornelisse and Eugene Vinitsky. Human-compatible
+driving partners through data-regularized self-play reinforce-
+ment learning. Reinforcement Learning Journal (RLJ), 2024.
+2
+[12] Daphne Cornelisse, Spencer Cheng, Pragnay Mandavilli, Ju-
+lian Hunt, Kevin Joseph, Wa¨el Doulazmi, Valentin Charraut,
+Aditya Gupta, Joseph Suarez, and Eugene Vinitsky. Puffer-
+Drive: A fast and friendly driving simulator for training and
+evaluating RL agents, 2026. 2, 6
+[13] Daphne Cornelisse,
+Julian Hunt,
+Zixu Zhang,
+Wa¨el
+Doulazmi, Kevin Joseph, Jaime Fern´andez Fisac, and Eu-
+gene Vinitsky.
+Human-like autonomy emerges from self-
+play and a pinch of human data. Proc. Conf. on Robot Learn-
+ing (CoRL), 2026. 2
+[14] Marco Cusumano-Towner, David Hafner, Alex Hertzberg,
+Brody Huval, Aleksei Petrenko, Eugene Vinitsky, Erik Wij-
+mans, Taylor Killian, Stuart Bowers, Ozan Sener, et al. Ro-
+bust autonomy emerges from self-play. Proc. of the Inter-
+national Conf. on Machine learning (ICML), 2025. 1, 2, 3,
+4
+[15] Damiano Da Col, Maximilian Igl, Peter Karkus, Kashyap
+Chitta, Boris Ivanovic, Marco Pavone, Konrad Schindler,
+and Christos Sakaridis.
+Opted: On-policy fine-tuning for
+end-to-end driving using a render-free teacher.
+arXiv.org,
+2026. 2, 3
+[16] Daniel Dauner, Marcel Hallgarten, Andreas Geiger, and
+Kashyap Chitta. Parting with misconceptions about learning-
+based vehicle motion planning.
+In Proc. Conf. on Robot
+Learning (CoRL), 2023. 1
+[17] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo
+Weng, Zhiyu Huang, Zetong Yang, Hongyang Li, Igor
+Gilitschenski, Boris Ivanovic, Marco Pavone, et al. Navsim:
+Data-driven non-reactive autonomous vehicle simulation and
+benchmarking. Advances in Neural Information Processing
+Systems (NeurIPS), 2024. 4
+[18] Daniel Dauner, Valentin Charraut, Bastian Berle, Tianyu
+Li, Long Nguyen, Jiabao Wang, Changhui Jing, Maximil-
+ian Igl, Holger Caesar, Boris Ivanovic, Andreas Geiger, and
+9
+
+
+[PDF page 10]
+Kashyap Chitta. 123d: Unifying multi-modal autonomous
+driving data at scale. arXiv.org, 2026. 5
+[19] Alexey Dosovitskiy, German Ros, Felipe Codevilla, Antonio
+Lopez, and Vladlen Koltun. CARLA: An open urban driving
+simulator. In Proc. Conf. on Robot Learning (CoRL), 2017.
+2, 7
+[20] Lan Feng, Yang Gao, Eloi Zablocki, Quanyi Li, Wuyang
+Li, Sichao Liu, Matthieu Cord, and Alexandre Alahi. Rap:
+3d rasterization augmented end-to-end planning. In Proc. of
+the International Conf. on Learning Representations (ICLR),
+2026. 2
+[21] Hao Gao, Shaoyu Chen, Bo Jiang, Bencheng Liao, Yiang
+Shi, Xiaoyang Guo, and Yuechuan Pu. Rad: Training an end-
+to-end driving policy via large-scale 3dgs-based reinforce-
+ment learning. In Advances in Neural Information Process-
+ing Systems (NeurIPS), 2025. 2
+[22] Guillermo Garcia-Cobo, Maximilian Igl, Peter Karkus, Zhe-
+jun Zhang, Michael Watson, Yuxiao Chen, Boris Ivanovic,
+and Marco Pavone. Road: Rollouts as demonstrations for
+closed-loop supervised fine-tuning of autonomous driving
+policies. In Proc. IEEE Conf. on Computer Vision and Pat-
+tern Recognition (CVPR), 2026. 2, 5
+[23] Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. Minillm:
+On-policy distillation of large language models.
+Proc. of
+the International Conf. on Learning Representations (ICLR),
+2024. 4
+[24] Cole Gulino, Justin Fu, Wenjie Luo, George Tucker, Eli
+Bronstein, Yiren Lu, Jean Harb, Xinlei Pan, Yan Wang, Xi-
+angyu Chen, et al. Waymax: An accelerated, data-driven
+simulator for large-scale autonomous driving research. Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+2023. 2
+[25] Hao He, Chengcheng Hu, Zirun Su, Heng Zhang, Haisong
+Liu, Jinke Li, Haochen Tian, Zhenwei Shen, Hongyang Li,
+Zhichao Li, et al.
+Drivezero: End-to-end driving beyond
+human demonstrations. arXiv.org, 2026. 2, 8
+[26] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+Wang, et al. Planning-oriented autonomous driving. In Proc.
+IEEE Conf. on Computer Vision and Pattern Recognition
+(CVPR), 2023. 1, 2, 3, 4, 8
+[27] Bernhard Jaeger and Andreas Geiger. An invitation to deep
+reinforcement learning.
+Foundations and Trends in Opti-
+mization, 2024. 1, 3
+[28] Bernhard Jaeger, Kashyap Chitta, and Andreas Geiger. Hid-
+den biases of end-to-end driving models.
+In Proc. of the
+IEEE International Conf. on Computer Vision (ICCV), 2023.
+5
+[29] Bernhard Jaeger, Daniel Dauner, Jens Beißwenger, Simon
+Gerstenecker, Kashyap Chitta, and Andreas Geiger. Carl:
+Learning scalable planning policies with simple rewards.
+Proc. Conf. on Robot Learning (CoRL), 2025. 1, 2, 3, 4,
+6, 7
+[30] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie
+Chen, Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang,
+and Xinggang Wang. Vad: Vectorized scene representation
+for efficient autonomous driving. Proc. of the IEEE Interna-
+tional Conf. on Computer Vision (ICCV), 2023. 8
+[31] Napat Karnchanachari, Dimitris Geromichalos, Kok Seang
+Tan, Nanxiang Li, Christopher Eriksen, Shakiba Yaghoubi,
+Noushin Mehdipour, Gianmarco Bernasconi, Whye Kit
+Fong, Yiluan Guo, et al. Towards learning-based planning:
+The nuplan benchmark for real-world autonomous driving.
+In Proc. IEEE International Conf. on Robotics and Automa-
+tion (ICRA), 2024. 3, 4, 7
+[32] Saman Kazemkhani, Aarav Pandya, Daphne Cornelisse,
+Brennan Shacklett, and Eugene Vinitsky. Gpudrive: Data-
+driven, multi-agent driving simulation at 1 million fps. In
+Proc. of the International Conf. on Learning Representations
+(ICLR), 2025. 2
+[33] Bernhard Kerbl, Georgios Kopanas, Thomas Leimk¨uhler,
+George Drettakis, et al. 3d gaussian splatting for real-time
+radiance field rendering. ACM Trans. Graph., 2023. 1
+[34] Jungho Kim, Jiyong Oh, Seunghoon Yu, Hongjae Shin,
+Donghyuk Kwak, and Jun Won Choi.
+Safedrive: Fine-
+grained safety reasoning for end-to-end driving in a sparse
+world. In Proc. IEEE Conf. on Computer Vision and Pattern
+Recognition (CVPR), 2026. 8
+[35] Jungho Kim, Hongjae Shin, Seunghoon Yu, Heecheol Yoo,
+Myeongjun Kim, Jiyong Oh, Donghyuk Kwak, Seunghyeop
+Nam, Haesung Oh, Hyunju Kim, et al. Odyssey: A closed-
+loop benchmark for long-horizon real-world driving with ex-
+plicit navigation routes. arXiv.org, 2026. 8
+[36] Ellington Kirby, Alexandre Boulch, Yihong Xu, Yuan Yin,
+Gilles Puy, ´Eloi Zablocki, Andrei Bursuc, Spyros Gidaris,
+Renaud Marlet, Florent Bartoccioni, et al. Driving on regis-
+ters. In Proc. IEEE Conf. on Computer Vision and Pattern
+Recognition (CVPR), 2026. 2, 4, 8
+[37] W Bradley Knox, Alessandro Allievi, Holger Banzhaf, Fe-
+lix Schmitt, and Peter Stone. Reward (mis) design for au-
+tonomous driving. Artificial Intelligence, 2023. 2, 3
+[38] Tianyu Li, Yihang Qiu, Zhenhua Wu, Carl Lindstr¨om, Peng
+Su, Matthias Nießner, and Hongyang Li.
+Mtgs: Multi-
+traversal gaussian splatting. arXiv.org, 2025. 4, 8
+[39] Tianyu Li, Li Chen, Caojun Wang, Haochen Liu, Kashyap
+Chitta, Zhenjie Yang, Yuhang Lu, Naisheng Ye, Yihang Qiu,
+Yufei Wang, et al. World engine: Towards the era of post-
+training for autonomous driving. arXiv.org, 2026. 2
+[40] Zekai Li, Yihao Liang, Hongfei Zhang, Jian Chen, Yesheng
+Liang, and Zhijian Liu. FlashDrive: Flash Vision-Language-
+Action Inference for Autonomous Driving. In Proc. Conf. on
+Robot Learning (CoRL), 2026. 2, 3, 5
+[41] Xiaodan Liang, Tairui Wang, Luona Yang, and Eric P.
+Xing. CIRL: controllable imitative reinforcement learning
+for vision-based self-driving. In Proc. of the European Conf.
+on Computer Vision (ECCV), 2018. 2
+[42] Yesheng Liang, Haisheng Chen, Zihan Zhang, Song Han,
+and Zhijian Liu. ParoQuant: Pairwise Rotation Quantization
+for Efficient Reasoning LLM Inference. In Proc. of the Inter-
+national Conf. on Learning Representations (ICLR), 2026. 5
+[43] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng
+Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang,
+Qian Zhang, and Xinggang Wang.
+Diffusiondrive: Trun-
+cated diffusion model for end-to-end autonomous driving.
+Proc. IEEE Conf. on Computer Vision and Pattern Recog-
+nition (CVPR), 2025. 8
+10
+
+
+[PDF page 11]
+[44] Yiyi Liao, Jun Xie, and Andreas Geiger. Kitti-360: A novel
+dataset and benchmarks for urban scene understanding in 2d
+and 3d. IEEE Trans. on Pattern Analysis and Machine Intel-
+ligence (PAMI), 2022. 8
+[45] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxim-
+ilian Nickel, and Matthew Le. Flow matching for generative
+modeling. In Proc. of the International Conf. on Learning
+Representations (ICLR), 2023. 3
+[46] Zhuang Liu and Kaiming He. A decade’s battle on dataset
+bias: Are we there yet? In Proc. of the International Conf.
+on Learning Representations (ICLR), 2025. 8
+[47] Ben Mildenhall, Pratul P Srinivasan, Matthew Tancik,
+Jonathan T Barron, Ravi Ramamoorthi, and Ren Ng. NeRF:
+Representing scenes as neural radiance fields for view syn-
+thesis. In Proc. of the European Conf. on Computer Vision
+(ECCV), 2020. 1
+[48] Long Nguyen, Micha Fauth, Bernhard Jaeger, Daniel
+Dauner, Maximilian Igl, Andreas Geiger, and Kashyap
+Chitta. Lead: Minimizing learner-expert asymmetry in end-
+to-end driving. Proc. IEEE Conf. on Computer Vision and
+Pattern Recognition (CVPR), 2026. 2, 3, 4, 5, 8
+[49] Chaojun Ni, Guosheng Zhao, Xiaofeng Wang, Zheng Zhu,
+Wenkang Qin, Xinze Chen, Guanghong Jia, Guan Huang,
+and Wenjun Mei.
+Recondreamer-rl:
+Enhancing rein-
+forcement learning via diffusion-based scene reconstruction.
+Proc. of the European Conf. on Computer Vision (ECCV),
+2026. 2
+[50] NVIDIA. AlpaSim: A modular, lightweight, and data-driven
+research simulator for autonomous driving. https://github.
+com/NVlabs/alpasim, 2025. GitHub repository. 1, 3, 5
+[51] NVIDIA.
+PhysicalAI-Autonomous-Vehicles.
+https://
+huggingface.co/datasets/nvidia/PhysicalAI- Autonomous-
+Vehicles, 2025. Hugging Face dataset. 3, 4, 7
+[52] NVIDIA. Alpamayo2-Super. https://huggingface.co/nvidia/
+Alpamayo2-Super, 2026. Hugging Face model. 1, 5
+[53] NVIDIA. PhysicalAI-Autonomous-Vehicles-NuRec. https:
+//huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-
+Vehicles-NuRec, 2026. Hugging Face dataset. 3, 4, 5
+[54] Dean Pomerleau. ALVINN: an autonomous land vehicle in
+a neural network. In Advances in Neural Information Pro-
+cessing Systems (NIPS), 1988. 1
+[55] Aditya Prakash, Kashyap Chitta, and Andreas Geiger. Multi-
+modal fusion transformer for end-to-end autonomous driv-
+ing. In Proc. IEEE Conf. on Computer Vision and Pattern
+Recognition (CVPR), 2021. 2
+[56] St´ephane Ross and Drew Bagnell. Efficient reductions for
+imitation learning. In Conference on Artificial Intelligence
+and Statistics (AISTATS), 2010. 1, 3
+[57] St´ephane Ross, Geoffrey J. Gordon, and Drew Bagnell. A
+reduction of imitation learning and structured prediction to
+no-regret online learning. In Conference on Artificial Intelli-
+gence and Statistics (AISTATS), 2011. 2, 4, 5
+[58] Luke Rowe, Roger Girgis, Rodrigue de Schaetzen, Daphne
+Cornelisse, Alaap Grandhi, Felix Heide, Eugene Vinitsky,
+Christopher Pal, and Liam Paull. Scaling self-play for end-
+to-end driving. Proc. Conf. on Robot Learning (CoRL), 2026.
+2, 8
+[59] Andrei A Rusu, Sergio Gomez Colmenarejo, Caglar Gul-
+cehre, Guillaume Desjardins, James Kirkpatrick, Razvan
+Pascanu, Volodymyr Mnih, Koray Kavukcuoglu, and Raia
+Hadsell. Policy distillation. Proc. of the International Conf.
+on Learning Representations (ICLR), 2016. 4
+[60] John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Rad-
+ford, and Oleg Klimov. Proximal policy optimization algo-
+rithms. arXiv.org, 2017. 2, 3
+[61] Pei Sun, Henrik Kretzschmar, Xerxes Dotiwalla, Aurelien
+Chouard, Vijaysai Patnaik, Paul Tsui, James Guo, Yin Zhou,
+Yuning Chai, Benjamin Caine, et al. Scalability in perception
+for autonomous driving: Waymo open dataset. In Proc. IEEE
+Conf. on Computer Vision and Pattern Recognition (CVPR),
+2020. 8
+[62] Richard S Sutton and Andrew G Barto. Reinforcement learn-
+ing: An introduction. MIT press, Cambridge, 1998. 1, 3
+[63] Adam Tonderski, Carl Lindstr¨om, Georg Hess, William
+Ljungbergh, Lennart Svensson, and Christoffer Petersson.
+Neurad: Neural rendering for autonomous driving. In Proc.
+IEEE Conf. on Computer Vision and Pattern Recognition
+(CVPR), 2024. 1
+[64] Marin Toromanoff, Emilie Wirbel, and Fabien Moutarde.
+End-to-end model-free reinforcement learning for urban
+driving using implicit affordances. In Proc. IEEE Conf. on
+Computer Vision and Pattern Recognition (CVPR), 2020. 2
+[65] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszko-
+reit, Llion Jones, Aidan N. Gomez, Lukasz Kaiser, and Illia
+Polosukhin. Attention is all you need. In Advances in Neural
+Information Processing Systems (NIPS), pages 5998–6008,
+2017. 3
+[66] Yan Wang, Wenjie Luo, Junjie Bai, Yulong Cao, Tong Che,
+Ke Chen, Yuxiao Chen, Jenna Diamond, Yifan Ding, Wen-
+hao Ding, et al. Alpamayo-r1: Bridging reasoning and action
+prediction for generalizable autonomous driving in the long
+tail. arXiv.org, 2025. 1, 2, 3, 4, 5
+[67] Pengchuan Xiao, Zhenlei Shao, Steven Hao, Zishuo Zhang,
+Xiaolin Chai, Judy Jiao, Zesong Li, Jian Wu, Kai Sun, Kun
+Jiang, et al. Pandaset: Advanced sensor suite dataset for au-
+tonomous driving. In Proc. IEEE Conf. on Intelligent Trans-
+portation Systems (ITSC). IEEE, 2021. 8
+[68] Kaixin Xiong, Xiangyu Guo, Fang Li, Sixu Yan, Gangwei
+Xu, Lijun Zhou, Long Chen, Haiyang Sun, Bing Wang, Kun
+Ma, et al. Recogdrive: A reinforced cognitive framework for
+end-to-end autonomous driving. In Proc. of the International
+Conf. on Learning Representations (ICLR), 2026. 8
+[69] Zikang Xiong, Weixin Li, Zhouchonghao Wu, Akshay
+Rangesh, Saarth Bonde, Grantland Hall, Chen Tang, Yihan
+Hu, and Wei Zhan. Terratransfer: Learning end-to-end driv-
+ing policies without expert demonstrations. arXiv.org, 2026.
+2
+[70] Zhenjie Yang, Xiaosong Jia, Qifeng Li, Xue Yang, Maoqing
+Yao, and Junchi Yan. Raw2drive: Reinforcement learning
+with aligned world models for end-to-end autonomous driv-
+ing (in carla v2). Advances in Neural Information Processing
+Systems (NeurIPS), 2025. 2, 3
+[71] Yuan Yin, Elias Ramzi, Marc Lafon, Valentin Charraut, Vic-
+tor Bares, Yihong Xu, ´Eloi Zablocki, Alexandre Boulch,
+11
+
+
+[PDF page 12]
+Thibault Buhet, Andrei Bursuc, et al. Pictura: Perspective-
+view self-play at scale for driving. arXiv.org, 2026. 2, 3
+[72] Zhejun Zhang, Alexander Liniger, Dengxin Dai, Fisher Yu,
+and Luc Van Gool. End-to-end urban driving by imitating a
+reinforcement learning coach. In Proc. of the IEEE Interna-
+tional Conf. on Computer Vision (ICCV), 2021. 2, 3, 4
+[73] Hongyu Zhou, Longzhong Lin, Jiabao Wang, Yichong Lu,
+Dongfeng Bai, Bingbing Liu, Yue Wang, Andreas Geiger,
+and Yiyi Liao.
+Hugsim: A real-time, photo-realistic and
+closed-loop simulator for autonomous driving. IEEE Trans.
+on Pattern Analysis and Machine Intelligence (PAMI), 2025.
+1, 8
+[74] Xin Zhou, Zongchuang Zhao, Zhibo Yang, Mingsheng Li,
+Humen Zhong, Shuai Bai, Du Chu, Ruizhe Chen, Zhaohai
+Li, Jun Tang, et al. Qwen-drive-1.0: An initial step towards
+a vision-language foundation model for autonomous driving.
+arXiv.org, 2026. 1, 5
+12

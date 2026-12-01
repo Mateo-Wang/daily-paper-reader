@@ -1,0 +1,2748 @@
+
+[PDF page 1]
+Localizing and Fixing the Instability of Hadamard Rotations
+on 4-bit Vision Transformers
+Keshan Yang1
+Xiaowen Duan2
+Zelin Yang1
+Lijian Zhu3
+Zhonghua Peng4
+Hongliang Luo1
+Xing Wei1*
+1Xi’an Jiaotong University
+2The Chinese University of Hong Kong, Shenzhen
+3Shenzhen Heils Zhongcheng Technology Co., Ltd.
+4Shenzhen University
+yangkeshan@stu.xjtu.edu.cn, weixing@xjtu.edu.cn
+Abstract
+Hadamard rotations make 4-bit weights and activations
+(W4A4) practical for large language models, whose activa-
+tions tend to concentrate in a few outlier channels. How-
+ever, on some vision transformers, such as DINOv3, the
+unsigned Hadamard that these methods apply online loses
+much of the accuracy. We trace this loss to the GELU output
+entering the second MLP layer (fc2): its channel means do
+not cancel, so a full-width Hadamard collects each token’s
+channel sum into one coordinate that sets the quantization
+range. The same coordinate appears in GELU and ReLU
+language models and is absent in SwiGLU models. Ran-
+dom signs remove it but cost a separate pass at fc2. We in-
+stead propose a grouped Hadamard (GH) that rotates the
+fc2 input in groups of 64 channels.
+GH bounds the co-
+ordinate and runs inside the kernel of the first MLP layer
+(fc1) that produces the input, at 0.7 to 2.3% of encoder la-
+tency. On ImageNet, inserted before the unchanged quantiz-
+ers of four post-training quantization (PTQ) methods, GH
+improves all 28 method-model pairs. On the SAM2.1 im-
+age encoders, our INT4 engine built on GH and two frozen-
+weight corrections loses at most 0.4 mIoU against floating
+point and runs 1.12 to 1.27 times faster than the W8A8 path
+of the same engine, and 1.78 to 2.78 times faster than Ten-
+sorRT FP16. Code and the INT4 engine are available at
+https://github.com/kohillyang/SGHAQuant.
+1. Introduction
+Vision transformers [5] are the image encoders of foun-
+dation models such as SAM and SAM2.1 [16, 30], and
+*Corresponding author.
+0
+4
+8
+7.0
+(a) no rotation
+before reconstruction
+4.0
+(b) no rotation
+after reconstruction
+0
+4
+8
+4.9
+(c) full-width Hadamard
+4.0
+(d) full-width Hadamard
+0
+768
+1536
+0
+4
+8
+2.6
+(e) grouped Hadamard
+0
+768
+1536
+1.6
+(f) grouped Hadamard
+magnitude / typical coordinate
+coordinate of the fc2 input
+Figure 1. Outlier channels and the collected channel sum at
+the fc2 input (DeiT-S, block 5). Each bar is the 99.9th-percentile
+magnitude of one coordinate over tokens, relative to the median
+coordinate. Left column: before reconstruction. Right column:
+after the weight reconstruction of FIMA-Q [43] with that trans-
+form (Table 3 checkpoints). Both columns on 32 of FIMA-Q’s
+calibration images. (a, b) Without rotation, a few outlier channels
+set the range, 7.0 and 4.0 times the median. (c, d) A full-width
+Hadamard rotation collects the GELU channel sum of each token
+into its first coordinate, 4.9 and 4.0 times the median. (e, f) With
+64-channel groups, every coordinate stays within 2.6 and 1.6 times
+the median.
+in dense prediction the encoder dominates the inference
+cost [37].
+Post-training quantization (PTQ) reduces this
+cost using a small calibration set without retraining. With 4-
+bit weights and activations (W4A4), the linear layers run on
+INT4 tensor cores, which the widely deployed Ampere and
+1
+arXiv:2611.37100v1  [cs.CV]  27 Nov 2026
+
+
+[PDF page 2]
+Ada GPUs, including consumer cards, provide at twice the
+INT8 throughput. A 4-bit quantizer, however, has only 16
+levels and is sensitive to a few channels, known as outlier
+channels, whose activations are much larger than the rest
+and set the quantizer’s range for a whole token [4, 40].
+Language models typically handle outlier channels with
+equivalent transforms, which change the operands of a layer
+but not its output: a per-channel scaling moves part of the
+activation range into the weights [45], and an orthogonal
+rotation mixes the channels so that no single channel sets
+the range [1, 26]. At the input of the second MLP layer
+(fc2), QuaRot and SpinQuant apply the rotation online as an
+unsigned Hadamard transform, the fast Walsh–Hadamard
+transform at power-of-two widths. On vision transform-
+ers, however, rotations turn out to be unstable: they help
+some models and lose much accuracy on others. ERQ re-
+runs SpinQuant at W4A4 on seven ViT, DeiT and Swin
+models and finds that it loses at least 19 points of top-
+1 [52]. Park and Lee measure fixed Hadamard rotations,
+with and without random signs, at 15.9 to 16.3% on DeiT-S
+under per-tensor scales [29], and RegCache reports that a
+naive QuaRot damages vision encoders and that its adapted
+QuaRot still loses 12.5 points on CLIP at W6A6 [15]. In
+our runs with the quantizers of RepQ-ViT [21], a full-width
+Hadamard rotation also raises DeiT-S by 1.1 points and low-
+ers ViT-S by 4.7 (Table 1). On DINOv3-L [34] it drops top-
+1 to chance level (Sec. 5.5).
+In this paper, we trace the instability to the large nonzero
+channel means of the GELU output [11] that enters fc2: the
+all-ones row of the unsigned Hadamard sums them, so each
+token’s channel sum lands in one coordinate that sets the
+quantization range. The same coordinate also appears at the
+Table 1.
+Mechanism ladder at W4A4.
+FH: the full-width
+Hadamard [1, 26], GH the grouped Hadamard. Group width: at
+qkv and fc1 / at fc2, K the full width, – none. Random signs: ±1
+per channel before FH at the three inputs [38]. Static centering:
+a fixed per-channel mean from calibration data subtracted before
+FH at fc2. Per-token centering: each token’s mean over channels
+subtracted before FH at fc2. DeiT-S, ViT-S: ImageNet top-1 (%)
+under RepQ-ViT. Hiera-T: SAM2.1 point-prompt mIoU in simu-
+lation with our engine’s quantizers. EVA-02-S: SwiGLU, top-1
+under RepQ-ViT, only qkv, fc1 and fc2 quantized.
+Transform
+group width DeiT-S ViT-S Hiera-T EVA-02-S
+floating point
+79.85
+81.39
+60.68
+85.72
+none
+68.93
+65.24
+50.79
+71.08
+FH at qkv, fc1
+K/–
+71.56
+69.12
+54.01
+75.76
+GH at qkv, fc1
+128/–
+71.53
+68.27
+53.53
+75.90
+GH at both
+128/64
+74.57
+72.61
+56.27
+82.66
+FH at both
+K/K
+70.07
+60.54
+47.97
+82.65
+FH + random signs
+K/K
+74.97
+72.99
+57.31
+83.56
+FH + static centering
+K/K
+73.50
+26.65
+57.27
+82.88
+FH + per-token centering
+K/K
+75.16
+73.11
+58.02
+82.81
+GELU- and ReLU-fed fc2 inputs of language models such
+as GPT-2 and OPT, and is absent at the SwiGLU inputs of
+EVA-02 and Qwen2.5 (Sec. 3).
+To fix the instability, we split the channels into consecu-
+tive groups of a fixed width and apply a Hadamard rotation
+within each group, which we call the grouped Hadamard
+(GH). Each group collects only its own partial sum, which
+stays small, so the collected coordinate is bounded. More
+importantly, a group of 64 channels fits inside the epilogue
+of the GEMM of the first MLP layer (fc1), which pro-
+duces the fc2 input, so the fc2 rotation runs at a small
+fraction of the encoder latency (Table 5). We further find
+that the groups that hold an outlier channel remain larger
+than the rest after grouping. The weight reconstruction of
+FIMA-Q [43] and LS-ViT [13] can lower them (Fig. 1e, f;
+Sec. 4.3), which offsets the weaker outlier suppression of
+the narrower width. GH is therefore compatible with exist-
+ing reconstruction methods.
+Our contributions are as follows.
+• We localize the instability of the unsigned Hadamard ro-
+tation on W4A4 vision transformers to the GELU-fed fc2
+input, where the all-ones row collects each token’s chan-
+nel sum into one coordinate that sets the quantization
+range.
+• We propose GH, a grouped Hadamard rotation that ro-
+tates each group of channels independently, bounds this
+coordinate and is fused into the kernel that produces the
+input. Inserted before the unchanged quantizers of four
+PTQ methods, GH improves all 28 method-model pairs
+on ImageNet (Sec. 5.2); the gain also carries over to the
+SAM ViT and DINOv3 encoders (Secs. 5.4 and 5.5).
+• We measure end-to-end encoder latency on real GPUs.
+Built on GH, the W4A4 path of our engine keeps
+the SAM2.1 Hiera [31] and DINOv3-L encoders near
+floating-point accuracy and runs them 1.12 to 1.30×
+faster than its W8A8 path (Secs. 5.3 and 5.5).
+2. Related Work
+Rotations in vision models.
+Rotation-based PTQ was de-
+veloped for language models: QuIP and QuIP# rotate the
+weights with random orthogonal or randomized Hadamard
+factors [3, 38], and subsequent methods rotate the activa-
+tions as well. The activation transforms differ in two costs,
+arithmetic and memory traffic. In arithmetic, a Sylvester
+Hadamard of width n costs O(n log n) per token through
+the fast Walsh–Hadamard transform (QuaRot, SpinQuant,
+CentriQ and the blocks of BRQ and ConvRot [1, 12, 14, 26,
+33]), a dense block-diagonal transform O(nb) for blocks
+of width b (DuQuant [22]), a Kronecker-structured one
+O(n3/2) (FlatQuant [35]), and a diagonal scaling folds
+into the weights (SmoothQuant, RepQ-ViT [21, 45]). The
+larger cost is memory traffic.
+On vision transformers a
+2
+
+
+[PDF page 3]
+transform that runs as a pass of its own over the activa-
+tion costs a sizable share of the encoder latency and can
+cost more than the W4A4 speedup over W8A8 (Sec. 5.3).
+This splits the transforms into two classes. The full-row
+Hadamards of QuaRot, SpinQuant, HadaNorm [6] and Cen-
+triQ, with or without random signs or mean centering, a
+dense random rotation, FlatQuant’s Kronecker transform
+and DuQuant’s zigzag permutation across all blocks need
+the pass; FlatQuant’s fused kernel and CentriQ’s single-pass
+kernel are that pass. Diagonal scalings of the SmoothQuant
+family fold into the weights, but alone they are usually not
+enough on vision transformers (Sec. C of the supplement).
+Rotations on vision transformers have been tried in some
+existing work. Park and Lee report that a fixed Hadamard
+falls to 16% on DeiT-S at W4A4 with per-tensor scales and
+that adding RepQ-ViT’s reparameterization on top of their
+rotation lowers accuracy against the rotation alone [29]. In
+this paper, inspired by ConvRot, by analyzing the collected
+coordinate on vision transformers we locate it at one input
+and show that GH, as a low-cost variant of the Hadamard
+rotation, improves accuracy on a wide range of vision trans-
+formers.
+Post-training
+quantization
+of
+vision
+transformers.
+PTQ methods for vision transformers differ in how much
+they fit and at what cost. The cheapest need a few calibra-
+tion passes. Most of them fit the quantizer to the activation
+distribution without optimizing the weights: twin uniform
+grids [46], a log quantizer for softmax outputs [24], ex-
+tended to GELU outputs [42], per-channel scales reparam-
+eterized into the LayerNorm (LN) weights [21] or instance-
+aware channel groups [28].
+GPTQ instead updates the
+weights layer by layer in closed form [8], and QwT and
+QwT-v2 add a closed-form output compensation to several
+hosts [9, 36]. Block reconstruction optimizes the weight
+rounding against floating-point block outputs for thousands
+to tens of thousands of iterations per block [20, 39, 53], with
+refined Hessian approximations [13, 43, 44], and Joint PTQ
+fits per-channel scales and shifts on the post-LN inputs, the
+quantizer parameters and a weight refinement end to end on
+10k real images, in about one hour for ViT-S [19]. SAM-
+specific PTQ sits in this last tier. It handles the bimodal
+post-key distribution [27], adds hybrid log-uniform quantiz-
+ers and channel grouping [48], extends them with a weight
+regularization and a log quantizer for attention scores [49],
+or reconstructs the cross-attention branches and evaluates
+with ground-truth box prompts [41]. On large models, how-
+ever, this reconstruction can be very time-consuming; for
+example, in our runs AHCQ-SAM takes 39 h on SAM ViT-
+L and 58 h on ViT-H on one RTX 4090. In this paper,
+we reach competitive accuracy on the SAM encoders at a
+cost from the cheapest tier: the grouped rotation alone, with
+round-to-nearest weights, keeps the SAM ViT-B, ViT-L and
+Table 2. The collected coordinate on four models (floating point,
+median over blocks). K: width of the input. Share: the collected
+coordinate relative to the largest coordinate of the rotated input
+(1.00: it sets a max-scaled range). Bits: levels of a 4-bit grid spent
+above the 99.9th percentile.
+none
+grouped H
+full-width H
+random
+Model
+input
+K
+bits
+share
+bits
+share
+bits
+share
+bits
+DeiT-S
+qkv
+384 1.25
+0.60
+0.55
+0.18
+0.58
+0.76
+0.52
+fc2
+1536 1.80
+0.84
+0.92
+1.00
+2.01
+0.64
+0.89
+ViT-S
+qkv
+384 1.01
+0.65
+0.55
+0.20
+0.53
+0.74
+0.59
+fc2
+1536 1.75
+0.96
+0.83
+1.00
+1.80
+0.70
+0.85
+ViT-B
+qkv
+768 1.32
+0.79
+0.58
+0.26
+0.62
+0.74
+0.64
+fc2
+3072 2.22
+0.91
+0.89
+1.00
+2.21
+0.64
+0.91
+DeiT-T qkv
+192 0.64
+0.60
+0.53
+0.12
+0.54
+0.74
+0.53
+fc2
+768 1.30
+0.83
+0.83
+1.00
+1.07
+0.70
+0.83
+ViT-H encoders within 1.1 AP of floating point at the full
+coverage of PTQ4SAM (Sec. 5.4), and with two frozen-
+weight corrections fitted in minutes the SAM2.1 encoders
+stay within 0.4 mIoU (Sec. 5.3).
+Low-bit execution.
+TensorRT on Ampere and Ada
+GPUs, QAttn, ViDiT-Q and QServe provide W8A8 or
+W4A8 execution but no W4A4 [17, 25, 50]. With 4-bit ac-
+tivations, Atom and SVDQuant provide W4A4 kernels for
+language and diffusion models [18, 51], QuantVGGT re-
+ports W4A4 about 1.15× faster than W8A8 on the VGGT
+aggregator on an RTX 4090, with the DINOv2 tokenizer
+and the heads in floating point in its released code [7], and
+SparseSAM states that SAM W4A4 rarely gives a measur-
+able GPU speedup [37]. No existing work reports a W4A4
+speedup over W8A8 measured on a GPU for the SAM and
+DINOv3 encoders.
+3. Why Are Unsigned Rotations Unstable on
+Vision Transformers
+This section discusses why the unsigned rotation is unsta-
+ble, before Sec. 4 states the transform. Table 1 reads top to
+bottom as a causal chain. Its none row is each host’s W4A4
+quantizers without a transform: RepQ-ViT, with its Layer-
+Norm reparameterization, on DeiT-S, ViT-S and EVA-02-S,
+and the quantizers of our engine on Hiera-T. Against no ro-
+tation, a full-width Hadamard gains 1.1 points on DeiT-S
+and loses 4.7 on ViT-S. The collected sum changes from
+token to token. Subtracting each token’s own mean before
+the rotation recovers the loss on DeiT-S, ViT-S and Hiera-T,
+whereas the static calibration mean leaves ViT-S at 26.65
+(Table 1). Every transform that breaks or bounds the all-
+ones row recovers the loss, but GH is the only one of them
+that needs no separate pass over the fc2 input (Sec. 4.4).
+3
+
+
+[PDF page 4]
+(a) One quantized layer
+X
+Scale
+D = diag(d)
+Grouped
+Hadamard
+4-bit
+quantizer Qa
+INT4 GEMM
+Qw(H⊤D−1W)
+Affine
+gain g, bias β
+bY
+input side: before the quantizers
+output side: after the GEMM
+(b) S, GH and A in a transformer block: a fused implementation
+LNS
+GH
+GEMM
+A
+attention
+proj
++
+LNS
+GH
+GEMM
+A, GELU
+S, GH
+GEMM
+A
++
+quantized layer: qkv
+quantized layer: fc1
+quantized layer: fc2
+S of qkv and fc1: folded into
+the LayerNorm weight and bias
+A: folded into the
+GEMM scale and bias
+S of fc2: applied
+in the fc1 epilogue
+Figure 2. S, GH and A in a Transformer block. (a) One quantized layer: a channel Scaling and a Grouped Hadamard rotation before the
+host quantizer, and a per-channel Affine map (gain and bias) on the INT4 GEMM output. (b) The kernels of one block; braces mark the
+kernels of each quantized layer, and a box “X | Y” is one kernel that performs X and then Y on chip. Each GH stage ends with the 4-bit
+quantizer Qa of (a). Attention and the output projection keep the precision of the host.
+Localization.
+The inputs of the query-key-value projec-
+tion (qkv) and of fc1 are LN outputs, and there the full width
+is harmless. Applied at these two inputs only, a full-width
+rotation is as accurate as a grouped one on all four mod-
+els, and better on ViT-S (Table 1). Table 2 shows why. LN
+centers each token over its channels, so at qkv and fc1 the
+all-ones row no longer collects the token mean. What it col-
+lects comes from the LN bias and gain alone, and is small
+on these models. The fc2 input, however, is a GELU output,
+bounded below, and its channel means do not cancel, so the
+channel sum is large. At full width the collected coordinate
+sets the maximum on DeiT-S, ViT-S, ViT-B and DeiT-T and
+costs up to 2.2 of the 4 bits. Groups of 64 channels or a
+random rotation cost less than one. The same pattern holds
+on Swin, on the four Hiera encoders and at the GELU- and
+ReLU-fed fc2 inputs of GPT-2, Pythia, OPT and CLIP ViT-
+B/16. At the SwiGLU inputs of EVA-02 and Qwen2.5 the
+channel means cancel and the coordinate does not appear,
+and the full-width and the grouped rotation reach the same
+accuracy on EVA-02-S (Table 1) and on EVA-02-B (Sec. A
+of the supplement). The coordinate thus follows the activa-
+tion function.
+4. Method
+In this section, we introduce our method in detail. Sec. 4.1
+writes the quantized layer with the three transforms: a
+channel scaling S, a grouped Hadamard rotation GH and
+a per-channel affine map A. Sec. 4.2 starts from the plain
+Hadamard rotation and shows how we group it into GH. On
+hosts without weight reconstruction, GH alone leaves part
+of the error, so Sec. 4.3 designs S before the rotation and
+A after the GEMM as two lightweight corrections, which
+together with GH form SGHAQuant. Finally, Sec. 4.4 ana-
+lyzes the overhead of the three transforms.
+4.1. The Quantized Layer
+Consider a linear layer Y = XW + 1Mb, where X ∈
+RM×K holds M tokens of K channels, W ∈RK×N has
+N output channels, b ∈R1×N is the bias and 1M ∈RM×1
+is the all-ones vector. A PTQ method quantizes X and W
+with quantizers Qa and Qw. We insert a positive channel
+scaling D = diag(d) with d ∈RK (S) and a block-diagonal
+matrix H ∈RK×K that rotates each group of n channels by
+a normalized Hadamard matrix (GH) before the quantizers,
+and a per-output-channel gain g ∈RN and bias β ∈R1×N
+(A) after the product (Fig. 2a):
+bY =
+Qa(XDH) Qw(H⊤D−1W)
+ I+diag(g)
+
++1M(b+β).
+(1)
+Without quantization the two factors multiply back to XW,
+because H is orthogonal. On hosts with block reconstruc-
+tion we use GH alone, i.e., D = I and g = β = 0.
+4.2. Grouped Rotation
+A full-width Hadamard rotation [1, 26] multiplies the K
+channels of each token by the normalized Hadamard matrix
+HK of Sylvester’s construction [38], H1 = (1) and H2m =
+2−1/2 Hm
+Hm
+Hm −Hm
+
+. Its all-ones first row collects the channel
+sum of Sec. 3, and the fc1 epilogue, which produces the fc2
+4
+
+
+[PDF page 5]
+input, holds only one output tile of a token, a small fraction
+of the fc2 row (Fig. 2b). We therefore split the K channels
+into independent groups of n and rotate each group by Hn:
+H =
+
+
+
+Hn
+...
+Hn
+
+
+.
+(2)
+Each of the K/n groups collects only the sum of its own
+n channels, divided by √n. The group width is a power of
+two that fits the tile; we use a narrower group at fc2 than
+at qkv and fc1, whose LN-fed inputs are insensitive to the
+collected coordinate (Sec. 3). Sec. 5.1 gives the widths.
+4.3. A Lightweight Correction for Hosts without
+Reconstruction
+GH bounds the collected coordinate but not the outlier chan-
+nels themselves: under GH, the group that holds an out-
+lier channel still stands out (Fig. 3a). Hosts with block re-
+construction lower this group when they refit the weights
+(Fig. 1e and f). A calibration-only host has no such step,
+and existing block reconstruction can be time-consuming on
+models the size of SAM2.1 (Sec. 2). For these hosts we add
+two lightweight corrections, inspired by SmoothQuant [45]
+and QwT-v2 [36]: a closed-form channel scaling S be-
+fore the rotation and a per-channel affine map A after the
+GEMM. Both are fitted once on the calibration images, with
+the pretrained weights frozen, and fold into the weights and
+biases.
+S lowers this group in closed form before the rotation
+(Fig. 3b). It rescales each channel by its standard deviation
+σc over the calibration tokens,
+dc ∝σ−1/2
+c
+,
+(3)
+normalized by a constant so that the product of the dc over
+the channels is one, then clipped to log dc ∈[−1, 1]. The
+exponent 1/2 is the α = 0.5 of SmoothQuant [45], applied
+as a closed-form rule as in QuIP [3].
+A corrects the output side.
+It keeps the per-output-
+channel gain g and bias β of QwT-v2 [36], but instead of
+a per-layer closed form it fits them jointly per block, with
+the pretrained weights frozen, by minimizing
+Lℓ= EXℓ
+∥bfℓ(Xℓ) −fℓ(Xℓ)∥2
+F
+∥fℓ(Xℓ)∥2
+F
+,
+(4)
+where fℓis block ℓin floating point, bfℓis the same block
+with S, GH and the host quantizers at qkv, fc1 and fc2,
+Xℓ∈RM×Cℓis the cached floating-point block input with
+M tokens and Cℓchannels, and ∥·∥F is the Frobenius norm.
+We minimize this block objective as BRECQ does [20];
+Sec. 5.1 gives the schedule.
+4.4. Placement and Overhead
+GH runs inside the kernel that produces the layer input,
+which is the LN kernel for qkv and fc1 and the fc1 GEMM
+epilogue for fc2 (Fig. 2b). S folds into the LN weight and
+bias at qkv and fc1 and is applied in the fc1 epilogue at
+fc2, and H⊤D−1 folds into the weights. The gain of A
+folds into the per-channel weight scales and its bias into the
+layer biases, both applied in the epilogue of the quantized
+GEMM. The extra computation is therefore the grouped ro-
+tation at the three inputs, O(K log2 n) additions per token
+for groups of n channels (Sec. 4.2), and one multiplication
+by D at fc2, both inside the producing kernel. Overall, the
+three transforms add little arithmetic and no separate pass
+over memory.
+5. Experiments
+5.1. Setup
+We implement the grouped Hadamard rotation GH, the
+channel scaling S and the output affine map A of Sec. 4
+in PyTorch in the official code of each host and in CUDA
+in our INT4 engine. Unless stated otherwise, GH acts at
+the inputs of qkv, fc1 and fc2 of every transformer block
+of the encoder, with groups of n = 64 at fc2, a width that
+fits the 128-channel tile of the fc1 epilogue, is the narrowest
+on the accuracy plateau from 64 to 384 channels (Sec. B of
+the supplement) and is the widest power of two that divides
+the fc2 width of every model in the paper. At qkv and fc1
+the width is n = 128, except where K is not a multiple of
+128, as in DeiT-T and the early Swin-S and Hiera stages,
+where it is the largest power of two that divides K. S and A
+are used only with RepQ-ViT (Table 3) and in the SAM2.1
+engine (Table 4), which have no weight reconstruction and
+still trail floating point with GH alone (Sec. 4.3). The recon-
+struction hosts, AHCQ-SAM included, take GH alone. A is
+fitted with 1,000 AdamW steps per block at a batch size of
+one image.
+5.2. Rotation as a Plug-in
+We add GH as a plug-in to RepQ-ViT [21], I&S-ViT [53],
+FIMA-Q [43] and LS-ViT [13] on ImageNet, where we re-
+port validation top-1, and to AHCQ-SAM [49] on SAM
+ViT-B/L/H and SAM2.1 Tiny. Each host keeps its quantiza-
+tion scope, quantizers and calibration schedule unchanged,
+and on the ImageNet hosts GH replaces the LN reparame-
+terization at qkv and fc1. The exception is AHCQ-SAM.
+Its encoder qkv, fc1 and fc2 take the quantizers of Sec. 5.4,
+fitted beforehand and frozen, and its calibration and recon-
+struction cover the rest (Sec. D of the supplement). The S
+statistics and the A fit on RepQ-ViT use 512 further train-
+ing images. The other ImageNet hosts retain their original
+weight reconstruction procedures, using 1,024 training im-
+ages. Table 3 reports the plug-in results. GH improves all
+5
+
+
+[PDF page 6]
+Table 3. W4A4 results with GH added to four PTQ methods and to AHCQ-SAM. Left: ImageNet top-1 (%). Right: SAM mask AP
+on COCO with DINO [47] boxes and SAM2.1-T J&F on SA-V, in simulation. Top: results reported by each method, calibrated on at most
+1,024 images. The floating-point row is measured on our checkpoints. Bottom: each method with its official code (†), then with GH before
+its unchanged quantizers; RepQ-ViT also with S and A; AHCQ-SAM with GH on the encoder qkv, fc1 and fc2 only. Small numbers: gain
+over the † row. Bold: best result per column. Checkpoints and the Swin-B zero-point fix (∗): Sec. D of the supplement.
+ImageNet top-1
+SAM, mask AP
+SAM2.1
+Method
+ViT-S
+ViT-B
+DeiT-T
+DeiT-S
+DeiT-B
+Swin-S
+Swin-B
+B
+L
+H
+T, J&F
+Full precision
+81.39
+85.10
+72.21
+79.85
+81.80
+83.32
+85.27
+44.5
+48.6
+49.1
+77.13
+RepQ-ViT [21]
+65.05
+68.48
+57.43
+69.03
+75.61
+79.45
+78.32
+RepQ-ViT + QwT [9]
+70.8
+76.3
+61.4
+71.5
+–
+80.4
+–
+ERQ [52]
+71.61
+78.65
+61.79
+74.35
+79.18
+81.19
+83.32
+I&S-ViT [53]
+74.87
+80.07
+65.21
+75.81
+79.97
+81.17
+82.60
+APHQ-ViT [44]
+76.07
+82.41
+66.66
+76.40
+80.21
+81.81
+83.42
+FIMA-Q [43]
+76.68
+83.04
+66.84
+76.87
+80.33
+81.82
+83.60
+LS-ViT [13]
+76.67
+83.08
+67.05
+76.89
+80.41
+81.82
+83.62
+AHCPTQ [48]
+16.8
+36.6
+41.2
+AHCQ-SAM [49]
+21.2
+40.2
+42.4
+49.71
+RepQ-ViT†
+65.24
+72.13
+57.95
+68.93
+75.68
+79.69
+80.71∗
++ GH
+72.61 +7.37
+81.08 +8.94
+62.40 +4.44 74.57 +5.64 79.37 +3.69 81.23 +1.54 82.45 +1.74
++ GH, S, A
+75.73 +10.49 82.33 +10.20 65.03 +7.08 76.05 +7.12 80.19 +4.51 81.48 +1.80 83.19 +2.48
+I&S-ViT†
+74.86
+82.40
+65.22
+75.45
+79.98
+81.35
+82.55
++ GH
+76.05 +1.19
+83.10 +0.70
+66.94 +1.72 76.94 +1.49 80.55 +0.57 81.45 +0.10 83.04 +0.48
+FIMA-Q†
+76.34
+82.96
+66.99
+76.68
+80.26
+81.76
+83.50
++ GH
+77.94 +1.60
+83.58 +0.63
+68.26 +1.27 77.52 +0.84 80.69 +0.43 82.20 +0.44 84.03 +0.53
+LS-ViT†
+76.45
+83.05
+66.91
+76.72
+80.42
+81.81
+83.54
++ GH
+78.08 +1.64
+83.65 +0.60
+68.30 +1.39 77.50 +0.77 80.86 +0.44 82.11 +0.29 84.05 +0.51
+AHCQ-SAM†
+22.4
+39.4
+43.0
+50.13
++ GH (encoder linears)
+28.5 +6.1 44.4 +5.0 46.0 +3.0 54.64 +4.51
+Table 4. SAM2.1 Hiera encoders: point-prompt mIoU (W4A4 rows: mean and standard deviation of five calibrations) and encoder
+latency (ms) on an RTX 4090 at batch 1 and 8. TensorRT INT8: explicit Q/DQ plans calibrated with ModelOpt (per-channel weight scales
+and one static scale per activation tensor), every GEMM and the windowed attention on INT8 and the rest in FP16, latency of the max
+plans. TensorRT SC8: the same plans with Q/DQ at qkv, fc1 and fc2 only, the scope of our engine, latency of the plans with the reported
+calibration. mIoU of both is the best of max, entropy and percentile calibration per encoder.
+Hiera-T
+Hiera-S
+Hiera-B+
+Hiera-L
+Method
+W/A
+mIoU
+b1 (ms) b8 (ms)
+mIoU
+b1 (ms) b8 (ms)
+mIoU
+b1 (ms) b8 (ms)
+mIoU
+b1 (ms) b8 (ms)
+FP32 reference 32/32
+60.68
+–
+–
+62.11
+–
+–
+60.41
+–
+–
+68.70
+–
+–
+TensorRT FP1616/16
+60.66
+3.43
+41.74
+62.09
+3.90
+46.55
+60.39
+6.03
+73.81
+68.72
+14.32
+152.57
+TensorRT INT8 8/8
+56.96
+3.40
+30.52
+58.38
+3.94
+34.39
+58.61
+7.07
+64.80
+55.84
+12.92
+117.30
+TensorRT SC8
+8/8
+60.02
+3.50
+38.80
+61.66
+4.06
+43.34
+60.40
+6.49
+72.94
+67.63
+13.81
+145.06
+Ours W8A8
+8/8
+60.71
+2.19
+16.81
+62.15
+2.61
+19.30
+60.40
+4.13
+32.72
+68.63
+9.09
+72.40
+GH
+4/4
+56.57±0.58
+1.86
+14.92
+58.02±0.50
+2.18
+16.78
+58.51±0.33
+3.37
+27.22
+64.59±0.27
+7.09
+57.05
+SGHAQuant
+4/4
+60.74±0.12
+1.87
+15.01
+62.40±0.19
+2.19
+16.90
+60.62±0.17
+3.38
+27.47
+68.34±0.18
+7.17
+57.53
+28 method-model pairs. The gains are 1.5 to 8.9 points on
+RepQ-ViT and 0.1 to 1.7 points on the reconstruction hosts.
+For the eight pairs with the smallest gains, three calibration
+draws give mean GH gains of +0.18 to +0.60 points with
+standard deviations of at most 0.10. The gain is positive in
+every draw, and the 95% image-bootstrap confidence inter-
+val for the mean gain excludes zero for every pair (Sec. D of
+the supplement). With GH, S and A, RepQ-ViT, which has
+no weight reconstruction, comes within 2 points of the re-
+construction hosts without GH on every model. On AHCQ-
+SAM (right block of Table 3), mask AP rises by 6.1, 5.0 and
+3.0 points on SAM ViT-B, ViT-L and ViT-H, and video J&F
+rises by 4.5 points on SAM2.1 Tiny.
+5.3. SAM2.1 Encoders on the Native INT4 Engine
+On the four SAM2.1 Hiera encoders [30, 31], qkv, fc1 and
+fc2 run at W4A4 on INT4 tensor cores, with round-to-
+nearest weights at one scale per output channel, per-token
+activation scales at qkv and fc1 and one static scale per layer
+at fc2. The output projection, the attention matrix products,
+the patch embedding and the neck run in FP16 in the engine;
+the prompt encoder and the mask decoder run in FP32. We
+6
+
+
+[PDF page 7]
+0
+2
+4
+2.6
+(a) grouped Hadamard (64)
+0
+768
+1536
+coordinate of the fc2 input
+0
+2
+4
+1.7
+(b) scaling S, then grouped Hadamard
+magnitude / typical
+Figure 3. The channel scaling S before the grouped rotation
+(DeiT-S, block 5, fc2 input; statistic as in Fig. 1). (a) Under GH,
+the group that holds an outlier channel rises to 2.6 times the me-
+dian. (b) With S before the rotation, the largest coordinate is 1.7
+times the median.
+report point-prompt mIoU, the per-instance mask IoU av-
+eraged over 4,629 instances of the first 1,000 COCO [23]
+validation images with one interior point per instance, mea-
+sured on the outputs of our native INT4 executable after cal-
+ibration on 32 COCO training images. Latencies are mea-
+sured on the same machine equipped with an RTX 4090,
+using CUDA graphs (encoder and neck, batch sizes 1 and
+8). W8A8 is the 8-bit path of the same engine, with the
+same grouped rotation and GPTQ weights [8]. TensorRT
+11.2 runs FP16 plans and explicit INT8 plans calibrated
+with ModelOpt.
+Table 4 reports mIoU and latency on the engine. With
+GH alone, the four encoders lose 1.9 to 4.1 mIoU against
+floating point. With S and A added, they are within 0.4
+mIoU of floating point. On the RTX 4090, the W4A4 en-
+coders run 1.17 to 1.27× (batch 1) and 1.12 to 1.26× (batch
+8) faster than the W8A8 path of the same engine, and 1.78 to
+2.00× (batch 1) and 2.65 to 2.78× (batch 8) faster than Ten-
+sorRT FP16. TensorRT SC8, the INT8 plan at the quantiza-
+tion scope of our engine, is within 1.1 mIoU of TensorRT
+FP16, and the W4A4 encoders run 1.84 to 1.91× (batch 1)
+and 2.51 to 2.65× (batch 8) faster than it. Sec. G of the sup-
+plement repeats the measurement on an RTX 3090, where
+they run 1.13 to 1.30× (batch 1) and 1.15 to 1.30× (batch
+8) faster than W8A8, and 1.86 to 2.00× (batch 1) and 2.20
+to 2.25× (batch 8) faster than TensorRT FP16. Computing
+S and fitting A take 2 to 9 minutes per encoder on one RTX
+4090 (Hiera-T to Hiera-L), excluding the one-time calibra-
+tion forward passes.
+Run-time cost.
+Table 5 reports the cost of each transform.
+GH costs 2.9 to 5.1% of the W4A4 encoder latency and S
+and A together 0.5 to 1.2%. A full-width Hadamard at fc2
+Table 5. Run-time cost of the transforms, percent of the W4A4
+encoder latency of Table 4 at batch 1, measured with each trans-
+form switched off. Full-width: a randomized full-width Hadamard
+at fc2 in a separate kernel; its accuracy row is simulated with the
+signed full-width rotation at all three inputs.
+Piece (% of W4A4 latency)
+T
+S
+B+
+L
+GH at qkv, fc1 (LN kernel)
+2.25
+2.55
+1.83
+2.79
+GH at fc2 (fc1 epilogue)
+0.66
+0.70
+1.04
+2.30
+GH, all three
+2.91
+3.24
+2.86
+5.09
+S and A (one multiply)
+0.63
+0.73
+0.53
+1.18
+randomized full-width fc2
++10.5
++10.6
++27.3
++20.1
+mIoU vs. GH, S, A (sim.)
+−0.01
+−0.30
++0.08
+−0.24
+Table 6. GH on the SAM ViT encoders at the full encoder
+coverage of PTQ4SAM: every encoder operand at W4A4 (qkv,
+proj, fc1, fc2, the attention operands and the neck) with round-to-
+nearest weights, without GH (none) and with GH at every GEMM
+input (qkv, proj, fc1, fc2 and the neck); both rows keep a per-head
+Hadamard on Q, K and V; decoder in floating point, simulation.
+The fc2 activation scale is static per layer. COCO mask AP with
+YOLOX [10] and DINO boxes.
+YOLOX boxes (mask AP) DINO boxes (mask AP)
+ViT-B ViT-L
+ViT-H
+ViT-B ViT-L
+ViT-H
+Floating point
+37.2
+40.4
+41.0
+44.5
+48.6
+49.1
+W4A4, none
+33.2
+37.8
+38.2
+39.2
+45.0
+45.2
+W4A4, GH
+36.3
+40.0
+40.6
+43.4
+47.9
+48.6
+needs a separate kernel that adds 10 to 27% and cuts the
+W4A4 advantage over W8A8 at batch 1 from 1.17 to 1.27×
+to 0.96 to 1.08×. The pass is memory-bound. On Hiera-
+L at batch 1 it reads and writes 1.37 GB in 1.55 ms, 885
+GB/s against the 1,008 GB/s of the RTX 4090, so its cost is
+a lower bound for every transform over the full fc2 row. In
+simulation, the signed full-width rotation at all three inputs
+is within 0.3 points of GH on all four encoders (−0.30 to
++0.08), with all paired 95% confidence intervals including
+zero (see Sec. E of the supplement for the image-bootstrap
+procedure). With S and A, the signed full-width rotation
+thus matches GH in accuracy but requires an additional pass
+over the fc2 activations.
+5.4. GH on the SAM Encoders
+Table 6 tests GH on the SAM ViT-B, ViT-L and ViT-H en-
+coders at the full encoder coverage of PTQ4SAM, with qkv,
+proj, fc1, fc2, the attention operands and the neck at W4A4
+and the decoder in floating point. Weights are rounded to
+nearest.
+At qkv, fc1 and fc2, the clipping ratio of each
+weight row and of the activation quantizer is learned per
+block with the loss of Eq. 4, as in the learned weight clip-
+ping of OmniQuant [32]. S and A are not used. GH alone
+keeps the three encoders within 1.1 AP of floating point
+with YOLOX and DINO boxes; without GH they lose 2.6 to
+7
+
+
+[PDF page 8]
+Table 7. GH on DINOv3-L: ImageNet zero-shot top-1 (%) and
+encoder latency (ms) on an RTX 4090 at batch 1, on our en-
+gine. Ours W8A8: the 8-bit path of Sec. 5.3, with GH and GPTQ
+weights. W4A4 rows: round-to-nearest weights at qkv, fc1 and
+fc2, per-token scales at qkv and fc1 and one static fc2 scale per
+layer, without rotation (none), with the full-width Hadamard (a
+separate pass at fc2) and with GH. The fc2 of block 0, proj and the
+attention products stay in floating point in every row.
+W4A4
+FP32
+Ours W8A8
+none
+full-width H
+GH
+top-1
+81.39
+81.39
+0.48
+0.10
+80.44
+b1 (ms)
+–
+1.27
+0.93
+1.18
+0.97
+5.3 AP, and the paired gain of GH is positive in every cell.
+Under a harder quantization scope and a different encoder
+family, these rows further verify the effectiveness of GH.
+5.5. GH on DINOv3
+Table 7 tests GH on DINOv3-L [34] (ViT-L/16 at 224 px)
+on our engine, with the ImageNet zero-shot top-1 of its
+text-aligned head (dino.txt) on the 50,000 validation images
+as the metric. The qkv, fc1 and fc2 layers of each block
+use W4A4 quantization with round-to-nearest weights, per-
+token activation scales at qkv and fc1, and one static acti-
+vation scale per fc2 layer calibrated on 64 COCO images.
+The exception is fc2 in block 0, whose static range is set
+by one token per image; this layer and all remaining op-
+erators stay in floating point in both the W4A4 and W8A8
+paths. No S or A is used. The W8A8 path, with the same
+GH, matches floating point. At W4A4, GH loses 0.95 top-
+1 against floating point, and the rows without rotation or
+with the full-width rotation collapse below 1% top-1. The
+W4A4 path is a further 1.30× faster than W8A8 at batch 1.
+On a third encoder family, the result again shows the insta-
+bility of the full-width rotation and the effectiveness of the
+grouped rotation.
+5.6. Ablation on SAM2.1
+Table 8a adds the parts one at a time. S and A each help
+alone, A helps more than S on every encoder, and their gains
+are nearly additive on the T, S and L encoders. Removing
+GH from SGHAQuant costs 2.3 to 3.4 points on T, S and
+L, with 95% confidence intervals from a paired bootstrap
+over the images excluding zero, and changes B+ by +0.21
+within its interval. Replacing A by the per-layer closed form
+of QwT-v2 [36] (Table 8b) costs 0.2 to 1.4 points, with in-
+tervals excluding zero on T, S and L. Against GPTQ, which
+is in the same time class, A adds 1.7 to 3.4 points over
+rounding to nearest where GPTQ changes mIoU by −0.5
+to +0.6, and A on GPTQ weights is within 0.3 points of A
+on rounded weights (Table 8c). On SAM2.1 at least, A thus
+gains more accuracy than the closed form of QwT-v2 and
+Table 8. Ablation on SAM2.1, point-prompt mIoU on the engine,
+mean of two fitting seeds. (a) none: no GH, S or A, in simula-
+tion (the simulated GH row is within 0.2 of the engine row); then
+each addition relative to GH; the last row removes GH. (b) A per-
+layer closed-form affine (our reimplementation of QwT-v2 [36])
+in place of A, as a difference to SGHAQuant. Both corrections
+use the same calibration inputs and layer set, with identical S, GH
+and static fc2 scales. ∗: the 95% confidence interval from a paired
+bootstrap over the images excludes 0. (c) Weights rounded to near-
+est or by GPTQ, each without and with A; mean of two seeds,
+simulation.
+T
+S
+B+
+L
+FP32 reference
+60.68
+62.11
+60.41
+68.70
+(a) parts
+none (sim.)
+50.79
+54.34
+55.95
+57.57
+GH
+56.10
+58.18
+58.61
+64.40
++ S
+58.04
+59.28
+58.90
+66.38
++ A
+59.35
+61.77
+60.67
+67.71
++ S and A (SGHAQuant)
+60.78
+62.42
+60.57
+68.38
+S and A, no GH
+58.17
+60.12
+60.78
+65.00
+(b) A replaced by a per-layer closed form, vs. SGHAQuant
+QwT-v2 closed form [36]
+−1.37∗
+−1.33∗
+−0.19
+−0.41∗
+(c) weights after GH and S, simulation (fit minutes, T to L)
+round to nearest
+58.14
+59.17
+59.07
+66.40
+GPTQ [8] (0.3 to 2.1)
+58.68
+59.78
+59.01
+65.87
+round to nearest, A (1.9 to 9.2)
+60.83
+62.54
+60.74
+68.48
+GPTQ, A
+60.86
+62.29
+60.71
+68.46
+than GPTQ, and GPTQ adds little on top of A.
+6. Conclusion
+The unsigned Hadamard rotation is unstable on vision trans-
+formers at the GELU-fed fc2 input, where the all-ones
+row collects each token’s channel sum into one coordi-
+nate. Groups of 64 channels bound this coordinate inside
+the kernel that produces the activation. Inserted before the
+quantizers of four PTQ methods, the grouped rotation im-
+proves all 28 method-model pairs on seven ImageNet mod-
+els. With SGHAQuant, our native INT4 SAM2.1 encoders
+stay within 0.4 mIoU of floating point and run 1.12 to 1.27×
+faster than the same engine’s W8A8 path.
+Limitations.
+Every cell of Table 3 is one calibration draw.
+The engine quantizes qkv, fc1 and fc2 only, and the W4A4
+speedup needs INT4 tensor cores and is measured on one
+RTX 4090 and one RTX 3090; the Hopper and Blackwell
+generations drop INT4 tensor cores, so the speedup applies
+to the installed Ampere and Ada GPUs. Table 6 and the
+AHCQ-SAM rows of Table 3 are simulations; the SAM
+mask decoder is out of scope except inside AHCQ-SAM.
+Without reconstruction, the full-width Hadamard with ran-
+dom signs is up to one point above GH (Table 1), at the cost
+of the separate fc2 pass of Sec. 5.3; should that pass become
+8
+
+
+[PDF page 9]
+cheap, the randomized full-width rotation would be a better
+choice, whereas with S and A the two are within 0.3 points.
+LLM Usage Statement
+We used Claude Code (Anthropic), an LLM-based coding
+assistant, to write and refactor code under our direction, to
+run experiments and collect their logs, to search the litera-
+ture, and to edit the writing. It generated no data or results;
+the method, the experiments, the baselines and the claims
+are ours, and we verified every reported number and take
+responsibility for the content.
+References
+[1] Saleh Ashkboos, Amirkeivan Mohtashami, Maximilian L.
+Croci, Bo Li, Pashmina Cameron, Martin Jaggi, Dan Alis-
+tarh, Torsten Hoefler, and James Hensman. QuaRot: Outlier-
+free 4-bit inference in rotated LLMs. In NeurIPS, 2024.
+[2] Yoshua Bengio, Nicholas L´eonard, and Aaron Courville.
+Estimating or propagating gradients through stochastic
+neurons for conditional computation.
+arXiv preprint
+arXiv:1308.3432, 2013.
+[3] Jerry Chee, Yaohui Cai, Volodymyr Kuleshov, and Christo-
+pher De Sa. QuIP: 2-bit quantization of large language mod-
+els with guarantees. In NeurIPS, pages 4396–4429, 2023.
+[4] Tim Dettmers, Mike Lewis, Younes Belkada, and Luke
+Zettlemoyer.
+LLM.int8(): 8-bit matrix multiplication for
+transformers at scale.
+In NeurIPS, pages 30318–30332,
+2022.
+[5] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is
+worth 16x16 words: Transformers for image recognition at
+scale. In ICLR, 2021.
+[6] Marco Federici, Riccardo Del Chiaro, Boris van Breugel,
+Paul Whatmough, and Markus Nagel. HadaNorm: Diffusion
+transformer quantization through mean-centered transforma-
+tions. arXiv preprint arXiv:2506.09932, 2025.
+[7] Weilun Feng, Haotong Qin, Mingqiang Wu, Chuanguang
+Yang, Yuqi Li, Xiangqi Li, Zhulin An, Libo Huang, Yulun
+Zhang, Michele Magno, and Yongjun Xu. Quantized visual
+geometry grounded transformer. In ICLR, 2026.
+[8] Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Al-
+istarh. GPTQ: Accurate post-training quantization for gen-
+erative pre-trained transformers. In ICLR, 2023.
+[9] Minghao Fu, Hao Yu, Jie Shao, Junjie Zhou, Ke Zhu, and
+Jianxin Wu. Quantization without tears. In CVPR, pages
+4462–4472, 2025.
+[10] Zheng Ge, Songtao Liu, Feng Wang, Zeming Li, and Jian
+Sun.
+YOLOX: Exceeding YOLO series in 2021.
+arXiv
+preprint arXiv:2107.08430, 2021.
+[11] Dan Hendrycks and Kevin Gimpel.
+Gaussian error linear
+units (GELUs). arXiv preprint arXiv:1606.08415, 2016.
+[12] Feice Huang, Zuliang Han, Xing Zhou, Yihuang Chen, Lifei
+Zhu, and Haoqian Wang. ConvRot: Rotation-based plug-
+and-play 4-bit quantization for diffusion transformers. arXiv
+preprint arXiv:2512.03673, 2025.
+[13] Hyunha Hwang, Xuan Truong Nguyen, and Hyuk-Jae Lee.
+LS-ViT: Least-squares hessian based block reconstruction
+for low-bit post-training quantization of vision transformers.
+In CVPR, pages 33588–33597, 2026.
+[14] Nataˇsa Jovanovi´c, Mathieu Salzmann, and Saqib Javed. Cen-
+triQ: Calibration-free quantization of diffusion transformers
+via exact mean centering. arXiv preprint arXiv:2610.06260,
+2026.
+[15] Seunghyeon Kim, Taesun Yeom, Jinho Kim, Wonpyo Park,
+Kyuyeun Kim, and Jaeho Lee. Activation quantization of
+vision encoders needs prefixing registers. In ECCV, pages
+20–37, 2026.
+[16] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao,
+Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-
+head, Alexander C. Berg, Wan-Yen Lo, Piotr Doll´ar, and
+Ross Girshick. Segment anything. In ICCV, 2023.
+[17] Piotr Kluska, Adri´an Castell´o, Florian Scheidegger, A. Cris-
+tiano I. Malossi, and Enrique S. Quintana-Ort´ı. QAttn: Effi-
+cient GPU kernels for mixed-precision vision transformers.
+In CVPR Workshops, pages 3648–3657, 2024.
+[18] Muyang Li, Yujun Lin, Zhekai Zhang, Tianle Cai, Xiuyu Li,
+Junxian Guo, Enze Xie, Chenlin Meng, Jun-Yan Zhu, and
+Song Han. SVDQuant: Absorbing outliers by low-rank com-
+ponents for 4-bit diffusion models. In ICLR, 2025.
+[19] Shile Li, Markus Karmann, and Onay Urfalioglu.
+Joint
+post-training quantization of vision transformers with
+learned prompt-guided data generation.
+arXiv preprint
+arXiv:2602.18861, 2026.
+[20] Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang, Peng Hu, Qi
+Zhang, Fengwei Yu, Wei Wang, and Shi Gu. BRECQ: Push-
+ing the limit of post-training quantization by block recon-
+struction. In ICLR, 2021.
+[21] Zhikai Li, Junrui Xiao, Lianwei Yang, and Qingyi Gu.
+RepQ-ViT: Scale reparameterization for post-training quan-
+tization of vision transformers.
+In ICCV, pages 17227–
+17236, 2023.
+[22] Haokun Lin, Haobo Xu, Yichen Wu, Jingzhi Cui, Yingtao
+Zhang, Linzhan Mou, Linqi Song, Zhenan Sun, and Ying
+Wei. DuQuant: Distributing outliers via dual transformation
+makes stronger quantized LLMs. In NeurIPS, 2024.
+[23] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays,
+Pietro Perona, Deva Ramanan, Piotr Doll´ar, and C. Lawrence
+Zitnick. Microsoft COCO: Common objects in context. In
+ECCV, pages 740–755, 2014.
+[24] Yang Lin, Tianyu Zhang, Peiqin Sun, Zheng Li, and
+Shuchang Zhou. FQ-ViT: Post-training quantization for fully
+quantized vision transformer. In IJCAI, 2022.
+[25] Yujun Lin, Haotian Tang, Shang Yang, Zhekai Zhang,
+Guangxuan Xiao, Chuang Gan, and Song Han.
+QServe:
+W4A8KV4 quantization and system co-design for efficient
+LLM serving. In MLSys, 2025.
+[26] Zechun Liu, Changsheng Zhao, Igor Fedorov, Bilge So-
+ran, Dhruv Choudhary, Raghuraman Krishnamoorthi, Vikas
+Chandra, Yuandong Tian, and Tijmen Blankevoort. Spin-
+Quant: LLM quantization with learned rotations. In ICLR,
+2025.
+9
+
+
+[PDF page 10]
+[27] Chengtao Lv, Hong Chen, Jinyang Guo, Yifu Ding, and Xi-
+anglong Liu. PTQ4SAM: Post-training quantization for seg-
+ment anything. In CVPR, 2024.
+[28] Jaehyeon Moon, Dohyung Kim, Junyong Cheon, and Bum-
+sub Ham.
+Instance-aware group quantization for vision
+transformers. In CVPR, pages 16132–16141, 2024.
+[29] Jaewoo Park and Jihae Lee. When and how to rotate: Loss
+design and activation granularity for rotation-based vision
+model quantization. IEEE Access, 14:150171–150191, 2026.
+[30] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, et al. SAM 2: Seg-
+ment anything in images and videos. In ICLR, 2025.
+[31] Chaitanya Ryali, Yuan-Ting Hu, Daniel Bolya, Chen Wei,
+Haoqi Fan, Po-Yao Huang, Vaibhav Aggarwal, Arkabandhu
+Chowdhury, Omid Poursaeed, Judy Hoffman, et al.
+Hi-
+era: A hierarchical vision transformer without the bells-and-
+whistles. In ICML, 2023.
+[32] Wenqi Shao, Mengzhao Chen, Zhaoyang Zhang, Peng Xu,
+Lirui Zhao, Zhiqian Li, Kaipeng Zhang, Peng Gao, Yu Qiao,
+and Ping Luo.
+OmniQuant: Omnidirectionally calibrated
+quantization for large language models. In ICLR, 2024.
+[33] Yuantian Shao, Peisong Wang, Yuanteng Chen, Chang Xu,
+Zhihui Wei, and Jian Cheng. Block rotation is all you need
+for MXFP4 quantization. In ICML, 2026.
+[34] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov,
+Marc Szafraniec, Seungeun Yi, Micha¨el Ramamonjisoa,
+et al. DINOv3. arXiv preprint arXiv:2508.10104, 2025.
+[35] Yuxuan Sun, Ruikang Liu, Haoli Bai, Han Bao, Kang Zhao,
+Yuening Li, Jiaxin Hu, Xianzhi Yu, Lu Hou, Chun Yuan, Xin
+Jiang, Wulong Liu, and Jun Yao. FlatQuant: Flatness matters
+for LLM quantization. In ICML, 2025.
+[36] Ningyuan Tang, Minghao Fu, Hao Yu, and Jianxin Wu.
+QwT-v2: Practical, effective and efficient post-training quan-
+tization. arXiv preprint arXiv:2505.20932, 2025.
+[37] Hoai-Chau Tran, Chi H. Nguyen, Duy M. H. Nguyen, Math-
+ias Niepert, Fan Lai, and Khoa D. Doan. SparseSAM: Struc-
+tured sparsification of activations in segment anything mod-
+els. arXiv preprint arXiv:2605.17633, 2026.
+[38] Albert Tseng,
+Jerry Chee,
+Qingyao Sun,
+Volodymyr
+Kuleshov, and Christopher De Sa. QuIP#: Even better LLM
+quantization with Hadamard incoherence and lattice code-
+books. In ICML, pages 48630–48656, 2024.
+[39] Xiuying Wei, Ruihao Gong, Yuhang Li, Xianglong Liu, and
+Fengwei Yu. QDrop: Randomly dropping quantization for
+extremely low-bit post-training quantization. In ICLR, 2022.
+[40] Xiuying Wei, Yunchen Zhang, Xiangguo Zhang, Ruihao
+Gong, Shanghang Zhang, Qi Zhang, Fengwei Yu, and Xi-
+anglong Liu. Outlier Suppression: Pushing the limit of low-
+bit transformer language models. In NeurIPS, pages 17402–
+17414, 2022.
+[41] Houji Wen, Jiangyong Yu, Dawei Yang, and Jun Li. CAR-
+SAM: Cross-attention reconstruction for post-training quan-
+tization of the segment anything model.
+In CVPR, pages
+33632–33641, 2026.
+[42] Zhuguanyu Wu, Jiaxin Chen, Hanwen Zhong, Di Huang,
+and Yunhong Wang.
+AdaLog: Post-training quantization
+for vision transformers with adaptive logarithm quantizer. In
+ECCV, 2024.
+[43] Zhuguanyu Wu, Shihe Wang, Jiayi Zhang, Jiaxin Chen, and
+Yunhong Wang. FIMA-Q: Post-training quantization for vi-
+sion transformers by fisher information matrix approxima-
+tion. In CVPR, pages 14891–14900, 2025.
+[44] Zhuguanyu Wu, Jiayi Zhang, Jiaxin Chen, Jinyang Guo, Di
+Huang, and Yunhong Wang. APHQ-ViT: Post-training quan-
+tization with average perturbation hessian based reconstruc-
+tion for vision transformers. In CVPR, pages 9686–9695,
+2025.
+[45] Guangxuan Xiao, Ji Lin, Mickael Seznec, Hao Wu, Julien
+Demouth, and Song Han. SmoothQuant: Accurate and ef-
+ficient post-training quantization for large language models.
+In ICML, 2023.
+[46] Zhihang Yuan, Chenhao Xue, Yiqi Chen, Qiang Wu, and
+Guangyu Sun. PTQ4ViT: Post-training quantization for vi-
+sion transformers with twin uniform quantization. In ECCV,
+2022.
+[47] Hao Zhang, Feng Li, Shilong Liu, Lei Zhang, Hang Su, Jun
+Zhu, Lionel M. Ni, and Heung-Yeung Shum. DINO: DETR
+with improved denoising anchor boxes for end-to-end object
+detection. In ICLR, 2023.
+[48] Wenlun Zhang, Yunshan Zhong, Shimpei Ando, and Kentaro
+Yoshioka.
+AHCPTQ: Accurate and hardware-compatible
+post-training quantization for segment anything model. In
+ICCV, pages 22383–22392, 2025.
+[49] Wenlun Zhang, Yunshan Zhong, Weiqi Yan, Shengchuan
+Zhang, Shimpei Ando, and Kentaro Yoshioka. AHCQ-SAM:
+Toward accurate and hardware-compatible post-training
+segment anything model quantization.
+arXiv preprint
+arXiv:2503.03088, 2026.
+[50] Tianchen Zhao, Tongcheng Fang, Haofeng Huang, Rui Wan,
+Widyadewi Soedarmadji, Enshu Liu, Shiyao Li, Zinan Lin,
+Guohao Dai, Shengen Yan, Huazhong Yang, Xuefei Ning,
+and Yu Wang. ViDiT-Q: Efficient and accurate quantization
+of diffusion transformers for image and video generation. In
+ICLR, 2025.
+[51] Yilong Zhao, Chien-Yu Lin, Kan Zhu, Zihao Ye, Lequn
+Chen, Size Zheng, Luis Ceze, Arvind Krishnamurthy, Tianqi
+Chen, and Baris Kasikci. Atom: Low-bit quantization for ef-
+ficient and accurate LLM serving. In MLSys, pages 196–209,
+2024.
+[52] Yunshan Zhong, You Huang, Jiawei Hu, Yuxin Zhang, and
+Rongrong Ji. Towards accurate post-training quantization of
+vision transformers via error reduction. IEEE Transactions
+on Pattern Analysis and Machine Intelligence, 47(4):2676–
+2692, 2025.
+[53] Yunshan Zhong, Jiawei Hu, Mingbao Lin, Mengzhao Chen,
+and Rongrong Ji. I&S-ViT: An inclusive & stable method for
+post-training ViTs quantization. IEEE Transactions on Pat-
+tern Analysis and Machine Intelligence, 48(2):1063–1080,
+2026.
+10
+
+
+[PDF page 11]
+Localizing and Fixing the Instability of Hadamard Rotations
+on 4-bit Vision Transformers
+Supplementary Material
+A. Collected-Coordinate Diagnostic, Extended
+Table S1 extends Table 2 of the main paper to the fc1 input
+and to Swin and Hiera, and adds a third statistic, the ratio.
+Table S2 extends the fc2 diagnostic to vision and language
+models with GELU, ReLU and SwiGLU activations. These
+tables support two observations in Sec. 3 of the main paper.
+In Table S1, at full width the collected coordinate sets the
+fc2 range in every block, but stays far below the maximum
+at qkv and fc1. Table S2 shows the same fc2 pattern at
+GELU- and ReLU-fed inputs. At the SwiGLU-fed inputs
+of EVA-02 and Qwen2.5, the channel means cancel and no
+collected-coordinate outlier appears.
+The ratio is the largest magnitude of the collected co-
+ordinate over all tokens, divided by the 99.9th percentile
+of the magnitudes of all other rotated coordinates. It mea-
+sures how far the collected coordinate lies above the bulk of
+the input. When the collected coordinate sets a max-scaled
+range, the other coordinates fill only 1/ratio of that range,
+and log2(ratio) of the 4 bits are spent on the collected coor-
+dinate alone. A ratio well above 1 marks the collected coor-
+dinate as an outlier. For example, the full-width Hadamard
+at fc2 reaches 3.07 to 9.08 (Table S1). An ordinary coordi-
+nate gives a ratio near 1, as the random rotation does with
+1.09 to 1.64, and a ratio below 1 places the collected coor-
+dinate inside the bulk.
+Definitions.
+Let X ∈RM×K be a layer input of the
+floating-point model and Y = XH its rotation.
+For a
+full-width Hadamard, whose first row is all ones, the col-
+lected coordinate is coordinate 0 of Y, each token’s chan-
+nel sum divided by
+√
+K. For GH every group of n chan-
+nels has its own coordinate 0, and the statistics use the
+largest of these K/n coordinates. For a random orthogo-
+nal rotation it is the coordinate most aligned with the direc-
+tion of the token mean. Over all tokens of a block, share
+= max |collected|/ max |Y|, so a share of 1.00 means that
+the collected coordinate sets a max-scaled per-tensor range.
+Ratio = max |collected|/p99.9|other coordinates|, as above.
+Bits = log2(max |Y|/p99.9|Y|) over the whole rotated in-
+put, the levels of a max-scaled 4-bit grid spent above the
+99.9th percentile.
+The three statistics are computed per
+block on 8 images with every token and reported as the me-
+dian over blocks. GH uses 64 channels at fc2 and, at qkv
+and fc1, the largest power of two dividing K, at most 128
+(16 to 128 on Hiera). Full-width matrices for widths that
+are not powers of two are Kronecker products of a small
+Hadamard matrix and a Sylvester matrix, as in QuIP# and
+QuaRot [1, 38], with signs chosen so that row 0 is all ones.
+Ten models.
+Table S1 adds the fc1 input and six encoders
+to Table 2 of the main paper. At the LN-fed inputs qkv
+and fc1 the three rotations spend the same 0.49 to 0.78 bits
+on every model. At the fc2 input the full-width Hadamard
+sets the maximum in every block of every model, with a
+share of 1.00 in the median block and at least 0.99 in ev-
+ery block. Under the full-width Hadamard, the collected
+coordinate consumes 1.07 to 2.21 bits of quantization range
+on the plain ViTs, 1.48 and 1.98 bits on Swin-S and Swin-
+B, and 2.46 to 3.10 bits on the four Hiera encoders. By
+comparison, the corresponding quantization-range costs are
+0.70 to 0.95 bits for GH and 0.83 to 1.05 bits for the random
+rotation. With the rotation at qkv and fc1 only, the full-
+width Hadamard and GH differ by at most 0.9 percentage
+points in top-1 accuracy on DeiT-S, ViT-S and EVA-02-S,
+and by 0.48 mIoU points on Hiera-T. With the rotation at fc2
+as well, the full-width Hadamard trails GH by 4.5 and 12.1
+percentage points in top-1 accuracy on DeiT-S and ViT-S,
+respectively, and by 8.3 mIoU points on Hiera-T. It ties GH
+on EVA-02-S and EVA-02-B, whose fc2 inputs have no col-
+lected coordinate (Table 1 of the main paper and Table S3).
+GELU and ReLU against SwiGLU.
+Table S2 compares
+the fc2 or down-projection input of GELU and ReLU mod-
+els with that of SwiGLU models.
+At every GELU- or
+ReLU-fed input the share is 1.00 in every block. The full-
+width Hadamard spends 2.0 to 3.3 bits there, against 0.8 to
+1.7 for GH and 0.9 to 1.6 for the random rotation. At the
+fc2 or down-projection inputs of EVA-02-S, EVA-02-B and
+Qwen2.5 the share is 0.32 to 0.60. The full-width Hadamard
+spends 0.82 to 1.04 bits there, no more than GH with 0.97 to
+1.85 or the random rotation with 0.98 to 1.26. On Qwen2.5
+GH spends more bits than the full-width or the random ro-
+tation. Its fc2 or down-projection input has outlier channels
+on every token, 3.85 bits before rotation, and 64 coordinates
+do not dilute them.
+B. Group Width Ablation
+Table S4 reports the measurements underlying the accuracy
+plateau from 64 to 384 channels discussed in Sec. 5.1 of the
+main paper. All rows use the W4A4 protocol of Table 1 of
+the main paper. The host is RepQ-ViT, the calibration draw
+is draw 0 with 32 ImageNet training images, the evalua-
+tion uses the full 50,000 validation images, and each table
+11
+
+
+[PDF page 12]
+Table S1. The collected coordinate on ten models (floating point, median over blocks, 8 images). Columns: input width K (range over
+stages for Swin and Hiera), bits of the unrotated input, and ratio, share and bits of GH, the full-width Hadamard and a random orthogonal
+rotation. Share 1.00: the collected coordinate sets a max-scaled range. Plain ViTs on ImageNet images with RepQ-ViT’s checkpoints
+(ViT-B AugReg); Swin with the 22k→1k checkpoints of Table 3 of the main paper; Hiera: the SAM2.1 image encoders on COCO images
+at 1024 pixels.
+none
+grouped H
+full-width H
+random
+Model
+input
+K
+bits
+ratio
+share
+bits
+ratio
+share
+bits
+ratio
+share
+bits
+DeiT-S
+qkv
+384
+1.25
+0.85
+0.60
+0.55
+0.26
+0.18
+0.58
+1.15
+0.76
+0.52
+fc1
+384
+1.62
+0.89
+0.64
+0.53
+0.31
+0.20
+0.56
+1.26
+0.81
+0.62
+fc2
+1536
+1.80
+1.60
+0.84
+0.92
+4.41
+1.00
+2.01
+1.18
+0.64
+0.89
+ViT-S
+qkv
+384
+1.01
+0.94
+0.65
+0.55
+0.30
+0.20
+0.53
+1.09
+0.74
+0.59
+fc1
+384
+1.55
+0.97
+0.68
+0.57
+0.29
+0.20
+0.56
+1.17
+0.85
+0.58
+fc2
+1536
+1.75
+1.69
+0.96
+0.83
+3.79
+1.00
+1.80
+1.23
+0.70
+0.85
+ViT-B
+qkv
+768
+1.32
+1.18
+0.79
+0.58
+0.39
+0.26
+0.62
+1.14
+0.74
+0.64
+fc1
+768
+1.91
+1.22
+0.74
+0.62
+0.47
+0.32
+0.60
+1.24
+0.75
+0.65
+fc2
+3072
+2.22
+1.64
+0.91
+0.89
+4.79
+1.00
+2.21
+1.29
+0.64
+0.91
+DeiT-T
+qkv
+192
+0.64
+0.86
+0.60
+0.53
+0.18
+0.12
+0.54
+1.11
+0.74
+0.53
+fc1
+192
+0.67
+0.86
+0.59
+0.52
+0.22
+0.16
+0.49
+1.20
+0.86
+0.50
+fc2
+768
+1.30
+1.56
+0.83
+0.83
+3.13
+1.00
+1.07
+1.23
+0.70
+0.83
+Swin-S
+qkv
+96–768
+1.49
+1.07
+0.70
+0.59
+0.31
+0.21
+0.58
+1.21
+0.79
+0.62
+fc1
+96–768
+0.89
+1.00
+0.64
+0.63
+0.22
+0.15
+0.60
+1.24
+0.81
+0.62
+fc2
+384–3072
+1.78
+1.64
+0.87
+0.86
+3.07
+1.00
+1.48
+1.25
+0.67
+0.92
+Swin-B
+qkv
+128–1024
+1.32
+1.09
+0.70
+0.68
+0.33
+0.21
+0.60
+1.22
+0.80
+0.57
+fc1
+128–1024
+1.03
+1.10
+0.70
+0.63
+0.29
+0.20
+0.57
+1.29
+0.84
+0.58
+fc2
+512–4096
+1.83
+1.71
+0.92
+0.84
+4.36
+1.00
+1.98
+1.36
+0.72
+0.90
+Hiera-T
+qkv
+96–768
+0.90
+1.13
+0.66
+0.70
+0.32
+0.20
+0.74
+1.39
+0.86
+0.74
+fc1
+96–768
+0.79
+1.15
+0.70
+0.70
+0.47
+0.28
+0.67
+1.43
+0.87
+0.70
+fc2
+384–3072
+1.72
+1.80
+0.87
+0.70
+6.17
+1.00
+2.48
+1.56
+0.81
+0.96
+Hiera-S
+qkv
+96–768
+1.00
+1.08
+0.64
+0.74
+0.35
+0.21
+0.76
+1.39
+0.82
+0.72
+fc1
+96–768
+0.77
+1.13
+0.68
+0.67
+0.43
+0.27
+0.69
+1.42
+0.88
+0.69
+fc2
+384–3072
+1.63
+1.76
+0.89
+0.83
+5.93
+1.00
+2.46
+1.59
+0.85
+0.91
+Hiera-B+
+qkv
+112–896
+1.04
+1.30
+0.79
+0.72
+0.39
+0.23
+0.75
+1.44
+0.79
+0.78
+fc1
+112–896
+0.96
+1.23
+0.76
+0.67
+0.44
+0.28
+0.69
+1.48
+0.90
+0.71
+fc2
+448–3584
+2.02
+2.21
+0.96
+0.76
+8.92
+1.00
+2.93
+1.54
+0.77
+0.98
+Hiera-L
+qkv
+144–1152
+0.88
+1.33
+0.78
+0.76
+0.46
+0.27
+0.73
+1.37
+0.81
+0.75
+fc1
+144–1152
+1.07
+1.42
+0.84
+0.73
+0.57
+0.33
+0.75
+1.48
+0.91
+0.73
+fc2
+576–4608
+2.23
+2.26
+0.90
+0.95
+9.08
+1.00
+3.10
+1.64
+0.78
+1.05
+Table S2. The coordinate follows the activation function (fc2 or down-projection input, floating point, median over blocks; 8 images, or
+8 sequences of 512 WikiText-2 tokens for the language models). ¯µ/σ: mean over channels of the channel mean, divided by the median
+channel standard deviation. Neg.: fraction of channels with a negative mean. Other columns as in Table S1. EVA-02-B has a LayerNorm
+between the SwiGLU product and fc2; both tensors are listed. CLIP: the OpenAI ViT-B/16 image tower.
+none
+grouped H
+full-width H
+random
+Model
+activation
+K
+¯µ/σ
+neg.
+bits
+share
+bits
+ratio
+share
+bits
+share
+bits
+DeiT-S
+GELU
+1536
+−0.225
+0.88
+1.80
+0.84
+0.92
+4.41
+1.00
+2.01
+0.64
+0.89
+CLIP ViT-B/16
+QuickGELU
+3072
+−0.432
+0.90
+2.20
+0.87
+0.73
+8.48
+1.00
+3.02
+0.69
+0.89
+GPT-2
+GELU
+3072
+−0.320
+0.88
+2.40
+0.80
+1.13
+8.09
+1.00
+2.96
+0.75
+0.93
+Pythia-410M
+GELU
+4096
+−0.347
+0.90
+3.11
+0.81
+1.02
+9.91
+1.00
+3.27
+0.67
+1.07
+OPT-125M
+ReLU
+3072
++0.381
+0.01
+2.48
+1.00
+1.65
+6.10
+1.00
+2.56
+0.61
+1.58
+OPT-1.3B
+ReLU
+8192
++0.270
+0.01
+2.63
+1.00
+1.28
+8.26
+1.00
+3.03
+0.69
+1.06
+EVA-02-S 336
+SwiGLU
+1024
+−0.007
+0.51
+2.55
+0.79
+0.97
+1.00
+0.60
+0.82
+0.50
+1.26
+EVA-02-B 448, product
+SwiGLU
+2048
++0.074
+0.51
+3.23
+0.93
+0.43
+0.96
+0.65
+0.57
+0.94
+0.72
+EVA-02-B 448, fc2 input
+SwiGLU, LN
+2048
++0.001
+0.51
+3.30
+0.86
+1.09
+0.58
+0.32
+0.87
+0.54
+0.98
+Qwen2.5-1.5B
+SwiGLU
+8960
++0.000
+0.50
+3.85
+0.93
+1.85
+1.16
+0.58
+1.04
+0.56
+1.13
+comes from one machine. Paired differences compare the
+per-image predictions of two rows over the 50,000 images
+with the McNemar statistic and carry 95% intervals.
+At fc2, ImageNet top-1 accuracy is nearly flat for group
+12
+
+
+[PDF page 13]
+Table S3. EVA-02, a SwiGLU model, under RepQ-ViT with
+only qkv, fc1 and fc2 quantized, ImageNet top-1 (%), one cali-
+bration draw, 50,000 validation images.
+Transform
+EVA-02-S 336
+EVA-02-B 448
+floating point
+85.72
+88.26
+none
+71.08
+76.22
+full-width Hadamard
+82.65
+87.58
+grouped Hadamard (GH)
+82.66
+87.28
+random orthogonal
+83.15
+87.61
+S, GH
+83.28
+87.54
+S, full-width Hadamard
+83.69
+87.50
+S, GH with 128-wide fc2 groups
+83.42
+87.65
+widths of 64 to 384 channels: 74.48% to 74.66% on DeiT-S
+and 72.39% to 72.91% on ViT-S (Table S4). Wider groups
+reduce accuracy; full-width groups (1536 channels) lose 4.0
+and 11.7 percentage points relative to 64-channel groups on
+DeiT-S and ViT-S, respectively. Groups of 16 and 32 chan-
+nels also perform worse on DeiT-S. We choose 64 chan-
+nels to limit fusion cost: it is the narrowest width on the
+plateau and the largest power of two dividing every model’s
+fc2 width. At qkv and fc1, 128-channel groups keep top-1
+accuracy within 0.4 percentage points of the full-width ro-
+tation on both models.
+Random signs on GH.
+Under RepQ-ViT without S or A,
+adding random signs to GH changes ImageNet top-1 accu-
+racy by +0.25 and +0.36 percentage points on DeiT-S, and
++0.33 and −0.21 on ViT-S, across two sign seeds relative to
+GH without random signs. These changes are small and not
+consistently positive, so we use GH without random signs
+by default.
+C. SmoothQuant Scaling Against the Grouped
+Rotation
+This section compares SmoothQuant’s per-channel scaling
+with GH under the same W4A4 plug-in protocol on RepQ-
+ViT (Table S5).
+For the SmoothQuant baseline, we replace the rotation
+with per-channel scaling [45]:
+sc =
+maxt |xtc|
+α
+maxo |Woc|
+1−α .
+Here, sc is the scale for input channel c, xtc is the floating-
+point input activation of token t in channel c, and Woc is
+the pretrained weight connecting input channel c to output
+channel o. The activation maximum is taken over all tokens
+in the 32 calibration images, and the weight maximum over
+all output channels. The exponent α ∈[0, 1] controls the
+balance between activation and weight magnitudes in the
+scale; we set α = 0.5 in these comparisons. At qkv, fc1 and
+fc2, we divide input channel c by sc before per-tensor acti-
+vation quantization and multiply the corresponding weight
+column by sc. SmoothQuant, GH and the no-transform per-
+tensor baseline use the same quantizer configurations. The
+original RepQ-ViT baseline is reported separately because
+it retains LayerNorm reparameterization.
+At α = 0.5, SmoothQuant trails GH by 4.4 to 22.8 per-
+centage points in ImageNet top-1 accuracy across all seven
+models; all paired 95% confidence intervals for these differ-
+ences exclude zero. Compared with the no-transform per-
+tensor baseline, SmoothQuant improves top-1 accuracy by
+7.8 percentage points on DeiT-S and 1.6 percentage points
+on DeiT-B. The 0.3-percentage-point increase on DeiT-T
+is not statistically significant (p = 0.15). On ViT-S, ViT-
+B, Swin-S and Swin-B, it instead reduces top-1 accuracy
+by 1.5 to 11.5 percentage points. In separate W4A4 sim-
+ulations on the SAM2.1 Hiera-T and Hiera-L encoders,
+SmoothQuant with α = 0.5 trails GH by 0.9 and 7.5 mIoU
+points, respectively.
+D. Plug-in Details
+We give here the implementation details of S and A on
+RepQ-ViT and the experimental controls for the host meth-
+ods in Table 3 of the main paper. For the ImageNet hosts,
+we use the released calibration and reconstruction configu-
+rations, with the GH integration described in Sec. 5.2 of the
+main paper. For these ImageNet hosts, we follow the eval-
+uation protocol and image preprocessing of their released
+implementations and report top-1 accuracy on all 50,000
+ImageNet validation images.
+S and A on RepQ-ViT.
+On RepQ-ViT, we use 512 addi-
+tional ImageNet training images, separate from the 32 im-
+ages used for host quantizer calibration, to estimate the S
+statistics and fit A. S uses floating-point input statistics from
+these images. A uses cached floating-point block inputs and
+outputs and the relative output MSE of Eq. (4) of the main
+paper. The fit runs 1,000 steps with one image per step,
+AdamW at a learning rate of 5 × 10−3, zero weight decay,
+cosine decay and gradient-norm clipping at 1. Weights and
+calibrated host quantizers stay fixed. During A fitting, we
+keep the host quantizers’ forward computations unchanged
+and use a straight-through estimator [2] to pass gradients
+through rounding. Gradients pass through inputs within the
+quantization range and are blocked for inputs clipped to its
+boundaries. On this host A corrects all quantized linear lay-
+ers within the blocks, including proj and the Swin patch-
+merging reduction, which receive A alone with their host
+input quantization retained. The patch embedding, the clas-
+sification head and the attention products receive no trans-
+form. On our machine with a single RTX 4090, fitting A
+takes 95 s for ViT-B and 202 s for Swin-S.
+13
+
+
+[PDF page 14]
+Table S4. Group width, ImageNet top-1 (%) with GH only and RepQ-ViT’s quantizers. Top: fc2 width with qkv and fc1 at 128; 1536 is
+the full width. Bottom: qkv and fc1 width with fc2 at 64.
+fc2 width
+16
+32
+64
+128
+256
+384
+512
+768
+1536
+DeiT-S
+69.09
+73.49
+74.57
+74.48
+74.61
+74.66
+74.22
+73.14
+70.59
+ViT-S
+72.39
+73.00
+72.61
+72.39
+72.91
+72.39
+71.73
+68.10
+60.92
+qkv and fc1 width
+32
+64
+128
+full
+DeiT-S
+73.13
+74.12
+74.57
+74.69
+ViT-S
+72.99
+72.81
+72.61
+72.95
+Table S5. SmoothQuant scaling versus GH on RepQ-ViT. ImageNet top-1 accuracy (%) under the W4A4 plug-in protocol of Table 3 of
+the main paper. none (RepQ-ViT): the original baseline with LayerNorm reparameterization; none (per-tensor): the same per-tensor input
+quantizer configuration as SmoothQuant and GH at qkv, fc1 and fc2, with neither scaling nor rotation; SmoothQuant: per-channel scaling
+with α = 0.5 at these three inputs. Swin-B uses the zero-point fix.
+Transform
+ViT-S
+ViT-B
+DeiT-T
+DeiT-S
+DeiT-B
+Swin-S
+Swin-B
+none (RepQ-ViT)
+65.24
+72.13
+57.95
+68.93
+75.68
+79.69
+80.71
+none (per-tensor)
+61.71
+72.22
+50.23
+44.06
+73.40
+79.68
+80.18
+SmoothQuant
+60.23
+60.68
+50.53
+51.82
+75.01
+76.28
+74.80
+GH
+72.61
+81.08
+62.40
+74.57
+79.37
+81.23
+82.45
+Table S6. ViT-B and Swin-S checkpoints of the published Ima-
+geNet results in Table 3 of the main paper, and our reproduction
+of each method on that checkpoint (top-1, ours / published).
+Checkpoint
+Top-1, ours / published
+Method
+ViT-B
+Swin-S
+ViT-B
+Swin-S
+RepQ-ViT AugReg
+1k
+68.24 / 68.48 79.54 / 79.45
+I&S-ViT
+AugReg
+1k
+80.16 / 80.07 81.11 / 81.17
+FIMA-Q
+AugReg2 22k→1k 82.96 / 83.04 81.76 / 81.82
+LS-ViT
+AugReg2 22k→1k 83.05 / 83.08 81.81 / 81.82
+Others∗
+not verified
+∗PTQ4ViT, ERQ, APHQ-ViT and RepQ-ViT + QwT.
+Checkpoints.
+To ensure a fair comparison, we use the
+same pretrained checkpoint for each ImageNet model
+across all four reproduced host methods and their plug-
+in variants in Table 3 of the main paper.
+Specifically,
+we use ViT-B AugReg2 and the ImageNet-22k-pretrained,
+ImageNet-1k-finetuned checkpoints for Swin-S and Swin-
+B, following the checkpoint choices of FIMA-Q and LS-
+ViT. Results quoted from prior papers may use different
+checkpoints; Table S6 summarizes these differences for
+ViT-B and Swin-S.
+Zero-point defect of RepQ-ViT on Swin-B.
+In our
+Swin-B reproduction, a nearly inactive LayerNorm channel
+produces an extremely small quantization step, causing an
+out-of-range zero point in RepQ-ViT’s reparameterization.
+We fix this by setting a lower bound of 1% of the median
+channel step before reparameterization. The fix raises Ima-
+geNet top-1 accuracy from 70.48% to 80.71%, while leav-
+ing the GH variants unchanged (Table S7). Table 3 of the
+Table S7. RepQ-ViT W4A4 top-1 with the released code and
+with the zero-point fix (released / fixed), on the checkpoints and
+calibration draw of Table 3 of the main paper. Our rows are iden-
+tical with and without the fix. Gains are against the fixed base.
+Model
+RepQ-ViT
++ GH + GH, S, A
+Gains
+ViT-S
+65.24 / 64.56 72.61
+75.73
++8.05, +11.17
+ViT-B
+72.13 / 72.26 81.08
+82.33
++8.82, +10.07
+DeiT-T
+57.95 / 57.78 62.40
+65.03
++4.61, +7.25
+DeiT-S
+68.93 / 68.87 74.57
+76.05
++5.70, +7.18
+DeiT-B
+75.68 / 75.50 79.37
+80.19
++3.87, +4.69
+Swin-S
+79.69 / 79.71 81.23
+81.48
++1.51, +1.77
+Swin-B 70.48 / 80.71 82.45
+83.19
++1.74, +2.48
+main paper uses the corrected Swin-B baseline and the orig-
+inal RepQ-ViT implementation for the other six models.
+Calibration draws.
+Table S8 evaluates the stability of
+GH gains across three calibration draws for the eight host–
+model pairs with the smallest GH gains over their respective
+baselines in Table 3 of the main paper. The reproduced Ima-
+geNet results in the main table use one draw per pair. Within
+each draw, the baseline and GH use the same calibration
+images and cached crops, with matched random seeds for
+reconstruction.
+GH improves ImageNet top-1 accuracy in every draw for
+all eight pairs. Its mean gains range from 0.18 to 0.60 per-
+centage points, with sample standard deviations no greater
+than 0.10 percentage points.
+To account for the same validation images being used
+across draws, we first average each image’s paired correct-
+ness differences (GH minus baseline) over the three fitted
+14
+
+
+[PDF page 15]
+Table S8. GH stability across three calibration draws. The
+eight host–model pairs with the smallest GH gains in Table 3 of
+the main paper. Baseline and + GH: ImageNet top-1 accuracy
+(%); GH gain: paired difference in percentage points. Values are
+mean ± sample standard deviation across draws.
+Host
+Model
+Baseline
++ GH
+GH gain
+I&S-ViT
+Swin-S
+81.27±0.08
+81.45±0.05
++0.18±0.08
+I&S-ViT
+Swin-B
+82.55±0.09
+83.08±0.08
++0.52±0.04
+FIMA-Q
+DeiT-B
+80.23±0.03
+80.69±0.02
++0.46±0.02
+FIMA-Q
+Swin-S
+81.73±0.06
+82.12±0.08
++0.38±0.08
+FIMA-Q
+Swin-B
+83.46±0.04
+84.06±0.05
++0.60±0.07
+LS-ViT
+DeiT-B
+80.31±0.10
+80.81±0.04
++0.50±0.06
+LS-ViT
+Swin-S
+81.76±0.06
+82.11±0.06
++0.35±0.10
+LS-ViT
+Swin-B
+83.50±0.08
+84.05±0.01
++0.55±0.08
+draws. We then resample the 50,000 images with replace-
+ment 100,000 times and use the 2.5th and 97.5th percentiles
+of the resampled mean differences as the 95% confidence
+interval. These intervals reflect image-sampling uncertainty
+conditional on the three fitted draws. All eight intervals lie
+above zero; the smallest and largest mean gains are 0.18
+(95% CI: [0.07, 0.30]) and 0.60 ([0.49, 0.72]) percentage
+points, respectively.
+A two-sided normal-approximation
+test, using the mean paired difference and its standard er-
+ror across images, gives p < 0.002 for every pair.
+Of the 24 individual-draw comparisons, 23 are signif-
+icant at p < 0.05. The only exception is the first draw
+of I&S-ViT on Swin-S, where GH gains 0.10 percentage
+points (p = 0.32).
+In separate RepQ-ViT checks, redrawing both the cal-
+ibration and compensation images changes the top-1 ac-
+curacy of GH with S and A by +0.15, +0.11, −0.10
+and +0.04 percentage points on ViT-B (AugReg), DeiT-
+T, DeiT-S and Swin-T, respectively. On Swin-B, GH with
+S and A achieves 83.19%, 83.24% and 83.37% top-1 ac-
+curacy across three draws, whereas the uncorrected RepQ-
+ViT baseline achieves 70.48%, 69.26% and 70.49%, respec-
+tively.
+Direct AHCQ-SAM integration.
+The SAM v1 plug-in
+uses AHCQ-SAM revision a43f427, its W4A4 configura-
+tion, its first 32 COCO training images and seed 20261010.
+Before running AHCQ-SAM, we calibrate and quantize the
+qkv, fc1 and fc2 layers of every encoder block using acti-
+vations from the floating-point model. We apply the quan-
+tizers of Table 6 of the main paper (Sec. F) only to these
+three inputs and keep these layers frozen during AHCQ-
+SAM. AHCQ-SAM then calibrates, quantizes and recon-
+structs everything else unchanged. For the AHCQ-SAM
+baseline without GH, calibration and reconstruction take
+28.4, 39.4 and 58.0 hours for SAM-B, SAM-L and SAM-H,
+respectively, on a single RTX 4090 with 48 GB of memory,
+excluding evaluation.
+SAM2.1 under AHCQ-SAM.
+The video plug-in follows
+the full released scope of AHCQ-SAM on SAM2.1 Tiny.
+We follow AHCQ-SAM’s released calibration and evalu-
+ation protocol and report frame-weighted J&F on the 150
+SA-V test videos. After adding GH, J&F rises from 50.13
+to 54.64, J from 47.99 to 51.82, and F from 52.27 to 57.46.
+A paired video-cluster bootstrap with 10,000 draws gives
+the gain the interval [+2.76, +6.28], with 114 of the 150
+videos up and 34 down.
+E. SAM2.1 Engine Evaluation and Ablations
+This section describes the SAM2.1 point-prompt evaluation
+used for the native INT4 engine and its associated simu-
+lations and ablations in Secs. 5.3 and 5.6 of the main pa-
+per. These experiments measure instance-weighted mIoU
+on COCO images; the AHCQ-SAM video plug-in uses the
+separate SA-V protocol described in Sec. D.
+Protocol and fitting.
+The point protocol uses the first
+1,000 sorted COCO validation image IDs. Instances have
+an area above 100 pixels, at most eight per image, and 992
+images contribute 4,629 instances. Each instance gets one
+centroid-interior point. The mask is selected by predicted
+IoU. The prompt encoder and the mask decoder run in float-
+ing point, and mIoU is instance-weighted. Native encoder
+features enter this same pipeline. Fits use a fixed set of 32
+COCO training images. The main-table seeds are 20261010
+through 20261014, and the ablations use the first two. The
+native W4A4 path uses symmetric codes in [−7, 7], per-
+output-channel weight scales, per-token activation scales at
+qkv and fc1 and one static scale per layer at fc2. A and the
+clipping ratios are fitted jointly against floating-point block
+outputs for 1,000 AdamW steps with one image per step.
+The learning rates are 5 × 10−3 for A and 5 × 10−2 for the
+clipping ratios, with cosine decay. S stays in closed form
+unless varied explicitly.
+Paired mIoU intervals.
+For the SAM2.1 point-prompt
+comparisons, we compute paired 95% confidence intervals
+as follows. Each instance’s IoU difference between a row
+and its same-seed reference is first averaged over the seeds
+present in both rows. We resample the 992 images with
+replacement 10,000 times, keeping their instances. Each
+replicate is instance-weighted, and the 2.5th and 97.5th per-
+centiles give the interval. It measures the image-sampling
+uncertainty for the fitted seeds.
+F. SAM v1 Encoder Quantization
+This section describes the separate SAM v1 encoder exper-
+iments in Table 6 of the main paper. They evaluate GH
+under the full encoder quantization scope of PTQ4SAM us-
+15
+
+
+[PDF page 16]
+Table S9. Latency on an RTX 3090, ms per batch, the protocol
+of Table 4 of the main paper on a second GPU: the same engine
+built for sm 86, and TensorRT 11.2 FP16 plans built on that card.
+Ratio: W8A8 over W4A4, and TensorRT FP16 over W4A4.
+ours
+TensorRT
+Encoder, batch
+W8A8
+W4A4
+ratio
+FP16
+ratio
+Hiera-T, 1
+4.92
+4.34
+1.13
+8.07
+1.86
+Hiera-S, 1
+5.78
+5.02
+1.15
+9.36
+1.87
+Hiera-B+, 1
+8.90
+7.38
+1.21
+14.21
+1.93
+Hiera-L, 1
+20.56
+15.83
+1.30
+31.64
+2.00
+Hiera-T, 8
+32.44
+28.19
+1.15
+62.45
+2.22
+Hiera-S, 8
+38.33
+32.65
+1.17
+71.66
+2.20
+Hiera-B+, 8
+64.32
+52.50
+1.23
+117.65
+2.24
+Hiera-L, 8
+151.88
+116.86
+1.30
+262.80
+2.25
+ing COCO mask AP with YOLOX and DINO box prompts,
+rather than the point-prompt mIoU protocol of Sec. E.
+Quantization and fitting.
+Table 6 of the main paper
+quantizes every encoder operand of SAM ViT-B, ViT-L and
+ViT-H at W4A4 in the PTQ4SAM code. The decoder runs
+in floating point, and the first 32 COCO training images
+serve for calibration. GH acts at every GEMM input, qkv,
+proj, fc1, fc2 and the neck, and both rows keep the per-head
+Hadamard on Q, K and V of that code. The weights are
+rounded to nearest with one scale per output channel and
+a learned clipping ratio per row. At qkv and fc1 the activa-
+tion scale is dynamic per token, the token’s maximum times
+a learned ratio. At fc2 it is one static symmetric scale per
+layer, a learned ratio times the maximum of the rotated in-
+put over the 32 calibration images. The ratios are learned
+per encoder block for 1,000 AdamW steps with the loss of
+Eq. (4) of the main paper, with S and A off. The none row
+switches off GH at the encoder GEMM inputs while retain-
+ing the per-head Hadamard on Q, K and V, with the same
+quantizers and fits. The fits take 6, 14 and 26 minutes on B,
+L and H on one RTX 4090.
+G. Latency on an RTX 3090
+Table S9 gives the SAM2.1 encoder latency of the W4A4
+engine and its baselines on an RTX 3090, a Linux host
+at 350 W, under the protocol of Table 4 of the main pa-
+per. Each cell is timed in one session with CUDA graphs,
+200 warm-up and 200 measured iterations, as the median
+of six rounds balanced in configuration order, with the card
+idle below 50 ◦C before every cell. The engine is the same
+source built for sm 86 and tuned with the rule used for the
+4090 build, which leaves the 4090 kernels unchanged. The
+TensorRT 11.2 FP16 plans are built on that card. The W4A4
+encoders run 1.13 to 1.30 times faster than W8A8 and 1.86
+to 2.25 times faster than TensorRT FP16. On Hiera-L the ra-
+tio over W8A8 is 1.30 at both batch sizes, against 1.27 and
+1.26 on the RTX 4090. On Hiera-T and Hiera-S at batch 1 it
+is 0.04 below the 4090. Accuracy is measured on the RTX
+4090 only.
+16

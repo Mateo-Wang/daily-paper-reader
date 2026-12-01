@@ -1,0 +1,3184 @@
+
+[PDF page 1]
+LeapWing AI
+Technical Report
+November 2026
+SOAR: temporal Structure-guided One-step Action
+generation for Robotic manipulation
+Di Xin1*, Mingfei Han1,2*†, Genming Cui1, Yuanxiang Chen1, Xiaolong Wu1, Siyu Ning1, Xiaojun Chang1,2, Zhihui Li1
+1 Future Media Computing Lab, University of Science and Technology of China 2 LeapWing AI
+*Equal contribution
+†Project lead
+Abstract
+Efficient robotic manipulation requires temporally coordinated actions with low inference latency.
+Multi-step diffusion and flow policies progressively refine action trajectories but require costly iterative
+inference, whereas one-step policies eliminate iterative trajectory refinement to reduce inference cost. We
+introduce SOAR, a structure-guided one-step generative policy that improves action quality while pre-
+serving one-step efficiency. SOAR predicts an observation-conditioned discrete cosine transform (DCT)
+representation of future actions, capturing temporal variations across multiple frequency bands to provide
+explicit guidance from key temporal structural information. Unlike velocity-parameterized one-step flow
+policies that recover clean actions indirectly from a predicted velocity field, SOAR directly generates clean
+action trajectories in action space. This aligns the model output with the executable control target and
+provides a direct interface for structural calibration. The predicted structure further corrects the generated
+trajectory according to their spectral discrepancy, without requiring an additional evaluation of the genera-
+tive backbone. During training, the corresponding MeanFlow velocity is derived from the calibrated clean
+action and used for consistency learning, while an endpoint objective aligns training with the pure-noise
+condition used for one-step inference. Across 53 Adroit and Meta-World tasks, SOAR achieves 83.9% overall
+success with only 8.7 ms inference latency. When applied to the VLA model, π0.5, SOAR further achieves
+97.2% on LIBERO and 71.7% on RoboTwin 2.0. Real-world experiments and extensive ablations further
+validate its effectiveness and efficiency.
+1 Introduction
+Learning visuomotor policies from expert demonstrations enables robots to acquire complex manipulation
+skills without manually designing task-specific controllers. However, given the same observation and
+task goal, multiple action trajectories may succeed while differing in approach direction, motion timing,
+or contact strategy. Unlike deterministic behavior cloning, which can average across distinct action
+modes, diffusion- and flow-based policies address this ambiguity by modeling the action distribution
+itself and have shown strong performance in robotic manipulation [8, 60].
+Despite their effectiveness, generative policies often rely on iterative inference. Diffusion policies
+progressively denoise action trajectories, while flow-based policies typically integrate learned velocity
+fields over multiple steps. Such interactive strategy repeats network evaluations, introducing substantial
+inference latency that reduces responsiveness to dynamics and can leave predicted actions stale as the
+scene evolves [4]. Some recent efforts seek to reduce inference steps through accelerated sampling,
+distillation, consistency learning, or shortened flow trajectories [19, 36, 39, 43, 46], even pushing them to a
+single network evaluation [11, 13, 41]. However, such efficiency comes at the cost of iterative refinement.
+Multi-step generation repeatedly revisits the action trajectory, progressively correcting its temporal
+organization; a one-step policy must instead determine the entire trajectory structure at once, with no
+subsequent opportunity for correction.
+To provide explicit temporal structure guidance without relying on iterative refinement, we propose
+SOAR, a temporal Structure-guided One-step Action generation framework for Robot manipulation, as
+shown in Fig. 1. Unlike velocity-parameterized one-step flow policies that recover clean actions indirectly,
+SOAR directly generates clean action trajectories in action space, aligning the model output with the
+executable control target and enabling direct structural calibration. Given the current observation, SOAR
+predicts a multi-band discrete cosine transform (DCT) representation of future actions to provide temporal
+Technical Report
+1
+arXiv:2611.30363v2  [cs.RO]  25 Nov 2026
+
+
+[PDF page 2]
+LeapWing AI
+SOAR
+Figure 1. Teaser of SOAR. Iterative diffusion and flow policies require multiple refinement steps, while existing one-
+step policies typically generate actions through a learned velocity field. SOAR instead directly predicts a clean action
+chunk with a single U-Net evaluation, guided and calibrated by an observation-conditioned frequency representation;
+the corresponding transport velocity is used only for training. The same design replaces the multi-step action expert
+of π0.5 while retaining its VLM backbone. Across Adroit [37], Meta-World [56], LIBERO [29], RoboTwin2.0 [7], and
+real-world steps, SOAR achieves competitive success rates with substantially lower action-generation latency at
+NFE = 1.
+structure guidance [1, 65]. The predicted structure is incorporated into the observation condition to
+guide base action generation and is subsequently used to calibrate the generated trajectory according to
+their spectral discrepancy, without additional evaluation of the generative backbone. During training,
+the calibrated action is mapped to the corresponding MeanFlow velocity for consistency and endpoint
+supervision. SOAR thus improves action quality while retaining NFE = 1 inference and millisecond-scale
+latency.
+Our contributions are:
+• We propose SOAR, a direct one-step action generation policy that generates clean action trajectories
+in action space with NFE = 1 and millisecond-scale inference.
+• We introduce temporal structure-guided generation and calibration, which explicitly models key
+temporal structural characteristics of action trajectories and corrects structural discrepancies in
+generated actions without additional backbone evaluations.
+• SOAR consistently outperforms compared one-step policies on Adroit and Meta-World while retaining
+NFE = 1, and further demonstrates competitive performance in the VLA setting on LIBERO and
+RoboTwin2.0.
+2 Related Work
+Visual Inputs for Robot Learning. Visuomotor policies commonly operate on either image observations
+or explicit 3D scene representations. Image-based methods such as Behavior Transformer, ACT, and RT-1
+use learned visual representations for multimodal action prediction, action chunking, and large-scale
+robot control [5, 40, 62]. Because images encode geometry only through projection, several works instead
+reason explicitly in 3D. PerAct, Act3D, RVT, and GNFactor represent scenes using voxelized features,
+Technical Report
+2
+
+
+[PDF page 3]
+LeapWing AI
+SOAR
+continuous 3D features, virtual views, or neural feature fields [14, 15, 57]. Explicit 3D representations have
+also been combined with generative action models, including 3D Diffuser Actor, DP3, and EquiBot [22,
+52, 58]. These studies highlight the value of 3D geometry for precise and data-efficient manipulation,
+although observation modality alone does not determine action-generation cost.
+Diffusion-based Visuomotor Policies. Diffusion policies represent multimodal action distributions
+through progressive denoising [17]. Diffusion Policy and subsequent methods such as ChainedDiffuser
+and HDP use iterative refinement to generate structured action trajectories [8, 33, 50]. Reducing this
+inference cost has motivated accelerated samplers and distillation. DDIM shortens the sampling trajectory,
+while progressive distillation compresses multiple denoising steps into fewer evaluations [39, 43]. Con-
+sistency Models further enable one- or few-step sampling by enforcing consistency along the generative
+trajectory [44, 45]. In robot learning, Consistency Policy, ManiCM, SDM Policy, and OneDP apply related
+consistency, distribution-matching, or distillation objectives to accelerate action generation [12, 20, 36, 49].
+These methods reduce the cost of iterative denoising, while many one-step variants obtain their one-step
+mapping by compressing or distilling a multi-step generative process.
+Flow-based Visuomotor Policies. Flow Matching models generation as transport under a learned time-
+dependent velocity field [28]. Standard flow inference numerically integrates this field and therefore
+requires repeated network evaluations. Rectified Flow reduces integration difficulty by encouraging
+straighter transport paths, while AdaFlow adaptively determines the number of integration steps [19, 31].
+Consistency Flow Matching instead imposes consistency along flow trajectories to support efficient
+generation [53]. For robotic manipulation, FlowPolicy applies consistency-based flow generation to point-
+cloud-conditioned control, and FreqPolicy introduces frequency-domain constraints for action-sequence
+consistency [46, 60]. MeanFlow removes numerical integration at inference by directly predicting
+interval-averaged velocity [13], providing the basis for native one-step policies such as MP1, OMP, and
+OFP [11, 27, 41]. SOAR builds on this one-step formulation but introduces explicit trajectory-structure
+conditioning and direct action-space correction to improve the generated trajectory without additional
+sampling iterations.
+3 Method
+3.1 Overview
+Given the latest To observations o1:To = {P1:To, q1:To}, we denote the normalized demonstrated action
+chunk as x = Norm(Agt
+1:T) ∈RB×T×Da. An observation encoder Eϕ maps the observations to a global
+condition c = Eϕ(o1:To).
+As shown in Fig. 2, SOAR directly generates clean action trajectories in action space rather than
+recovering them from a predicted velocity field. An observation-conditioned frequency representation
+provides temporal guidance for one-step generation, and the resulting action is further calibrated
+according to its spectral discrepancy with the predicted structure. During training, the calibrated action
+induces the corresponding MeanFlow transport velocity for consistency learning and inference-endpoint
+alignment, while inference requires only a single evaluation of the action generator.
+The overall objective is
+LSOAR = λstructLstruct + λactLact + λdisLdis + LMF + λendLend.
+(1)
+Here, Lstruct supervises trajectory structure, Lact constrains the calibrated action, LMF is the standard
+MeanFlow objective, Ldis is the dispersive feature regularizer inherited from MP1 [41], and Lend aligns
+training with the one-step inference condition.
+3.2 Frequency-Domain Trajectory-Structure Learning
+A one-step generator must determine the temporal organization of an entire action chunk without iterative
+refinement. To provide explicit structural guidance under this constraint, we predict the temporal
+structure of future actions in the frequency domain. Using the discrete cosine transform (DCT) [1],
+Cgt = DCT(x) and Cs = Hψ(c), where Cgt is used only for training supervision and Cs is predicted
+from the observation. The structure head serves as an auxiliary observation-conditioned estimate for
+Technical Report
+3
+
+
+[PDF page 4]
+LeapWing AI
+SOAR
+Figure 2. Overview of SOAR. Given an observation, SOAR predicts the frequency-domain structure of the future
+action trajectory and injects its multi-band features into the action generator. The conditioned U-Net directly generates
+a clean action trajectory, which is further calibrated using the predicted structure. During training, the calibrated
+action induces the corresponding MeanFlow transport velocity for consistency learning and inference-endpoint
+alignment. Inference requires a single U-Net evaluation.
+guiding action generation, rather than as a standalone policy for directly executing predicted trajectories.
+The residual fusion preserves the original observation condition while incorporating complementary
+temporal structure information for subsequent action generation.
+Multi-band structure conditioning. To capture temporal variations at different scales, we decompose Cs
+into low-, mid-, and high-frequency components and project them into the observation feature space. The
+resulting multi-band features are fused with the observation condition to obtain a structure-enhanced
+representation ec, which conditions the subsequent one-step action generator. The frequency partition and
+fusion mechanism are described in Appendix A.1.1.
+Adaptive structure supervision. DCT coefficients can differ substantially in magnitude, causing a uniform
+spectral objective to overemphasize high-energy components. We therefore weight each coefficient
+according to its prediction error relative to its target energy:
+Lstruct = 1
+B
+B
+∑
+b=1
+K−1
+∑
+k=0
+ωb,keb,k.
+(2)
+Here, eb,k denotes the spectral prediction error and ωb,k its adaptive weight. Frequencies that remain
+difficult to predict relative to their own scale receive stronger supervision. Their exact definitions are
+given in Appendix A.1.1. The predicted spectrum Cs is subsequently used for both action conditioning
+and calibration.
+3.3 Structure-Guided Action Generation and Calibration
+For training, we follow the standard linear probability path used in flow-based generative modeling [13,
+28] to construct an intermediate noisy action state zt between the demonstrated action and Gaussian
+noise. Details are provided in Appendix A.1.2.
+Technical Report
+4
+
+
+[PDF page 5]
+LeapWing AI
+SOAR
+Conditioned on the structure-enhanced representation ec, a FiLM-conditioned 1D U-Net [8, 35] directly
+predicts the clean base action
+Abase = Fθ(zt, t, r,ec).
+(3)
+Unlike velocity-parameterized policies that recover the action from a predicted transport field, Fθ directly
+outputs the clean action trajectory in action space.
+Structure-guided action calibration. Structural conditioning alone does not explicitly guarantee that the
+generated trajectory follows the predicted structure. We therefore calibrate the base action according to
+their spectral discrepancy:
+bA = Abase + tanh(ρ) IDCT [Cs −DCT(Abase)] .
+(4)
+The spectral residual measures the discrepancy between the observation-conditioned structure pre-
+diction and the frequency representation of the base action. Through IDCT, this discrepancy is mapped
+back to action space to provide a lightweight correction to the generated trajectory. The learnable scalar ρ
+controls the correction magnitude and is initialized to zero, yielding bA = Abase at the beginning of train-
+ing. The structure head thus provides guidance for both action generation and subsequent calibration,
+without introducing an additional action-generation network.
+The calibrated action is directly supervised by
+Lact = SmoothL1(bA, x).
+(5)
+We additionally retain the dispersive feature regularizer Ldis from MP1 [41], which acts on intermediate
+U-Net representations. Its formulation is provided in Appendix A.1.4.
+3.4 MeanFlow Consistency and Endpoint Alignment
+The calibrated action is further constrained through MeanFlow during training. Rather than predicting an
+independent velocity field, SOAR derives the corresponding transport velocity directly from the action:
+uθ(zt, t, r,ec) =
+zt −bA
+max(t, εt),
+εt = 10−5.
+(6)
+Here, uθ denotes the generative transport velocity rather than the robot’s physical velocity. We adapt the
+data-prediction parameterization of pixel MeanFlow [32] to observation-conditioned action generation.
+MeanFlow consistency. We follow the standard random-interval MeanFlow training objective LMF [13,
+41] to constrain the induced transport field. The interval sampling, self-guided target, JVP computation,
+and AdaptiveL2 regression follow the standard formulation and are summarized in Appendix A.1.2.
+Inference-endpoint alignment. MeanFlow is trained over random (t, r) intervals, whereas one-step
+inference always operates at the fixed boundary (t, r) = (1, 0). We therefore evaluate the same generator
+under this condition and explicitly align its prediction with the demonstrated action:
+Lend = AdaptiveL2
+
+x −bAend
+
+,
+(7)
+where bAend is the calibrated action predicted under the actual one-step inference condition. This objective
+is equivalent to matching the corresponding endpoint transport velocities at t = 1; the derivation is given
+in Appendix A.1.3.
+At inference, SOAR predicts Cs from the observation, constructs ec, samples a Gaussian action latent,
+and evaluates Fθ(ϵ, 1, 0,ec) once. The resulting base action is then calibrated using equation 4. No JVP,
+iterative denoising, or numerical ODE integration is required, yielding NFE = 1.
+4 Experiments
+4.1 Simulation Experiment With 3D Inputs
+Experimental Setup. We evaluate SOAR on two widely used 3D robotic manipulation benchmarks,
+Adroit [37] and Meta-World [56], following the evaluation protocols of prior work [11, 46]. We consider
+Technical Report
+5
+
+
+[PDF page 6]
+LeapWing AI
+SOAR
+Table 1. Performance on the 37-task benchmark with 3D inputs. We evaluate 37 challenging tasks over three random
+seeds and report the mean success rate (%) and standard deviation. Results marked with ∗are reproduced. Bold
+denotes the best result.
+Adroit (3)
+Meta-World (34)
+Methods
+NFE
+Hammer
+Door
+Pen
+Average
+Easy (21)
+Medium (4)
+Hard (4)
+Very Hard (5)
+Average
+Overall
+DP [8]
+10
+16.0 ± 10.0
+34.0 ± 11.0
+13.0 ± 2.0
+21.0
+50.7 ± 6.1
+11.0 ± 2.5
+5.25 ± 2.5
+22.0 ± 5.0
+36.5
+35.2 ± 5.3
+DP3 [58]
+10
+100.0 ± 0.0
+56.0 ± 5.0
+46.0 ± 10.0
+67.3
+87.3 ± 2.2
+44.5 ± 8.7
+32.7 ± 7.7
+39.4 ± 9.0
+68.8
+68.7 ± 4.7
+Simple DP3 [58]
+10
+98.0 ± 2.0
+40.0 ± 17.0
+36.0 ± 4.0
+58.0
+86.8 ± 2.3
+42.0 ± 6.5
+38.7 ± 7.5
+35.0 ± 11.6
+68.3
+67.4 ± 5.0
+AdaFlow [19]
+–
+45.0 ± 11.0
+27.0 ± 6.0
+18.0 ± 6.0
+30.0
+49.4 ± 6.8
+12.0 ± 5.0
+5.75 ± 4.4
+24.0 ± 4.8
+36.1
+35.6 ± 6.1
+CP [36]
+1
+45.0 ± 4.0
+31.0 ± 10.0
+13.0 ± 6.0
+29.7
+69.3 ± 4.2
+21.2 ± 6.0
+17.5 ± 3.9
+30.0 ± 4.9
+51.8
+50.1 ± 4.7
+FlowPolicy [60]
+1
+98.0 ± 1.0
+61.0 ± 2.0
+54.0 ± 4.0
+71.0
+84.8 ± 2.2
+58.2 ± 7.9
+40.2 ± 4.5
+52.2 ± 5.0
+71.6
+71.6 ± 3.5
+MP1 [41]
+1
+100.0 ± 0.0
+69.0 ± 2.0
+58.0 ± 5.0
+75.7
+88.2 ± 1.1
+68.0 ± 3.1
+58.1 ± 5.0
+67.2 ± 2.7
+79.2
+78.9 ± 2.1
+OMP [11]
+1
+100.0 ± 0.0
+68.0 ± 3.0
+60.0 ± 4.0
+76.0
+89.7 ± 0.7
+77.4 ± 2.2
+62.5 ± 3.1
+77.8 ± 3.0
+83.3
+82.3 ± 1.6
+SOAR (Ours)
+1
+100.0 ± 0.0
+77.5 ± 2.4
+61.9 ± 7.3
+79.8 ± 2.9
+92.3 ± 0.5
+76.8 ± 0.7
+63.5 ± 2.2
+76.9 ± 1.8
+84.8 ± 0.7
+84.4 ± 0.5
+Table 2. Performance on the 53-task benchmark with 3D inputs. We evaluate 53 challenging tasks over three
+random seeds and report the mean success rate (%) and standard deviation. Average inference latency is reported in
+milliseconds. Results marked with ∗are reproduced. Bold denotes the best result.
+Adroit (3)
+Meta-World (50)
+Methods
+NFE
+Hammer
+Door
+Pen
+Average
+Easy (28)
+Medium (11)
+Hard (6)
+Very Hard (5)
+Average
+Overall
+Inference Latency (ms)
+DP∗[8]
+100
+75.1 ± 3.5
+23.7 ± 3.7
+19.3 ± 1.8
+39.4 ± 1.5 69.0 ± 1.6
+32.8 ± 2.4
+34.3 ± 2.9
+31.5 ± 5.7
+53.1 ± 1.1 52.3 ± 0.9
+678.4 ± 6.9
+DP3∗[58]
+10
+100.0 ± 0.0 73.5 ± 2.1
+56.7 ± 2.6
+76.7 ± 1.6 83.1 ± 0.7
+58.7 ± 3.6
+54.1 ± 3.9
+60.7 ± 1.5
+72.0 ± 1.5 72.3 ± 1.4
+70.7 ± 2.6
+Simple DP3∗[58]
+10
+100.0 ± 0.0 56.8 ± 1.2
+56.1 ± 0.3
+71.0 ± 0.4 82.0 ± 1.1
+53.8 ± 3.1
+54.3 ± 5.3
+61.7 ± 4.5
+70.4 ± 1.6 70.4 ± 1.5
+43.4 ± 0.4
+ManiCM [12]
+1
+100.0 ± 0.0 68.0 ± 1.0
+49.0 ± 4.0
+72.3
+83.6
+55.6
+33.3
+67.0
+69.7
+69.0 ± 4.6
+–
+SDM [20]
+1
+100.0 ± 0.0 73.0 ± 2.0
+49.0 ± 4.0
+74.0
+86.5
+65.8
+35.8
+71.6
+74.4
+74.8 ± 4.5
+–
+FlowPolicy∗[60]
+1
+95.2 ± 2.4
+57.3 ± 6.2 47.8 ± 11.0 66.8 ± 6.4 90.6 ± 0.5
+56.0 ± 1.0
+54.4 ± 11.3
+62.7 ± 2.4
+75.9 ± 1.6 75.3 ± 1.8
+14.7 ± 0.0
+FreqPolicy [46]
+1
+98.0 ± 2.0
+68.0 ± 5.0
+52.0 ± 4.0
+72.7
+90.6
+65.8
+46.8
+79.4
+78.8
+78.5 ± 2.6
+–
+MP1∗[41]
+1
+96.1 ± 2.3
+69.2 ± 3.1
+57.1 ± 6.1
+74.1 ± 2.0 88.5 ± 0.8
+59.5 ± 2.9
+56.1 ± 3.2
+65.7 ± 1.3
+76.0 ± 1.5 75.9 ± 1.3
+8.1 ± 0.0
+SOAR (Ours)
+1
+100.0 ± 0.0 77.5 ± 2.4
+61.9 ± 7.3
+79.8 ± 2.9 93.7 ± 0.7
+74.3 ± 0.6
+63.5 ± 1.8
+76.9 ± 1.8
+84.1 ± 0.5 83.9 ± 0.3
+8.7 ± 0.1
+two settings: 37 tasks consisting of 3 Adroit and 34 Meta-World tasks, and 53 tasks consisting of 3 Adroit
+and all 50 Meta-World tasks. For each task, we use 10 expert demonstrations for training and downsample
+the point cloud to 512 points. Each Adroit task is trained independently for 3,000 epochs, while each
+Meta-World task is trained for 1,000 epochs, using three random seeds (0, 1, and 2). All training and
+evaluation are conducted on a single NVIDIA RTX 4090 GPU. We use a batch size of 128 and optimize the
+policy with AdamW using a learning rate of 1 × 10−4. The observation window and prediction horizon
+are set to 2 and 4, respectively. We evaluate the policy every 200 epochs. For each random seed, the five
+highest evaluation success rates are selected and averaged, and the final task performance is reported
+as the mean and sample standard deviation across the three seeds. SOAR performs one-step action
+generation at inference time with NFE = 1.
+Results.
+Tables 1 and 2 summarize the simulation results. SOAR achieves 84.4% and 83.9% overall
+success on the 37-task and 53-task benchmarks, respectively, while retaining NFE = 1. The small
+performance change after expanding the evaluation from 37 to 53 tasks indicates that SOAR remains
+robust under broader task coverage. On the full 53-task benchmark, SOAR reaches 84.1% on Meta-World
+and shows particularly strong performance on the Medium and Hard subsets, outperforming the best
+baselines by 8.5% and 7.4%, respectively. This suggests that the advantage of SOAR is not limited to
+easier tasks near saturation, but extends to more challenging manipulation settings.
+The latency results in Table 2 and Fig. 1 show that these gains are obtained while retaining one-step
+inference. SOAR requires only 8.7 ms of inference latency, remaining close to the fastest one-step baseline,
+MP1, while improving overall success by 8.0%. Compared with DP3, SOAR reduces inference latency
+from 70.7 ms to 8.7 ms while increasing overall success from 72.3% to 83.9%. These results show that
+SOAR improves one-step action generation without relying on iterative refinement, providing a favorable
+performance–efficiency trade-off. Detailed per-task and reproduced results are reported in Appendix A.2.
+Technical Report
+6
+
+
+[PDF page 7]
+LeapWing AI
+SOAR
+4.2 Simulation Experiments with VLA Settings
+Experimental Setup.
+We further investigate the transferability of SOAR from 3D visuomotor policies
+to large-scale vision-language-action (VLA) models. Specifically, we replace the original action expert
+of π0.5 [2] with SOAR and evaluate the resulting policy on LIBERO [29] and RoboTwin 2.0 [7]. For both
+benchmarks, the vision-language backbone is initialized from the OpenPI pi05_base checkpoint. On
+LIBERO, we jointly train a single policy over all 40 tasks from the four standard suites. SOAR predicts 10-
+step action chunks and executes five actions before replanning. On RoboTwin 2.0, we jointly train a single
+policy over all 50 tasks using clean demonstrations. The π0.5-SOAR is trained for 100K optimization steps.
+SOAR predicts 50-step joint-position action chunks. In both settings, SOAR generates the action chunk
+with a single action-expert evaluation (NFE = 1). For direct comparison, we additionally reproduce
+π0.5 baselines with different numbers of action-generation evaluations. These reproduced results are
+marked with a superscript asterisk (∗) in the tables, while unmarked baseline results are taken from the
+corresponding references. Detailed training and evaluation configurations are provided in Appendix A.3.
+Results. Table 3 presents the results on LIBERO. With NFE = 1, π0.5-SOAR achieves an average success
+rate of 97.2%, obtaining 99.8% on Spatial, 97.4% on Object, 98.5% on Goal, and 93.1% on Long. Our
+reproduced π0.5 baselines achieve average success rates of 96.5%, 96.1%, and 95.5% with NFE = 10, 2, and
+1, respectively. SOAR improves the average success rate by 0.7 percentage points over the reproduced
+10-step baseline and by 1.7 percentage points over its one-step counterpart, while requiring only one
+action-expert evaluation. It also achieves the highest average success rate among the compared methods
+with NFE ≤2 and remains competitive with higher-NFE VLA policies.
+We further evaluate SOAR on RoboTwin 2.0, which involves 50 jointly trained manipulation tasks
+and substantially longer action chunks. As shown in Table 4, π0.5-SOAR achieves an average success
+rate of 71.7% under the clean-to-clean setting with NFE = 1. Our reproduced π0.5 baselines achieve
+70.0%, 69.1%, and 65.1% with NFE = 10, 2, and 1, respectively. SOAR therefore exceeds the reproduced
+one-step baseline by 6.6 percentage points and the 10-step baseline by 1.7 percentage points. Across
+LIBERO and RoboTwin 2.0, SOAR consistently outperforms the reproduced one-step π0.5 baselines while
+maintaining competitive performance against multi-step generation. These results demonstrate the
+effectiveness and transferability of SOAR, showing that its structure-guided one-step generation can be
+successfully integrated into VLA policies across different manipulation benchmarks while preserving
+high task performance.
+4.3 Real-World Experiments
+Experimental Setup. We evaluate π0.5 [2] and π0.5-SOAR on two real-world manipulation tasks. The
+first is a long-horizon Tidy-up task, where the robot sorts multiple tabletop objects by discarding trash
+into a trash bin and placing other objects into a storage basket. We evaluate 40 object configurations,
+each containing two trash items and two non-trash objects. The second is a dynamic pick-and-place task,
+where the target object is displaced four times during grasping, with 20 trials per model.
+All models use the same observations, action representation, and deployment platform. We compare
+π0.5 with 10 and 1 inference steps against π0.5-SOAR, which generates a complete 16-step action chunk
+with a single network evaluation (NFE = 1). We report task success and inference latency for Tidy-up,
+and placement success and empty grasps per trial for dynamic pick-and-place. Further details are
+provided in Appendix A.4.
+Results. Figure 3 presents the real-world results. On the long-horizon Tidy-up task, π0.5-SOAR achieves
+82.5% success, exceeding the 10-step and 1-step π0.5 baselines by 7.5 and 12.5 percentage points, respec-
+tively. Compared with the 10-step baseline, SOAR reduces action-generation latency from 27.79 ms to
+2.33 ms and end-to-end inference latency from 67.21 ms to 41.01 ms. Under the same one-step setting,
+SOAR further reduces action-generation latency by 54.4% while improving task success from 70.0% to
+82.5%. Although directly reducing the original π0.5 from 10 to 1 inference step lowers its success rate,
+SOAR achieves higher success than both baselines with lower inference latency.
+On dynamic pick-and-place, π0.5-SOAR achieves 85% placement success, compared with 80% and 65%
+for the 10-step and 1-step baselines, respectively. It also records fewer empty grasps per trial (0.35 ± 0.49),
+compared with 0.95 ± 0.83 and 1.20 ± 1.01 for the two baselines. The corresponding total empty-grasp
+counts are 7, 19, and 24. Relative to the 10-step baseline, SOAR reduces the average number of empty
+Technical Report
+7
+
+
+[PDF page 8]
+LeapWing AI
+SOAR
+Table 3. Comparison with representative VLA methods on LIBERO. Results are success rates (%).
+* denotes
+baseline results reproduced and evaluated in this work; unmarked baseline results are taken from the corresponding
+references. NFE denotes the number of action-expert evaluations per policy inference. Bold denotes the best result
+within each comparison block.
+Methods
+Publication
+NFE
+Spatial
+Object
+Goal
+Long
+Average
+UniVLA [6]
+RSS, 2025
+AR
+96.5
+96.8
+95.6
+92.0
+95.2
+OpenVLA-OFT [23]
+RSS, 2025
+AR
+97.6
+98.4
+97.9
+94.5
+97.1
+VLA-Cache [51]
+NeurIPS, 2025
+AR
+98.3
+97.5
+98.3
+95.4
+97.4
+UnifiedVLA [48]
+ICLR, 2026
+AR
+95.4
+98.8
+93.6
+94.0
+95.5
+Dita [18]
+ICCV, 2025
+20
+84.2
+96.3
+85.4
+63.8
+82.4
+CronusVLA [26]
+AAAI, 2026
+100
+97.3
+99.6
+96.9
+94.0
+97.0
+DreamVLA [61]
+NeurIPS, 2025
+10
+97.5
+94.0
+89.5
+89.5
+92.6
+π0.5* [2]
+CoRL, 2025
+10
+98.6
+97.9
+98.0
+91.5
+96.5
+FLOWER [38]
+CoRL, 2025
+8
+97.5
+99.1
+96.1
+94.9
+96.9
+π0.5 [2]
+CoRL, 2025
+10
+98.8
+98.2
+98.0
+92.4
+96.9
+InstructVLA [54]
+ICLR, 2026
+10
+97.3
+99.6
+96.5
+89.8
+95.8
+MemoryVLA [42]
+ICLR, 2026
+10
+98.4
+98.4
+96.4
+93.4
+96.5
+X-VLA [64]
+ICLR, 2026
+10
+98.2
+98.6
+97.8
+97.6
+98.1
+Cosmos Policy [24]
+ICLR, 2026
+10
+98.1
+100.0
+98.2
+97.6
+98.5
+UniAct [63]
+CVPR, 2025
+1
+77.0
+87.0
+77.0
+70.0
+77.8
+MolmoAct-7B-D [25]
+arXiv, 2025
+1
+87.0
+95.4
+87.6
+77.2
+86.6
+NinA (MLP) [47]
+NeurIPS WS, 2025
+1
+87.8
+98.2
+90.2
+92.8
+90.9
+EveryDayVLA [9]
+ICRA subm., 2026
+1
+96.8
+95.6
+91.0
+82.0
+91.4
+π0.5* [2]
+CoRL, 2025
+1
+97.9
+96.0
+97.7
+90.3
+95.5
+π0.5* [2]
+CoRL, 2025
+2
+98.5
+97.6
+97.4
+90.9
+96.1
+PI-VLA [21]
+Symmetry, 2026
+1
+79.5
+73.4
+73.3
+66.6
+73.2
+MIP (π0 arch.) [34]
+ICLR, 2026
+2
+97.6
+95.8
+95.2
+82.2
+92.7
+CF-VLA [10]
+ACM MM, 2026
+2
+98.0
+99.2
+96.6
+92.0
+96.5
+π0.5-SOAR
+–
+1
+99.8
+97.4
+98.5
+93.1
+97.2
+Table 4. Comparison with representative methods on RoboTwin 2.0 under the clean-to-clean setting. Results are
+average success rates (%) across 50 tasks. * denotes baseline results reproduced and evaluated in this work; unmarked
+baseline results are taken from the corresponding references. NFE denotes the number of action-expert evaluations
+per policy inference. Bold denotes the best result within each comparison block.
+Methods
+Publication
+Params
+NFE
+Success
+Diffusion Policy [8]
+RSS, 2023
+0.1B
+100
+28.0
+SeedPolicy [16]
+arXiv, 2026
+0.2B
+100
+42.8
+DP3 [58]
+RSS, 2024
+0.3B
+10
+55.2
+π0 [3]
+RSS, 2025
+3.2B
+10
+46.4
+π0.5* [2]
+CoRL, 2025
+3.4B
+10
+70.0
+π0.5 [2]
+CoRL, 2025
+3.4B
+10
+70.7
+ACT [62]
+RSS, 2023
+0.1B
+1
+29.7
+RDT [30]
+ICLR, 2025
+1.7B
+5
+34.5
+FlowPolicy [60]
+AAAI, 2025
+0.3B
+1
+41.0
+UP-VLA [59]
+ICML, 2025
+1.6B
+1
+52.9
+π0.5* [2]
+CoRL, 2025
+3.4B
+1
+65.1
+π0.5* [2]
+CoRL, 2025
+3.4B
+2
+69.1
+StarVLA-α [55]
+ECCV, 2026
+3.8B
+1
+50.3
+π0.5-SOAR
+–
+2.9B
+1
+71.7
+Technical Report
+8
+
+
+[PDF page 9]
+LeapWing AI
+SOAR
+Figure 3. Real-world evaluation of π0.5 and π0.5-SOAR. Top left: Experimental setup with a 7-DoF robot arm,
+wrist-view and front-view cameras, tabletop objects, a storage basket, and a trash bin. Top right: Example executions
+of the long-horizon Tidy-up task, with full-task success and inference latency evaluated over 40 configurations.
+Bottom: Dynamic pick-and-place with four successive target displacements during grasping, evaluated over 20 trials
+per model. Results include placement success, empty grasps per trial (mean ± sample standard deviation), and total
+empty grasps.
+grasps by 63.2% while achieving higher placement success. These results indicate that SOAR retains
+reliable manipulation under repeated target displacements despite using only one network evaluation
+for action generation.
+4.4 Ablation Studies
+Ablation Setup. We evaluate SOAR on 20 manipulation tasks, including three Adroit tasks (Hammer,
+Door, and Pen) and 17 Meta-World tasks (11 Medium and 6 Hard). Each task is trained independently
+using 10 expert demonstrations and three random seeds, with 3,000 epochs for Adroit and 1,000 epochs
+for Meta-World. Following the main evaluation protocol, we average the five highest periodic evaluation
+success rates for each task and seed, and report the mean and sample standard deviation across seeds.
+We examine four components: structure supervision (SS), multi-band conditioning (MC), action cali-
+bration (AC), and inference-endpoint alignment (EA). SS trains an auxiliary head to predict key structural
+information of future action trajectories from observations, rather than serving as an independent action
+predictor. MC incorporates the predicted frequency components into the generation condition, while AC
+uses the same structure estimate to correct the generated actions. EA aligns training with the one-step
+inference condition. We progressively add these components to a direct-action baseline and further
+evaluate variants without MC or AC. We also replace spectral calibration with direct action-space correc-
+tion and compare direct clean-action prediction (x-prediction) with direct MeanFlow velocity prediction
+(u-prediction), where the base action is recovered from the predicted velocity before calibration. All
+variants retain one-step inference (NFE = 1).
+Results. Table 5 reports the results across 20 tasks. The direct-action baseline achieves an average success
+rate of 69.3%. Adding SS alone slightly improves the average to 69.5%, with no improvement on Meta-
+World Medium or Hard, consistent with its role in learning key temporal structural information rather
+than directly predicting executable actions. Incorporating this information through MC raises the average
+to 70.5%, with Medium and Hard improving from 71.7% to 73.0% and from 60.9% to 61.9%, respectively.
+Technical Report
+9
+
+
+[PDF page 10]
+LeapWing AI
+SOAR
+Table 5. Component ablations on Adroit and Meta-World. Success rates (%) are reported as mean ± sample standard
+deviation over three training seeds, using the five highest periodic evaluations per task and seed. SS: structure
+supervision; MC: multi-band conditioning; AC: action calibration; EA: inference-endpoint alignment. In the AC
+column, ✓denotes spectral calibration, while Direct denotes action-space correction. The u-prediction variant
+directly predicts MeanFlow transport velocity instead of clean actions, recovering the base action before calibration.
+Average is the task-weighted mean over 20 tasks, computed from the displayed group means. “–” denotes an absent
+component. Bold indicates the highest mean in the Door, Pen, Medium, Hard, and Average columns.
+Adroit (3)
+Meta-World (17)
+Variant
+SS
+MC
+AC
+EA
+Hammer
+Door
+Pen
+Medium (11)
+Hard (6)
+Average
+Direct-action baseline
+–
+–
+–
+–
+100.0 ± 0.0
+73.6 ± 4.1
+58.2 ± 4.3
+71.7 ± 1.3
+60.9 ± 2.6
+69.3
++ SS
+✓
+–
+–
+–
+100.0 ± 0.0
+74.1 ± 4.3
+61.1 ± 5.5
+71.7 ± 0.2
+60.9 ± 1.9
+69.5
++ SS + MC
+✓
+✓
+–
+–
+100.0 ± 0.0
+75.4 ± 5.1
+59.7 ± 5.3
+73.0 ± 0.4
+61.9 ± 2.9
+70.5
++ SS + MC + AC
+✓
+✓
+✓
+–
+100.0 ± 0.0
+77.1 ± 2.0
+59.3 ± 6.2
+73.6 ± 0.5
+62.4 ± 2.3
+71.0
+SOAR
+✓
+✓
+✓
+✓
+100.0 ± 0.0
+77.5 ± 2.4
+61.9 ± 7.3
+74.3 ± 0.6
+63.5 ± 1.8
+71.9
+SOAR w/o MC
+✓
+–
+✓
+✓
+100.0 ± 0.0
+76.7 ± 5.0
+58.7 ± 4.9
+72.9 ± 1.3
+62.9 ± 1.9
+70.7
+SOAR w/o AC
+✓
+✓
+–
+✓
+100.0 ± 0.0
+77.7 ± 3.3
+59.5 ± 6.3
+72.3 ± 0.9
+62.2 ± 3.0
+70.3
+SOAR w/ direct correction
+✓
+✓
+Direct
+✓
+100.0 ± 0.0
+75.6 ± 4.4
+62.7 ± 9.1
+72.3 ± 0.3
+60.9 ± 3.3
+70.0
+SOAR w/ u-prediction
+✓
+✓
+✓
+✓
+99.2 ± 0.7
+75.3 ± 2.9
+68.3 ± 5.6
+70.7 ± 2.0
+65.7 ± 2.1
+70.7
+Adding AC further increases the average to 71.0%, indicating that MC and AC effectively utilize the
+structural information learned through SS. Finally, EA raises the average to 71.9%, with Medium and
+Hard reaching 74.3% and 63.5%. This further gain supports the benefit of aligning training with the
+one-step inference condition.
+Removing MC or AC from the complete model reduces the average success rate to 70.7% and 70.3%,
+respectively, while replacing spectral calibration with direct action-space correction yields 70.0%. These
+results further support the contributions of structural conditioning and spectral calibration to action
+generation. We also compare action parameterizations. Although u-prediction performs better on Pen
+(68.3% vs. 61.9%) and Meta-World Hard (65.7% vs. 63.5%), it underperforms on Door (75.3% vs. 77.5%)
+and Meta-World Medium (70.7% vs. 74.3%). Overall, direct clean-action prediction achieves a higher
+average success rate (71.9% vs. 70.7%), although the relative advantage varies across tasks.
+5 Conclusion
+We presented SOAR, a structure-guided one-step policy that predicts key temporal structural information
+from observations to guide and calibrate clean-action generation. By correcting structural discrepancies
+in the generated actions, SOAR improves action quality without additional evaluations of the generative
+backbone. SOAR achieves 83.9% overall success across 53 Adroit and Meta-World tasks with 8.7 ms
+inference latency. Its improvements over reproduced one-step baselines on LIBERO and RoboTwin
+2.0, together with the gains in real-world experiments, demonstrate the effectiveness of the proposed
+approach and its transferability to VLA policies.
+AI Use Statement
+Generative AI tools assisted with experimental interpretation, methodological feedback, manuscript
+drafting and editing, and literature review. The authors take full responsibility for the final content and
+all AI-assisted materials.
+Reproducibility Statement
+Section 3 specifies the SOAR architecture and training objectives. Appendix A.1 provides implementation
+details for frequency-domain structure prediction and calibration, MeanFlow training, inference-endpoint
+alignment, and dispersive feature regularization. Appendix A.1.5 reports the DCT configuration, loss
+weights, and learned calibration and conditioning parameters. Section 4 describes the experimental
+Technical Report
+10
+
+
+[PDF page 11]
+LeapWing AI
+SOAR
+settings and evaluation protocols, including the training seeds and success-rate aggregation procedure
+for the 3D simulations. Appendix A.2 reports per-task results on Adroit and Meta-World and specifies
+the inference-latency measurement protocol. Appendix A.3 describes model initialization, training
+configurations, and evaluation protocols for LIBERO and RoboTwin 2.0. Appendix A.4 describes the
+real-robot data, training and deployment settings, and evaluation metrics. Tables 9 and 10 report the
+outcomes for each Tidy-up configuration and each dynamic pick-and-place trial, respectively.
+References
+[1] Nasir Ahmed, T. Natarajan, and K. R. Rao. Discrete cosine transform. IEEE Transactions on Computers,
+C-23(1):90–93, 1974. doi: 10.1109/T-C.1974.223784.
+[2] Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail, Michael
+Equi, Chelsea Finn, Niccolo Fusai, Manuel Y. Galliker, Dibya Ghosh, Lachy Groom, Karol Hausman,
+Brian Ichter, Szymon Jakubczak, Tim Jones, Liyiming Ke, Devin LeBlanc, Sergey Levine, Adrian
+Li-Bell, Mohith Mothukuri, Suraj Nair, Karl Pertsch, Allen Z. Ren, Lucy Xiaoyang Shi, Laura Smith,
+Jost Tobias Springenberg, Kyle Stachowicz, James Tanner, Quan Vuong, Homer Walke, Anna Walling,
+Haohuan Wang, Lili Yu, and Ury Zhilinsky. π0.5: A vision-language-action model with open-world
+generalization. In Conference on Robot Learning, 2025.
+[3] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail, Michael Equi, Chelsea Finn, Niccolo
+Fusai, Lachy Groom, Karol Hausman, Brian Ichter, Szymon Jakubczak, Tim Jones, Liyiming Ke,
+Sergey Levine, Adrian Li-Bell, Mohith Mothukuri, Suraj Nair, Karl Pertsch, Lucy Xiaoyang Shi,
+Laura Smith, James Tanner, Quan Vuong, Anna Walling, Haohuan Wang, and Ury Zhilinsky. π0: A
+vision-language-action flow model for general robot control. In Robotics: Science and Systems, 2025.
+doi: 10.15607/RSS.2025.XXI.010.
+[4] Kevin Black, Manuel Y. Galliker, and Sergey Levine. Real-time execution of action chunking flow
+policies. In Advances in Neural Information Processing Systems, volume 38, 2025.
+[5] Anthony Brohan, Noah Brown, Justice Carbajal, Yevgen Chebotar, Joseph Dabis, Chelsea Finn,
+Keerthana Gopalakrishnan, Karol Hausman, Alexander Herzog, Jasmine Hsu, Julian Ibarz, Brian
+Ichter, Alex Irpan, Tomas Jackson, Sally Jesmonth, Nikhil Joshi, Ryan Julian, Dmitry Kalashnikov,
+Yuheng Kuang, Isabel Leal, Kuang-Huei Lee, Sergey Levine, Yao Lu, Utsav Malla, Deeksha Man-
+junath, Igor Mordatch, Ofir Nachum, Carolina Parada, Jodilyn Peralta, Emily Perez, Karl Pertsch,
+Jornell Quiambao, Kanishka Rao, Michael S. Ryoo, Grecia Salazar, Pannag R. Sanketi, Kevin Sayed,
+Jaspiar Singh, Sumedh Sontakke, Austin Stone, Clayton Tan, Huong Tran, Vincent Vanhoucke, Steve
+Vega, Quan H. Vuong, Fei Xia, Ted Xiao, Peng Xu, Sichun Xu, Tianhe Yu, and Brianna Zitkovich.
+RT-1: Robotics transformer for real-world control at scale. In Robotics: Science and Systems, 2023. doi:
+10.15607/RSS.2023.XIX.025.
+[6] Qingwen Bu, Yanting Yang, Jisong Cai, Shenyuan Gao, Guanghui Ren, Maoqing Yao, Ping Luo,
+and Hongyang Li. UniVLA: Learning to act anywhere with task-centric latent actions. In Robotics:
+Science and Systems, 2025.
+[7] Tianxing Chen, Zanxin Chen, Baijun Chen, Zijian Cai, Yibin Liu, Zixuan Li, Qiwei Liang, Xian-
+liang Lin, Yiheng Ge, Zhenyu Gu, et al. RoboTwin 2.0: A scalable data generator and bench-
+mark with strong domain randomization for robust bimanual robotic manipulation. arXiv preprint
+arXiv:2506.18088, 2025.
+[8] Cheng Chi, Siyuan Feng, Yilun Du, Zhenjia Xu, Eric Cousineau, Benjamin Burchfiel, and Shuran
+Song. Diffusion policy: Visuomotor policy learning via action diffusion. In Robotics: Science and
+Systems, 2023. doi: 10.15607/RSS.2023.XIX.026.
+[9] Samarth Chopra, Alex McMoil, Ben Carnovale, Evan Sokolson, Rajkumar Kubendran, and Samuel
+Dickerson. EveryDayVLA: A vision-language-action model for affordable robotic manipulation.
+arXiv preprint arXiv:2511.05397, 2025.
+Technical Report
+11
+
+
+[PDF page 12]
+LeapWing AI
+SOAR
+[10] Fan Du, Feng Yan, Jianxiong Wu, Xinrun Xu, Weiye Zhang, Weinong Wang, Yu Guo, Bin Qian,
+Zhihai He, Fei Wang, and Heng Yang. CF-VLA: Efficient coarse-to-fine action generation for vision-
+language-action policies. In Proceedings of the ACM International Conference on Multimedia, 2026. doi:
+10.1145/3767308.3836126.
+[11] Han Fang, Yize Huang, Yuheng Zhao, Paul Weng, Xiao Li, and Yutong Ban. OMP: One-step
+MeanFlow policy with directional alignment. In Proceedings of the 43rd International Conference on
+Machine Learning, 2026.
+[12] Zifeng Gao, Guanxing Lu, Tianxing Chen, Wenxun Dai, Ziwei Wang, Chao Shang, Wenbo Ding,
+and Yansong Tang. ManiCM: Real-time 3D diffusion policy via consistency model for robotic
+manipulation. In 2026 IEEE International Conference on Real-time Computing and Robotics (RCAR),
+2026.
+[13] Zhengyang Geng, Mingyang Deng, Xingjian Bai, J. Zico Kolter, and Kaiming He. Mean flows for
+one-step generative modeling. In Advances in Neural Information Processing Systems, volume 38, pages
+84032–84054, 2025. doi: 10.52202/085713-2534.
+[14] Theophile Gervet, Zhou Xian, Nikolaos Gkanatsios, and Katerina Fragkiadaki. Act3D: 3D feature
+field transformers for multi-task robotic manipulation. In Proceedings of the 7th Conference on Robot
+Learning, volume 229 of Proceedings of Machine Learning Research, pages 3949–3965. PMLR, 2023.
+[15] Ankit Goyal, Jie Xu, Yijie Guo, Valts Blukis, Yu-Wei Chao, and Dieter Fox. RVT: Robotic view
+transformer for 3D object manipulation. In Proceedings of the 7th Conference on Robot Learning, volume
+229 of Proceedings of Machine Learning Research, pages 694–710. PMLR, 2023.
+[16] Youqiang Gui, Yuxuan Zhou, Shen Cheng, Xinyang Yuan, Haoqiang Fan, Peng Cheng, and
+Shuaicheng Liu. SeedPolicy: Horizon scaling via self-evolving diffusion policy for robot ma-
+nipulation. arXiv preprint arXiv:2603.05117, 2026.
+[17] Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. In Advances in
+Neural Information Processing Systems, volume 33, pages 6840–6851, 2020.
+[18] Zhi Hou, Tianyi Zhang, Yuwen Xiong, Haonan Duan, Hengjun Pu, Ronglei Tong, Chengyang Zhao,
+Xizhou Zhu, Yu Qiao, Jifeng Dai, and Yuntao Chen. Dita: Scaling diffusion transformer for generalist
+vision-language-action policy. In Proceedings of the IEEE/CVF International Conference on Computer
+Vision, 2025.
+[19] Xixi Hu, Bo Liu, Xingchao Liu, and Qiang Liu. AdaFlow: Imitation learning with variance-adaptive
+flow-based policies. In Advances in Neural Information Processing Systems, volume 37, pages 138836–
+138858, 2024. doi: 10.52202/079017-4405.
+[20] Bofang Jia, Pengxiang Ding, Can Cui, Mingyang Sun, Pengfang Qian, Siteng Huang, Zhaoxin Fan,
+and Donglin Wang. Score and distribution matching policy: Advanced accelerated visuomotor
+policies via matched distillation. arXiv preprint arXiv:2412.09265, 2024.
+[21] Yina Jian, Di Tian, Xuan-Jing Chen, Zhen-Yuan Wei, Chen-Wei Liang, and Mu-Jiang-Shan Wang.
+PI-VLA: Adaptive symmetry-aware decision-making for long-horizon vision–language–action
+manipulation. Symmetry, 18(3):394, 2026. doi: 10.3390/sym18030394.
+[22] Tsung-Wei Ke, Nikolaos Gkanatsios, and Katerina Fragkiadaki. 3d diffuser actor: Policy diffusion
+with 3d scene representations, 2024. URL https://arxiv.org/abs/2402.10885.
+[23] Moo Jin Kim, Chelsea Finn, and Percy Liang. Fine-tuning vision-language-action models: Optimiz-
+ing speed and success. In Robotics: Science and Systems, 2025. doi: 10.15607/RSS.2025.XXI.017.
+[24] Moo Jin Kim, Yihuai Gao, Tsung-Yi Lin, Yen-Chen Lin, Yunhao Ge, Grace Lam, Percy Liang, Shuran
+Song, Ming-Yu Liu, Chelsea Finn, and Jinwei Gu. Cosmos policy: Fine-tuning video models for
+visuomotor control and planning. In International Conference on Learning Representations, 2026.
+Technical Report
+12
+
+
+[PDF page 13]
+LeapWing AI
+SOAR
+[25] Jason Lee, Jiafei Duan, Haoquan Fang, Yuquan Deng, Shuo Liu, Boyang Li, Bohan Fang, Jieyu Zhang,
+Yi Ru Wang, Sangho Lee, Winson Han, Wilbert Pumacay, Angelica Wu, Rose Hendrix, Karen Farley,
+Eli VanderBilt, Ali Farhadi, Dieter Fox, and Ranjay Krishna. MolmoAct: Action reasoning models
+that can reason in space. arXiv preprint arXiv:2508.07917, 2025.
+[26] Hao Li, Shuai Yang, Yilun Chen, Xinyi Chen, Xiaoda Yang, Yang Tian, Hanqing Wang, Tai Wang,
+Dahua Lin, Feng Zhao, and Jiangmiao Pang. Towards efficient and robust manipulation via multi-
+frame vision-language-action modeling. In Proceedings of the AAAI Conference on Artificial Intelligence,
+volume 40, pages 18388–18396, 2026. doi: 10.1609/aaai.v40i22.38903.
+[27] Shaolong Li, Lichao Sun, and Yongchao Chen. One-step flow policy: Self-distillation for fast
+visuomotor policies. arXiv preprint arXiv:2603.12480, 2026.
+[28] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching
+for generative modeling. In International Conference on Learning Representations, 2023.
+[29] Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter Stone. LIBERO:
+Benchmarking knowledge transfer for lifelong robot learning. In Advances in Neural Information
+Processing Systems, volume 36, 2023.
+[30] Songming Liu, Lingxuan Wu, Bangguo Li, Hengkai Tan, Huayu Chen, Zhengyi Wang, Ke Xu, Hang
+Su, and Jun Zhu. RDT-1B: A diffusion foundation model for bimanual manipulation. In International
+Conference on Learning Representations, 2025.
+[31] Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow straight and fast: Learning to generate and
+transfer data with rectified flow. In International Conference on Learning Representations, 2023. URL
+https://openreview.net/forum?id=XVjTT1nw5z.
+[32] Yiyang Lu, Susie Lu, Qiao Sun, Hanhong Zhao, Zhicheng Jiang, Xianbang Wang, Tianhong Li,
+Zhengyang Geng, and Kaiming He. One-step latent-free image generation with pixel mean flows,
+2026. URL https://arxiv.org/abs/2601.22158.
+[33] Xiao Ma, Sumit Patidar, Iain Haughton, and Stephen James. Hierarchical diffusion policy for
+kinematics-aware multi-task robotic manipulation. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, pages 18081–18090, 2024. doi: 10.1109/CVPR52733.2024.
+01712.
+[34] Chaoyi Pan, Giridharan Anantharaman, Nai-Chieh Huang, Claire Jin, Daniel Pfrommer, Chenyang
+Yuan, Frank Permenter, Guannan Qu, Nicholas Boffi, Guanya Shi, and Max Simchowitz. Much
+ado about noising: Dispelling the myths of generative robotic control. In International Conference on
+Learning Representations, 2026.
+[35] Ethan Perez, Florian Strub, Harm de Vries, Vincent Dumoulin, and Aaron C. Courville. FiLM:
+Visual reasoning with a general conditioning layer. In Proceedings of the AAAI Conference on Artificial
+Intelligence, volume 32, pages 3942–3951, 2018. doi: 10.1609/aaai.v32i1.11671.
+[36] Aaditya Prasad, Kevin Lin, Jimmy Wu, Linqi Zhou, and Jeannette Bohg. Consistency policy:
+Accelerated visuomotor policies via consistency distillation. In Robotics: Science and Systems, 2024.
+doi: 10.15607/RSS.2024.XX.071.
+[37] Aravind Rajeswaran, Vikash Kumar, Abhishek Gupta, Giulia Vezzani, John Schulman, Emanuel
+Todorov, and Sergey Levine. Learning complex dexterous manipulation with deep reinforcement
+learning and demonstrations. In Robotics: Science and Systems, 2018. doi: 10.15607/RSS.2018.XIV.049.
+[38] Moritz Reuss, Hongyi Zhou, Marcel Rühle, Ömer Erdinç Ya˘gmurlu, Fabian Otto, and Rudolf
+Lioutikov. FLOWER: Democratizing generalist robot policies with efficient vision-language-flow
+models. In Proceedings of the 9th Conference on Robot Learning, volume 305 of Proceedings of Machine
+Learning Research, pages 3736–3761. PMLR, 2025.
+[39] Tim Salimans and Jonathan Ho. Progressive distillation for fast sampling of diffusion models. CoRR,
+abs/2202.00512, 2022. URL https://arxiv.org/abs/2202.00512.
+Technical Report
+13
+
+
+[PDF page 14]
+LeapWing AI
+SOAR
+[40] Nur Muhammad Mahi Shafiullah, Zichen Cui, Ariuntuya Altanzaya, and Lerrel Pinto. Behavior
+transformers: Cloning k modes with one stone. In Advances in Neural Information Processing Systems,
+volume 35, pages 22955–22968, 2022. doi: 10.52202/068431-1668.
+[41] Juyi Sheng, Ziyi Wang, Peiming Li, and Mengyuan Liu. MP1: MeanFlow tames policy learning in
+1-step for robotic manipulation. Proceedings of the AAAI Conference on Artificial Intelligence, 40(22):
+18532–18539, 2026. doi: 10.1609/aaai.v40i22.38919.
+[42] Hao Shi, Bin Xie, Yingfei Liu, Lin Sun, Fengrong Liu, Tiancai Wang, Erjin Zhou, Haoqiang Fan,
+Xiangyu Zhang, and Gao Huang. MemoryVLA: Perceptual-cognitive memory in vision-language-
+action models for robotic manipulation. In International Conference on Learning Representations,
+2026.
+[43] Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising diffusion implicit models. In In-
+ternational Conference on Learning Representations, 2021. URL https://openreview.net/forum?id=
+St1giarCHLP.
+[44] Yang Song and Prafulla Dhariwal. Improved techniques for training consistency models. In
+International Conference on Learning Representations, 2024. URL https://openreview.net/forum?id=
+WNzy9bRDvG.
+[45] Yang Song, Prafulla Dhariwal, Mark Chen, and Ilya Sutskever. Consistency models. In Proceedings of
+the 40th International Conference on Machine Learning, volume 202 of Proceedings of Machine Learning
+Research, pages 32211–32252. PMLR, 2023.
+[46] Yifei Su, Ning Liu, Dong Chen, Zhen Zhao, Kun Wu, Meng Li, Zhiyuan Xu, Zhengping Che,
+and Jian Tang.
+FreqPolicy: Efficient flow-based visuomotor policy via frequency consistency.
+In Advances in Neural Information Processing Systems, volume 38, pages 31574–31602, 2025. doi:
+10.52202/085713-0937.
+[47] Denis Tarasov, Alexander Nikulin, Ilya Zisman, Albina Klepach, Nikita Lyubaykin, Andrei Pol-
+ubarov, Alexander Derevyagin, and Vladislav Kurenkov. NinA: Normalizing flows in action. training
+vla models with normalizing flows. arXiv preprint arXiv:2508.16845, 2025.
+[48] Yuqi Wang, Xinghang Li, Wenxuan Wang, Junbo Zhang, Yingyan Li, Yuntao Chen, Xinlong Wang,
+and Zhaoxiang Zhang. Unified vision-language-action model. In International Conference on Learning
+Representations, 2026.
+[49] Zhendong Wang, Zhaoshuo Li, Ajay Mandlekar, Zhenjia Xu, Jiaojiao Fan, Yashraj Narang, Linxi Fan,
+Yuke Zhu, Yogesh Balaji, Mingyuan Zhou, Ming-Yu Liu, and Yu Zeng. One-step diffusion policy:
+Fast visuomotor policies via diffusion distillation, 2024. URL https://arxiv.org/abs/2410.21257.
+[50] Zhou Xian, Nikolaos Gkanatsios, Theophile Gervet, Tsung-Wei Ke, and Katerina Fragkiadaki.
+ChainedDiffuser: Unifying trajectory diffusion and keypose prediction for robotic manipulation.
+In Proceedings of the 7th Conference on Robot Learning, volume 229 of Proceedings of Machine Learning
+Research, pages 2323–2339. PMLR, 2023.
+[51] Siyu Xu, Yunke Wang, Chenghao Xia, Dihao Zhu, Tao Huang, and Chang Xu. VLA-Cache: Efficient
+vision-language-action manipulation via adaptive token caching. In Advances in Neural Information
+Processing Systems, volume 38, 2025. doi: 10.52202/085713-5484.
+[52] Jingyun Yang, Ziang Cao, Congyue Deng, Rika Antonova, Shuran Song, and Jeannette Bohg. EquiBot:
+SIM(3)-equivariant diffusion policy for generalizable and data efficient learning. In Proceedings of
+the 8th Conference on Robot Learning, volume 270 of Proceedings of Machine Learning Research, pages
+1048–1068. PMLR, 2025.
+[53] Ling Yang, Zixiang Zhang, Zhilong Zhang, Xingchao Liu, Minkai Xu, Wentao Zhang, Chenlin Meng,
+Stefano Ermon, and Bin Cui. Consistency flow matching: Defining straight flows with velocity
+consistency. arXiv preprint arXiv:2407.02398, 2024.
+Technical Report
+14
+
+
+[PDF page 15]
+LeapWing AI
+SOAR
+[54] Shuai Yang, Hao Li, Bin Wang, Yilun Chen, Yang Tian, Tai Wang, Hanqing Wang, Feng Zhao, Yiyi
+Liao, and Jiangmiao Pang. InstructVLA: Vision-language-action instruction tuning from understand-
+ing to manipulation. In International Conference on Learning Representations, 2026.
+[55] Jinhui Ye, Ning Gao, Senqiao Yang, Jinliang Zheng, Zixuan Wang, Yuxin Chen, Pengguang Chen,
+Yilun Chen, Shu Liu, and Jiaya Jia. StarVLA-α: Reducing complexity in vision-language-action
+systems. In European Conference on Computer Vision, 2026.
+[56] Tianhe Yu, Deirdre Quillen, Zhanpeng He, Ryan Julian, Karol Hausman, Chelsea Finn, and Sergey
+Levine. Meta-World: A benchmark and evaluation for multi-task and meta reinforcement learning.
+In Proceedings of the Conference on Robot Learning, volume 100 of Proceedings of Machine Learning
+Research, pages 1094–1100. PMLR, 2020.
+[57] Yanjie Ze, Ge Yan, Yueh-Hua Wu, Annabella Macaluso, Yuying Ge, Jianglong Ye, Nicklas Hansen,
+Li Erran Li, and Xiaolong Wang. GNFactor: Multi-task real robot learning with generalizable neural
+feature fields. In Proceedings of the 7th Conference on Robot Learning, volume 229 of Proceedings of
+Machine Learning Research, pages 284–301. PMLR, 2023.
+[58] Yanjie Ze, Gu Zhang, Kangning Zhang, Chenyuan Hu, Muhan Wang, and Huazhe Xu. 3D diffusion
+policy: Generalizable visuomotor policy learning via simple 3D representations. In Robotics: Science
+and Systems, 2024. doi: 10.15607/RSS.2024.XX.067.
+[59] Jianke Zhang, Yanjiang Guo, Yucheng Hu, Xiaoyu Chen, Xiang Zhu, and Jianyu Chen. UP-VLA:
+A unified understanding and prediction model for embodied agent. In Proceedings of the 42nd
+International Conference on Machine Learning, volume 267 of Proceedings of Machine Learning Research,
+pages 74911–74922. PMLR, 2025.
+[60] Qinglun Zhang, Zhen Liu, Haoqiang Fan, Guanghui Liu, Bing Zeng, and Shuaicheng Liu. Flow-
+Policy: Enabling fast and robust 3D flow-based policy via consistency flow matching for robot
+manipulation. Proceedings of the AAAI Conference on Artificial Intelligence, 39(14):14754–14762, 2025.
+doi: 10.1609/aaai.v39i14.33617.
+[61] Wenyao Zhang, Hongsi Liu, Zekun Qi, Yunnan Wang, XinQiang Yu, Jiazhao Zhang, Runpei Dong,
+Jiawei He, He Wang, Zhizheng Zhang, Li Yi, Wenjun Zeng, and Xin Jin. DreamVLA: A vision-
+language-action model dreamed with comprehensive world knowledge. In Advances in Neural
+Information Processing Systems, volume 38, 2025.
+[62] Tony Z. Zhao, Vikash Kumar, Sergey Levine, and Chelsea Finn. Learning fine-grained bimanual
+manipulation with low-cost hardware. In Robotics: Science and Systems, 2023. doi: 10.15607/RSS.
+2023.XIX.016.
+[63] Jinliang Zheng, Jianxiong Li, Dongxiu Liu, Yinan Zheng, Zhihao Wang, Zhonghong Ou, Yu Liu,
+Jingjing Liu, Ya-Qin Zhang, and Xianyuan Zhan. Universal actions for enhanced embodied founda-
+tion models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition,
+pages 22508–22519, 2025.
+[64] Jinliang Zheng, Jianxiong Li, Zhihao Wang, Dongxiu Liu, Xirui Kang, Yuchun Feng, Yinan Zheng,
+Jiayin Zou, Yilun Chen, Jia Zeng, Tai Wang, Ya-Qin Zhang, Jingjing Liu, and Xianyuan Zhan. X-
+VLA: Soft-prompted transformer as scalable cross-embodiment vision-language-action model. In
+International Conference on Learning Representations, 2026.
+[65] Yiming Zhong, Yumeng Liu, Chuyang Xiao, Zemin Yang, Youzhuo Wang, Yufei Zhu, Ye Shi, Yujing
+Sun, Xinge Zhu, and Yuexin Ma. FreqPolicy: Frequency autoregressive visuomotor policy with
+continuous tokens. In Advances in Neural Information Processing Systems, volume 38, 2025.
+Technical Report
+15
+
+
+[PDF page 16]
+LeapWing AI
+SOAR
+A Appendix
+A.1 Additional Method Details
+This appendix provides additional implementation details for the frequency-domain structure module,
+MeanFlow training, inference-endpoint alignment, and dispersive feature regularization. These details
+are omitted from the main text for clarity.
+A.1.1 Frequency-Domain Structure Details
+The structure head consists of three linear layers with two 512-dimensional hidden layers. Mish activa-
+tions follow the first two layers, and the output layer is linear. The head maps the observation condition
+to the predicted DCT coefficients, which are reshaped into frequency-by-action-channel format.The head
+receives observation-derived conditions; demonstrated future actions are used only as training targets.We
+apply an orthonormal DCT-II along the temporal dimension independently for each included action
+channel. The inverse uses the transpose of the orthonormal transform matrix. We retain the complete
+spectrum, with the number of coefficients equal to the prediction horizon: 4 for Adroit/Meta-World, 10
+for LIBERO, 50 for RoboTwin, and 16 for the real robot. For real-robot adaptation, structure supervision,
+spectral conditioning, and spectral calibration operate only on the seven continuous joint channels,
+excluding the binary gripper.
+Multi-band structure conditioning. Let K denote the number of DCT coefficients represented by the
+structure branch. We define the normalized frequency index as νk =
+k
+K−1, and partition the predicted
+spectrum into low-, mid-, and high-frequency groups: BL = {k | νk < 1
+2}, BM = {k | 1
+2 ≤νk < 3
+4}, and
+BH = {k | νk ≥3
+4}. Lower-frequency coefficients primarily describe slowly varying trajectory structure,
+while higher-frequency coefficients capture progressively shorter-scale temporal variations.
+The three groups are independently projected into the observation feature space and fused with the
+global condition:
+ec = c + gLPL
+
+Cs
+BL
+
++ gMPM
+
+Cs
+BM
+
++ gHPH
+
+Cs
+BH
+
+,
+(8)
+where PL, PM, and PH are learnable projections, and gL, gM, and gH are learnable scalar gates. All gates
+are initialized to zero, yielding ec = c at initialization. This initialization preserves the original observation
+condition at the beginning of training and introduces structural guidance progressively.
+Adaptive structure supervision. DCT coefficients may differ substantially in scale. A uniform spectral
+objective can therefore be dominated by high-energy components even when lower-energy frequencies
+remain difficult to predict. We instead measure the prediction difficulty of each coefficient relative to its
+own target energy.
+For sample b and frequency coefficient k, we define the prediction error and target energy as
+eb,k =
+1
+Da ∑Da
+d=1(Cs
+b,k,d −Cgt
+b,k,d)2, and Eb,k =
+1
+Da ∑Da
+d=1(Cgt
+b,k,d)2.
+The relative prediction difficulty is
+db,k =
+eb,k
+max(Eb,k,10−6).
+We convert the difficulty scores into normalized positive weights:
+ωb,k =
+exp (γs sg[db,k])
+∑K−1
+j=0 exp
+
+γs sg[db,j]
+,
+γs = 2,
+(9)
+where sg[·] denotes stop-gradient. The structure objective is Lstruct = 1
+B ∑B
+b=1 ∑K−1
+k=0 ωb,keb,k.
+Thus, coefficients with larger prediction errors relative to their own target energy receive stronger su-
+pervision. This objective shares the adaptive spectral-reweighting principle of FreqPolicy [46], but differs
+in its learning target. FreqPolicy weights frequency-domain discrepancies between velocity predictions at
+different flow times. Here, the weights are computed from the error between the observation-conditioned
+structure prediction Cs and the demonstration spectrum Cgt, normalized by target coefficient energy.
+Moreover, the predicted spectrum is used during inference through multi-band conditioning and ac-
+tion calibration. The distinction therefore concerns both what the structure branch learns and how its
+prediction participates in action generation, rather than the use of DCT or adaptive weighting alone.
+Technical Report
+16
+
+
+[PDF page 17]
+LeapWing AI
+SOAR
+A.1.2 MeanFlow Training Details
+Linear probability path. During training, we sample Gaussian noise ϵ ∼N (0, I) and construct the inter-
+mediate action state zt = (1 −t)x + tϵ, with t ∈[0, 1]. The path interpolates between the demonstrated
+clean action x at t = 0 and Gaussian noise at t = 1.
+Interval sampling. Following MeanFlow [13, 41], we sample a1, a2 ∼N (−0.4, 1), si = σ(ai), t =
+max(s1, s2), and r = min(s1, s2), where σ(·) denotes the sigmoid function. This guarantees 0 ≤r ≤t ≤1.
+For half of the samples in each mini-batch, we further set r = t, combining finite-interval MeanFlow
+supervision with the zero-length flow-matching case.
+Self-guided MeanFlow target. For the linear probability path, the instantaneous direction is v = ϵ −x.
+We evaluate the current transport field at (t, t) without gradient propagation and construct the self-guided
+direction
+bv = wv + (1 −w) sg [uθ (zt, t, t,ec)] ,
+w = 2.
+(10)
+The directional derivative of the transport field is evaluated through a Jacobian–vector product:
+˙uθ = JVP(z,t,r) [uθ; (bv, 1, 0)](zt,t,r) .
+(11)
+The tangent in the r direction is set to zero.
+The resulting MeanFlow target is utgt = sg[bv −(t −r) ˙uθ]. The corresponding objective is LMF =
+AdaptiveL2(uθ −utgt).
+In SOAR, uθ is induced by the calibrated action through Eq. (6), rather than predicted by an independent
+velocity head. The underlying data-to-average-velocity conversion has the same algebraic form as pixel
+MeanFlow [32], away from the numerical clamp. SOAR adapts this formulation to executable action
+chunks and integrates it with an observation-conditioned trajectory-structure predictor. The predicted
+structure conditions the generator and calibrates its output before the MeanFlow objective is evaluated.
+Consequently, LMF constrains the structurally guided action produced by the policy. Together with the
+inference-endpoint objective in Appendix A.1.3, this design couples predicted temporal structure with
+both one-step generation and training of the resulting action, while retaining a single evaluation of the
+generative backbone at inference.
+Adaptive regression. For a per-sample residual δ, the AdaptiveL2 metric is implemented as
+AdaptiveL2(δ) = 1
+B
+B
+∑
+b=1
+sg
+h
+(mb + 10−3)−1/2i
+mb,
+mb = mean
+
+δ2
+b
+
+.
+(12)
+The detached factor adaptively rescales sample-wise regression errors while preventing gradients from
+modifying the weighting term itself.
+A.1.3 Inference-Endpoint Alignment Details
+Random-interval MeanFlow training does not explicitly optimize the fixed condition encountered during
+one-step inference. SOAR therefore introduces an additional objective at (t, r) = (1, 0).
+We independently sample ϵend ∼N (0, I) and evaluate the same action generator under this inference
+condition. The corresponding ground-truth and model-induced endpoint velocities are ugt
+end = ϵend −x,
+uθ
+end = ϵend −bAend, where bAend denotes the calibrated action predicted at (t, r) = (1, 0).
+The velocity-space endpoint objective is
+Lend = AdaptiveL2
+
+uθ
+end −ugt
+end
+
+.
+(13)
+At t = 1, the two endpoint velocities share the same noise sample, yielding uθ
+end −ugt
+end = x −bAend.
+Therefore, equation 13 is algebraically equivalent to Lend = AdaptiveL2(x −bAend), which is the compact
+form used in the main text. The velocity-space formulation emphasizes that the objective aligns the actual
+MeanFlow sampling boundary rather than the robot’s physical dynamics.
+Technical Report
+17
+
+
+[PDF page 18]
+LeapWing AI
+SOAR
+Table 6. Learned calibration and conditioning parameters across 9 Adroit checkpoints and 150 Meta-World check-
+points. Statistics cover all three Adroit tasks and all 50 Meta-World tasks, with three training seeds per task. Values are
+mean ± sample standard deviation across task–seed checkpoints, except for the range of α and the mean covariance
+scaling factor. Here, α := tanh(ρ).
+Benchmark
+α
+Range of α
+gL
+gM
+gH
+Mean (1 −α)2
+Adroit
+0.118051 ± 0.081276
+[0.007725, 0.220070]
+−0.002653 ± 0.004563
+0.000278 ± 0.005642
+0.001601 ± 0.003492
+0.7837
+Meta-World
+0.075216 ± 0.053296
+[0.015644, 0.273769]
+0.000244 ± 0.009540
+−0.001454 ± 0.004646
+−0.003051 ± 0.005112
+0.8580
+A.1.4 Dispersive Feature Regularization
+Following MP1 [41], we retain a dispersive regularizer on intermediate representations of the action
+U-Net. For hidden representation h(l) at layer l, we compute the pairwise squared feature distance
+d(l)
+ij = ∥h(l)
+i
+−h(l)
+j ∥2
+2.
+Using normalized distances ¯d(l)
+ij , the regularizer is
+Ldis = ∑
+l
+log
+
+1
+B2 ∑
+i,j
+exp
+
+−
+¯d(l)
+ij
+τ
+
+
+
+,
+τ = 1.
+(14)
+Minimizing this objective encourages different samples to maintain discriminative hidden representations
+and helps reduce representation collapse or overly averaged predictions in one-step generation.
+A.1.5 Learned Calibration and Conditioning Parameters
+Configuration.
+We inspect the best EMA checkpoints for all three Adroit tasks and all 50 Meta-World
+tasks, with three training seeds per task. This yields 9 Adroit checkpoints and 150 Meta-World checkpoints.
+All inspected checkpoints use the complete DCT representation with K = T = 4. The low-, mid-, and
+high-frequency groups contain coefficient indices {0, 1}, {2}, and {3}, respectively. The conditioning
+gates gL, gM, and gH in Eq. (8) are unconstrained learnable scalars applied directly to the projected
+features, without sigmoid or tanh activation.
+The fixed loss weights in Eq. (1) are (λstruct, λact, λdis, λend) = (0.05, 0.01, 0.5, 0.05), and the coefficient
+of LMF is 1. Across benchmarks, we share the outer loss coefficients in Equation (1), the orthonormal
+temporal DCT-II convention, the full-spectrum representation, and the structure-head hidden width
+of 512. Structure-head depth and activation, observation encoders, prediction and execution lengths,
+initialization, and optimization schedules are setting-specific. The additional temporal regularization,
+gripper weighting, event sampling, and RTC probabilities reported in Appendix A.4 describe real-robot
+adaptation and are not assumed to be shared across simulation benchmarks.
+Learned parameter statistics.
+Table 6 reports the learned calibration coefficient and conditioning gates.
+Means and sample standard deviations are computed across task–seed checkpoints. These statistics
+describe variation across trained models, rather than within-task training-seed uncertainty.
+Relation to deterministic regression.
+For the complete DCT used here, linearity and invertibility make
+Eq. (4) exactly equivalent to
+ˆA = (1 −α)Abase + α IDCT(Cs(o)),
+α := tanh(ρ).
+(15)
+Since Cs(o) depends only on the observation, the output approaches the deterministic structure prediction
+as α approaches 1. However, the measured coefficients are far from this limit: the maximum values are
+0.220070 on Adroit and 0.273769 on Meta-World.
+For a fixed observation and checkpoint, randomness arises from the Gaussian latent ϵ, giving
+Covϵ[ ˆA | o] = (1 −α)2 Covϵ[Abase | o].
+(16)
+The checkpoint-averaged covariance scaling factors are 0.7837 on Adroit and 0.8580 on Meta-World. These
+results indicate that SOAR preserves stochastic action generation rather than approaching deterministic
+regression after calibration.
+Technical Report
+18
+
+
+[PDF page 19]
+LeapWing AI
+SOAR
+Table 7. Inference latency comparison on the Adroit and Meta-World benchmarks. Inference latency measures the
+wall-clock time of one complete policy evaluation that generates an action chunk. Results are reported as mean
+latency (ms) ± standard deviation over three random seeds. For FlowPolicy, three repeated measurements are
+averaged for each seed. Bold denotes the best result.
+Adroit
+Meta-World
+Methods
+Publication
+NFE
+Hammer
+Door
+Pen
+Easy (28)
+Medium (11)
+Hard (6)
+Very Hard (5)
+Inference Latency (ms)
+DP [8]
+RSS, 2023
+100
+671.6 ± 8.7
+693.9 ± 16.9
+676.4 ± 2.7
+676.5 ± 6.8
+672.7 ± 5.8
+681.0 ± 9.2
+696.7 ± 23.4
+678.4 ± 6.9
+DP3 [58]
+RSS, 2024
+10
+69.0 ± 0.9
+70.4 ± 1.8
+80.6 ± 3.4
+69.3 ± 1.7
+69.9 ± 1.2
+72.7 ± 2.3
+76.5 ± 1.6
+70.7 ± 2.6
+Simple DP3 [58]
+RSS, 2024
+10
+43.7 ± 0.3
+43.3 ± 0.1
+43.6 ± 0.4
+43.3 ± 0.4
+43.4 ± 0.4
+43.3 ± 0.4
+43.4 ± 0.3
+43.4 ± 0.4
+FlowPolicy [60]
+AAAI, 2025
+1
+14.6 ± 0.1
+14.7 ± 0.1
+14.6 ± 0.0
+14.7 ± 0.0
+14.8 ± 0.0
+14.7 ± 0.0
+14.7 ± 0.1
+14.7 ± 0.0
+MP1 [41]
+AAAI, 2026
+1
+8.2 ± 0.0
+8.2 ± 0.1
+8.2 ± 0.0
+8.1 ± 0.1
+8.1 ± 0.1
+8.0 ± 0.1
+8.1 ± 0.1
+8.1 ± 0.0
+SOAR (Ours)
+–
+1
+8.7 ± 0.3
+8.6 ± 0.6
+8.6 ± 0.4
+8.7 ± 0.2
+8.6 ± 0.0
+8.6 ± 0.0
+8.9 ± 0.1
+8.7 ± 0.1
+A.2 More Details on Simulation Experiment With 3D Inputs
+A.2.1 More Details on Inference Latency Comparison
+Table 7 reports the detailed inference latency on Adroit and Meta-World. Inference latency is measured
+as the wall-clock time required for one complete policy evaluation to generate an action chunk. All
+results are reported as mean ± standard deviation over three random seeds. For FlowPolicy, three
+repeated measurements are averaged for each seed before computing the final statistics. The latency
+increases with the number of network evaluations used for action generation. DP requires 678.4 ± 6.9 ms
+with NFE = 100, while DP3 and Simple DP3 require 70.7 ± 2.6 ms and 43.4 ± 0.4 ms, respectively, with
+NFE = 10. Among the one-step methods, FlowPolicy requires 14.7 ± 0.0 ms, MP1 requires 8.1 ± 0.0 ms,
+and SOAR requires 8.7 ± 0.1 ms. SOAR maintains similar latency across different tasks, ranging from 8.6
+to 8.9 ms on Adroit and Meta-World. Compared with MP1, the additional structure prediction and action
+calibration introduce only a small latency increase, while the generative backbone is still evaluated once.
+These measurements confirm that SOAR retains millisecond-level inference with NFE = 1.
+A.2.2 More Details on Performance
+Table 8 provides the task-wise results on the 53-task benchmark. Each result is reported as mean success
+rate ± sample standard deviation over three random seeds. Most Easy tasks are close to saturation for
+several methods, while the differences become more evident on Medium, Hard, and Very Hard tasks.
+SOAR performs strongly on a range of non-saturated tasks, including Peg Insert Side, Push Wall, Sweep
+Into, Pick Out Of Hole, Shelf Place, Stick Pull, and Pick Place Wall. It also improves several Adroit and
+Easy tasks such as Door, Handle Pull, Handle Pull Side, and Lever Pull. Performance remains task-
+dependent, with other methods retaining an advantage on several tasks. The detailed results therefore
+indicate that the overall gain of SOAR comes mainly from broader improvements on non-saturated tasks.
+A.3 Additional VLA Experimental Details
+This section provides additional implementation, training, and evaluation details for the VLA experiments
+in Section 4.2. In both benchmarks, SOAR replaces the iterative action expert of π0.5 while retaining the
+original vision-language backbone and data-processing pipeline.
+A.3.1 LIBERO
+We evaluate π0.5-SOAR on all four standard LIBERO suites [29]: LIBERO-Spatial, LIBERO-Object,
+LIBERO-Goal, and LIBERO-Long. Each suite contains 10 tasks, resulting in 40 tasks in total. A single
+policy is jointly trained across all tasks. The vision-language backbone is initialized from the OpenPI
+pi05_base checkpoint. The original iterative action expert is replaced by SOAR, and the newly introduced
+SOAR parameters are initialized from scratch. We fine-tune the model for 30K optimization steps using
+AdamW with a global batch size of 256 on four NVIDIA A100-80GB GPUs. SOAR predicts a 10-step
+action chunk at each policy query. During evaluation, the first five predicted actions are executed before
+the policy receives a new observation and replans. Unlike the original π0.5 action expert, which uses
+multiple network evaluations for action generation, SOAR generates the complete action chunk with a
+Technical Report
+19
+
+
+[PDF page 20]
+LeapWing AI
+SOAR
+Table 8. Detailed task-wise performance on the 53-task benchmark. Results are reported as mean success rate (%) ±
+sample standard deviation over three random seeds. Bold denotes the best result in each column.
+Adroit
+Meta-World (Easy)
+Methods
+Publication NFE Hammer
+Door
+Pen
+Button Press Coffee Button Plate Slide Back Side
+DP
+RSS, 2023
+100
+75.1 ± 3.5 23.7 ± 3.7 19.3 ± 1.8
+79.7 ± 3.8
+83.0 ± 3.5
+99.3 ± 0.6
+DP3
+RSS, 2024
+10
+100.0 ± 0.0 73.5 ± 2.1 56.7 ± 2.6
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+Simple DP3
+RSS, 2024
+10
+100.0 ± 0.0 56.8 ± 1.2 56.1 ± 0.3
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+FlowPolicy
+AAAI, 2025
+1
+95.2 ± 2.4 57.3 ± 6.2 47.8 ± 11.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+MP1
+AAAI, 2026
+1
+96.1 ± 2.3 69.2 ± 3.1 57.1 ± 6.1
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+SOAR (Ours)
+-
+1
+100.0 ± 0.0 77.5 ± 2.4 61.9 ± 7.3
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+Meta-World (Easy)
+Methods
+Button Press Topdown Button Press Topdown Wall Button Press Wall Peg Unplug Side Door Close Door Lock
+DP
+42.7 ± 7.6
+39.3 ± 5.7
+87.7 ± 5.7
+32.0 ± 12.3
+100.0 ± 0.0
+66.3 ± 5.9
+DP3
+96.7 ± 5.8
+88.0 ± 6.2
+100.0 ± 0.0
+71.3 ± 4.7
+100.0 ± 0.0 73.7 ± 12.1
+Simple DP3
+96.0 ± 6.1
+87.3 ± 7.8
+100.0 ± 0.0
+65.3 ± 14.2
+100.0 ± 0.0 74.3 ± 21.1
+FlowPolicy
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+85.0 ± 2.0
+100.0 ± 0.0 100.0 ± 0.0
+MP1
+100.0 ± 0.0
+100.0 ± 0.0
+99.7 ± 0.6
+67.0 ± 4.6
+100.0 ± 0.0
+97.3 ± 2.9
+SOAR (Ours)
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+83.7 ± 6.8
+100.0 ± 0.0 100.0 ± 0.0
+Meta-World (Easy)
+Methods
+Door Open Door Unlock Drawer Close Drawer Open Faucet Close Faucet Open Handle Press Handle Pull
+DP
+93.3 ± 2.5
+98.7 ± 1.2
+97.7 ± 2.1
+55.7 ± 9.5
+98.3 ± 1.5
+89.0 ± 3.0
+77.7 ± 2.5
+9.0 ± 7.0
+DP3
+81.7 ± 3.5
+99.3 ± 1.2
+100.0 ± 0.0
+97.0 ± 1.7
+78.3 ± 11.4
+100.0 ± 0.0
+84.0 ± 1.0
+21.3 ± 3.2
+Simple DP3
+86.7 ± 6.4
+99.3 ± 1.2
+100.0 ± 0.0
+96.3 ± 4.0
+90.7 ± 8.1
+100.0 ± 0.0
+84.0 ± 6.6
+11.0 ± 5.3
+FlowPolicy
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+98.3 ± 2.9
+13.7 ± 3.2
+MP1
+96.7 ± 0.6
+98.7 ± 2.3
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+99.7 ± 0.6
+41.3 ± 12.4
+SOAR (Ours) 100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+67.7 ± 15.0
+Meta-World (Easy)
+Methods
+Handle Press Side Handle Pull Side Lever Pull Plate Slide Plate Slide Back Dial Turn
+Reach
+Reach Wall
+DP
+60.3 ± 6.1
+6.3 ± 1.2
+44.0 ± 8.7
+91.0 ± 1.0
+100.0 ± 0.0
+23.3 ± 3.8 37.7 ± 5.7
+31.0 ± 10.5
+DP3
+48.3 ± 10.8
+50.3 ± 9.9
+77.3 ± 5.5 100.0 ± 0.0
+100.0 ± 0.0
+55.3 ± 5.5 44.0 ± 9.5
+67.3 ± 3.1
+Simple DP3
+45.0 ± 7.0
+35.7 ± 11.0
+72.3 ± 12.9 100.0 ± 0.0
+100.0 ± 0.0
+56.0 ± 2.0 41.3 ± 11.0
+59.7 ± 8.1
+FlowPolicy
+100.0 ± 0.0
+54.0 ± 5.6
+79.3 ± 3.5 100.0 ± 0.0
+100.0 ± 0.0
+85.3 ± 9.1 45.3 ± 5.1
+76.3 ± 3.1
+MP1
+100.0 ± 0.0
+56.7 ± 7.1
+79.7 ± 2.1 100.0 ± 0.0
+97.7 ± 1.5
+70.0 ± 8.2 14.3 ± 2.1
+62.0 ± 7.0
+SOAR (Ours)
+100.0 ± 0.0
+84.7 ± 8.5
+96.0 ± 1.0 100.0 ± 0.0
+100.0 ± 0.0
+88.3 ± 1.5 27.7 ± 4.0
+74.7 ± 2.5
+Meta-World (Easy)
+Meta-World (Medium)
+Methods
+Plate Slide Side Window Close Window Open Basketball Bin Picking Box Close Coffee Pull Coffee Push
+DP
+98.0 ± 2.0
+99.0 ± 1.7
+92.0 ± 5.3
+80.7 ± 2.5
+20.3 ± 0.6
+36.7 ± 5.7
+22.0 ± 5.3
+54.3 ± 2.1
+DP3
+100.0 ± 0.0
+100.0 ± 0.0
+94.0 ± 4.4
+84.0 ± 5.0
+23.3 ± 5.1
+50.3 ± 11.0 58.0 ± 25.1
+74.0 ± 5.6
+Simple DP3
+100.0 ± 0.0
+100.0 ± 0.0
+93.7 ± 5.7
+66.3 ± 4.9
+21.3 ± 6.1
+46.3 ± 8.1
+53.0 ± 18.1
+69.3 ± 3.2
+FlowPolicy
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+97.7 ± 2.1
+22.7 ± 4.7
+49.7 ± 9.5
+67.7 ± 4.0
+64.0 ± 6.6
+MP1
+100.0 ± 0.0
+100.0 ± 0.0
+98.7 ± 2.3
+80.0 ± 4.4
+15.3 ± 9.1
+49.3 ± 11.2
+82.0 ± 6.0
+59.3 ± 3.1
+SOAR (Ours)
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+100.0 ± 0.0
+34.0 ± 7.5
+65.7 ± 5.5
+96.0 ± 2.6
+70.7 ± 3.2
+Meta-World (Medium)
+Meta-World (Hard)
+Methods
+Hammer Peg Insert Side Push Wall
+Soccer
+Sweep
+Sweep Into Assembly Hand Insert Pick Out Of Hole
+DP
+36.7 ± 15.3
+31.0 ± 13.7
+25.0 ± 15.6 8.0 ± 4.6 32.7 ± 10.6
+13.0 ± 3.0
+71.3 ± 7.0
+10.3 ± 3.1
+27.3 ± 8.6
+DP3
+93.7 ± 9.3
+62.7 ± 4.5
+74.3 ± 6.7 11.7 ± 5.0 98.7 ± 1.5
+14.7 ± 4.2
+94.0 ± 2.0
+9.7 ± 2.3
+15.7 ± 4.5
+Simple DP3
+89.3 ± 9.7
+61.7 ± 11.2
+58.3 ± 11.0 14.3 ± 4.9 91.0 ± 7.9
+20.3 ± 4.5
+93.7 ± 3.8
+8.3 ± 0.6
+14.7 ± 12.9
+FlowPolicy
+78.7 ± 6.0
+63.7 ± 4.6
+36.3 ± 7.0 14.7 ± 6.4 99.7 ± 0.6
+21.0 ± 7.5
+96.7 ± 5.8
+9.7 ± 3.5
+26.3 ± 14.6
+MP1
+98.3 ± 1.2
+75.7 ± 3.5
+72.7 ± 5.0 13.0 ± 5.6 93.7 ± 2.5
+15.0 ± 1.7
+98.0 ± 2.6
+9.0 ± 2.6
+11.7 ± 6.8
+SOAR (Ours) 100.0 ± 0.0
+88.7 ± 4.0
+99.7 ± 0.6 22.7 ± 6.0 100.0 ± 0.0 39.7 ± 12.9 100.0 ± 0.0
+13.0 ± 4.0
+42.3 ± 1.5
+Meta-World (Hard)
+Meta-World (Very Hard)
+Overall
+Methods
+Pick Place
+Push
+Push Back Shelf Place Disassemble Stick Pull Stick Push Pick Place Wall Average
+DP
+17.7 ± 8.1
+24.3 ± 8.5 54.7 ± 13.1
+4.3 ± 0.6
+62.3 ± 3.5
+21.0 ± 2.5 53.7 ± 10.8
+16.3 ± 12.9
+52.3 ± 0.9
+DP3
+58.3 ± 3.5 72.0 ± 13.5 74.7 ± 12.7
+15.7 ± 4.7
+63.7 ± 6.1
+45.0 ± 8.2
+96.0 ± 4.4
+83.3 ± 3.1
+72.3 ± 1.4
+Simple DP3
+60.0 ± 3.6 73.3 ± 15.3 75.7 ± 7.8
+23.0 ± 7.2
+59.0 ± 4.4
+49.3 ± 14.6 96.7 ± 4.2
+80.7 ± 5.5
+70.4 ± 1.5
+FlowPolicy
+50.7 ± 12.9 58.0 ± 25.6 85.0 ± 13.2
+17.3 ± 3.8
+87.7 ± 8.5
+45.3 ± 11.5 98.7 ± 2.3
+64.3 ± 3.1
+75.3 ± 1.8
+MP1
+60.7 ± 8.4 74.7 ± 11.5 82.7 ± 1.2
+24.0 ± 11.4
+62.7 ± 5.0
+68.7 ± 1.5
+95.7 ± 7.5
+77.3 ± 3.1
+75.9 ± 1.3
+SOAR (Ours) 64.3 ± 8.1
+76.7 ± 4.7
+84.7 ± 4.7
+43.3 ± 13.3
+79.7 ± 6.5
+73.0 ± 2.0 100.0 ± 0.0
+88.7 ± 3.1
+83.9 ± 0.3
+Technical Report
+20
+
+
+[PDF page 21]
+LeapWing AI
+SOAR
+single action-expert evaluation (NFE = 1). Each task is evaluated for 50 episodes.
+A.3.2 RoboTwin 2.0
+We further evaluate π0.5-SOAR on RoboTwin 2.0 [7]. We jointly train a single multi-task policy on the
+clean demonstrations from all 50 tasks. The clean-only training subset contains 2,500 trajectories (50
+per task) and 549,787 frames. We use task-balanced sampling, with uniform frame sampling within
+each task and sampling with replacement. Each observation comprises three RGB views, including
+one external camera and two wrist cameras, together with a 14-dimensional proprioceptive state. RGB
+observations are processed at 224 × 224 resolution. The vision-language backbone is initialized from the
+OpenPI pi05_base checkpoint. The original flow-based action expert is replaced by the SOAR action
+module, which is initialized using pretrained weights. We fine-tune all model parameters for 100K
+optimization steps on four NVIDIA A100-80GB GPUs using FSDP. The global microbatch size is 64, with
+two gradient-accumulation steps, yielding an effective batch size of 128. We use AdamW with β1 = 0.9,
+β2 = 0.95, ϵ = 10−8, weight decay 0.01, and gradient-norm clipping at 1.0. The learning rate increases to
+2.5 × 10−5 over 1K warmup steps, then follows a cosine schedule to 2.5 × 10−6 at step 60K and remains
+constant until step 100K. An exponential moving average with decay 0.999 is maintained. States and
+actions are normalized using statistics computed from the clean-only training subset.
+The policy predicts 50-step chunks of 14-dimensional absolute joint-position and gripper actions. State
+and action vectors are zero-padded to 32 dimensions, while the action loss is computed only over the 14
+valid dimensions. At each policy invocation, SOAR generates the complete action chunk with a single
+action-expert evaluation (NFE = 1). All 50 actions are executed open-loop before replanning. We evaluate
+the final checkpoint on all 50 tasks using 100 episodes per task.
+A.4 Real-World Experimental Details
+Dataset and Task. The Tidy-up dataset contains 512 real-robot demonstrations collected at 30 Hz, with
+461 trajectories used for training and 51 held out for model selection and offline evaluation. Each
+observation consists of three RGB views, the 7-DoF robot joint state, and the binary gripper state. Actions
+are represented by absolute joint targets and a binary gripper command. The demonstrations contain
+multi-stage sorting sequences in which the robot places trash into a trash bin and other objects into a
+storage basket.
+The Tidy-up evaluation uses three trash items (an aluminum can, crumpled paper, and a milk carton)
+and six non-trash objects (a dinosaur toy, blue block, blue bowl, eggplant, pink cup, and green pepper).
+Each configuration contains two trash items and two non-trash objects. We select 40 distinct combinations
+for evaluation, with varied object positions and arrangements.
+The dynamic pick-and-place task requires the robot to grasp a toy and place it into a fixed basket. Each
+trial follows a perturbation schedule with four successive target-position displacements during grasping.
+All target positions remain within the reachable workspace. Each policy is evaluated over 20 trials under
+the same perturbation procedure and task time limit.
+Training and Policy. All three evaluated variants use the same observation and action representations
+and predict 16-step action chunks. The original π0.5 is evaluated with 10 and 1 flow-integration steps
+using the same trained checkpoint. For π0.5-SOAR, we initialize from a converged task-specific π0.5
+checkpoint, freeze the PaliGemma vision-language backbone, and train the SOAR action module.
+Training is performed for 30K optimization steps using AdamW with an effective batch size of 128
+on two 80 GB GPUs. Frequency-based conditioning is applied to the continuous joint-action channels,
+while the binary gripper channel is supervised separately. Temporal regularization is applied to the joint
+trajectories, and event-centered sampling increases the proportion of samples containing gripper-state
+transitions.
+We use RTC with a maximum prefix delay of eight actions. Previously committed actions are provided
+as a temporal prefix when generating the next action chunk. SOAR generates the resulting chunk with a
+single network evaluation (NFE = 1).
+Inference latency is measured for a complete 16-step action chunk on the same deployment hardware.
+Action-generation latency measures the computation time of the action module, whereas end-to-end
+Technical Report
+21
+
+
+[PDF page 22]
+LeapWing AI
+SOAR
+inference latency includes vision-language processing and action generation. We report latency in
+milliseconds per chunk (ms/chunk), rather than amortized latency per action.
+Tidy-up Evaluation Metrics. An episode is considered successful only when all four objects are correctly
+sorted into their designated receptacles. The full-task success rate is computed as
+SRtidy = 1
+40
+40
+∑
+i=1
+yi × 100%,
+(17)
+where yi ∈{0, 1} denotes the full-task outcome for configuration i. All policies are evaluated on the
+same 40 configurations. This criterion measures completion of the entire sorting sequence rather than
+individual grasp or placement attempts.
+Dynamic Evaluation Metrics. A dynamic episode is considered successful only when the robot grasps
+the target, transports it to the basket, releases it, and the target remains stably inside the basket within the
+task time limit. Timeouts, unsuccessful placements, and safety terminations are counted as failures. The
+placement success rate is
+SRdyn = 1
+20
+20
+∑
+i=1
+zi × 100%,
+(18)
+where zi ∈{0, 1} indicates placement success in trial i.
+An empty grasp is recorded when the gripper completes a closing attempt without securing the target
+object. Continuous closure is counted as one attempt, while dropping an object after a successful grasp is
+recorded separately.
+Let ni denote the number of empty grasps in trial i. We report the total empty-grasp count, mean empty
+grasps per trial, and sample standard deviation:
+Nempty =
+20
+∑
+i=1
+ni,
+¯nempty = 1
+20
+20
+∑
+i=1
+ni,
+sempty =
+v
+u
+u
+t 1
+19
+20
+∑
+i=1
+(ni −¯nempty)2.
+(19)
+All statistics include both successful and failed trials. Empty-grasp counts are not normalized by the
+number of target displacements.
+Detailed Experimental Results. Tables 9 and 10 report the individual outcomes underlying Fig. 3.
+On Tidy-up, the 10-step π0.5, 1-step π0.5, and π0.5-SOAR complete 30, 28, and 33 of the 40 configurations,
+respectively. Compared with the 10-step baseline, SOAR succeeds on six configurations where the baseline
+fails, while the reverse occurs on three configurations. Against the 1-step baseline, the corresponding
+counts are seven and two.
+On dynamic pick-and-place, the three policies succeed in 16, 13, and 17 of the 20 trials, respectively.
+Their total empty-grasp counts are 19, 24, and 7, yielding mean ± sample standard deviation of 0.95 ± 0.83,
+1.20 ± 1.01, and 0.35 ± 0.49 empty grasps per trial. These per-configuration and per-trial results provide a
+detailed account of the observed differences in task success and unsuccessful grasp attempts.
+A.5 Other Experimental Details
+A.5.1 Temporal Structure Analysis
+Evaluation Protocol. We evaluate temporal trajectory discrepancies using saved final-checkpoint evalua-
+tion records without additional policy rollouts. Robot motions are reconstructed from recorded actions
+and compared with expert reference motions from the corresponding scenarios. For Adroit, we use
+palm XYZ positions; for Meta-World, we use end-effector XYZ positions. All metrics are computed over
+complete trajectories.
+Technical Report
+22
+
+
+[PDF page 23]
+LeapWing AI
+SOAR
+Table 9. Per-configuration outcomes on the real-world Tidy-up task. Each configuration contains two trash items and
+two non-trash objects, separated by “/”. The columns 10, 1, and SOAR denote π0.5 (NFE=10), π0.5 (NFE=1), and
+π0.5-SOAR (NFE=1), respectively. 1 indicates full-task success and 0 indicates failure. The overall success rates are
+75.0%, 70.0%, and 82.5%.
+ID Trash / Non-trash Objects
+10 1 SOAR
+ID Trash / Non-trash Objects
+10 1 SOAR
+01 Aluminum can, crumpled paper / Dinosaur toy, pink cup
+0
+0
+1
+21 Crumpled paper, milk carton / Blue bowl, pink cup
+1
+1
+1
+02 Aluminum can, milk carton / Dinosaur toy, green pepper
+1
+0
+1
+22 Aluminum can, crumpled paper / Blue block, pink cup
+1
+1
+1
+03 Crumpled paper, milk carton / Dinosaur toy, blue block
+1
+1
+1
+23 Aluminum can, milk carton / Blue block, eggplant
+0
+0
+0
+04 Aluminum can, crumpled paper / Blue bowl, pink cup
+0
+0
+1
+24 Crumpled paper, milk carton / Blue block, green pepper
+1
+1
+1
+05 Aluminum can, milk carton / Blue block, green pepper
+1
+0
+0
+25 Aluminum can, crumpled paper / Blue block, eggplant
+1
+1
+1
+06 Crumpled paper, milk carton / Blue bowl, green pepper
+1
+1
+1
+26 Aluminum can, milk carton / Dinosaur toy, blue bowl
+0
+0
+1
+07 Aluminum can, crumpled paper / Blue block, blue bowl
+1
+1
+1
+27 Crumpled paper, milk carton / Blue block, pink cup
+1
+1
+1
+08 Aluminum can, milk carton / Blue bowl, eggplant
+0
+0
+0
+28 Aluminum can, crumpled paper / Dinosaur toy, blue bowl
+0
+1
+0
+09 Crumpled paper, milk carton / Dinosaur toy, green pepper
+1
+1
+1
+29 Aluminum can, milk carton / Blue bowl, pink cup
+1
+1
+1
+10 Aluminum can, crumpled paper / Eggplant, green pepper
+1
+1
+1
+30 Crumpled paper, milk carton / Dinosaur toy, pink cup
+1
+1
+1
+11 Aluminum can, milk carton / Eggplant, green pepper
+1
+0
+1
+31 Aluminum can, crumpled paper / Pink cup, green pepper
+1
+1
+1
+12 Crumpled paper, milk carton / Pink cup, green pepper
+1
+1
+1
+32 Aluminum can, milk carton / Eggplant, pink cup
+1
+1
+1
+13 Aluminum can, crumpled paper / Dinosaur toy, green pepper
+1
+1
+1
+33 Crumpled paper, milk carton / Eggplant, green pepper
+0
+0
+0
+14 Aluminum can, milk carton / Blue block, pink cup
+1
+1
+1
+34 Aluminum can, crumpled paper / Blue block, green pepper
+1
+1
+1
+15 Crumpled paper, milk carton / Blue bowl, eggplant
+0
+1
+1
+35 Aluminum can, milk carton / Pink cup, green pepper
+1
+1
+1
+16 Aluminum can, crumpled paper / Blue bowl, green pepper
+1
+1
+1
+36 Crumpled paper, milk carton / Blue block, eggplant
+1
+0
+1
+17 Aluminum can, milk carton / Dinosaur toy, blue block
+1
+1
+1
+37 Aluminum can, crumpled paper / Dinosaur toy, eggplant
+1
+1
+0
+18 Crumpled paper, milk carton / Dinosaur toy, blue bowl
+1
+0
+0
+38 Aluminum can, milk carton / Blue block, blue bowl
+0
+1
+1
+19 Aluminum can, crumpled paper / Blue bowl, eggplant
+0
+1
+1
+39 Crumpled paper, milk carton / Eggplant, pink cup
+1
+1
+1
+20 Aluminum can, milk carton / Dinosaur toy, pink cup
+1
+1
+1
+40 Crumpled paper, milk carton / Dinosaur toy, eggplant
+1
+0
+1
+Table 10. Per-trial results on dynamic pick-and-place. EG denotes the number of empty grasps, and S indicates
+placement success (1) or failure (0). Each policy is evaluated over 20 trials with four target displacements during
+grasping.
+Policy
+Metric
+Trial Index
+Total
+01
+02
+03
+04
+05
+06
+07
+08
+09
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+π0.5 (NFE=10)
+EG
+2
+1
+1
+1
+0
+0
+1
+2
+1
+1
+1
+0
+0
+1
+1
+1
+0
+2
+3
+0
+19
+S
+0
+1
+1
+1
+1
+1
+1
+0
+1
+1
+1
+1
+1
+1
+1
+1
+1
+0
+0
+1
+16
+π0.5 (NFE=1)
+EG
+2
+0
+1
+1
+2
+0
+1
+3
+1
+0
+1
+0
+3
+2
+2
+2
+1
+0
+2
+0
+24
+S
+0
+1
+1
+1
+0
+1
+1
+0
+1
+1
+1
+1
+0
+0
+0
+0
+1
+1
+1
+1
+13
+π0.5-SOAR (NFE=1)
+EG
+0
+0
+1
+0
+1
+1
+0
+1
+0
+0
+0
+0
+0
+1
+1
+0
+0
+0
+1
+0
+7
+S
+1
+1
+0
+1
+1
+0
+1
+1
+1
+1
+1
+1
+1
+1
+0
+1
+1
+1
+1
+1
+17
+Mean EG ± SD: 0.95 ± 0.83 (π0.5, NFE=10), 1.20 ± 1.01 (π0.5, NFE=1), and 0.35 ± 0.49 (π0.5-SOAR).
+For DP3, we compare NFE=1 and NFE=10 across 53 tasks, including three Adroit tasks and 50 Meta-
+World tasks. Each inference setting contains three training seeds and one recorded closed-loop episode
+per task and seed, yielding 318 trajectories in total.
+For SOAR, we examine the motions before and after action calibration using saved action records.
+Pre-calibration motions are reconstructed from the recorded base actions rather than obtained through
+separate closed-loop policy execution.
+Metrics. Let P = {pt}L
+t=1 and P⋆= {p⋆
+t }L
+t=1 denote temporally aligned robot and expert reference
+trajectories, where pt, p⋆
+t ∈R3. We subtract the temporal mean of each trajectory: eP = P −¯P, eP⋆=
+P⋆−¯P⋆.
+Temporal shape error (TSE) measures the position MSE between the centered trajectories: TSE =
+MSE( eP, eP⋆).
+Amplitude-spectrum error (ASE) measures the difference between their Fourier magnitude spectra:
+ASE = MSE(|F( eP)|, |F( eP⋆)|), where F denotes the Fourier transform. ASE ignores spectral phase,
+whereas TSE retains temporal correspondence. Lower values indicate smaller discrepancies from expert
+reference motion.
+For each metric, task-group statistics are reported as mean ± sample standard deviation over three
+training seeds. The overall mean is recomputed from the reported task-group means, weighted by the
+number of tasks:
+Eall = 1
+53
+3EAdroit + 28EEasy
++ 11EMedium + 6EHard + 5EVeryHard
+
+.
+(20)
+The overall values are approximate because they are calculated from rounded task-group means. Overall
+Technical Report
+23
+
+
+[PDF page 24]
+LeapWing AI
+SOAR
+Table 11. Temporal trajectory errors of DP3 under NFE=1 and NFE=10 across 53 tasks. TSE and ASE are in units of
+10−3 m2. Task-group results are mean ± sample standard deviation over three training seeds. Overall reports the
+task-weighted mean recomputed from the displayed group means. Lower is better.
+TSE
+ASE
+Task Group
+NFE=1
+NFE=10
+NFE=1
+NFE=10
+Adroit (3)
+0.792 ± 0.060
+0.757 ± 0.048
+0.281 ± 0.045
+0.248 ± 0.015
+Easy (28)
+2.373 ± 0.286
+2.273 ± 0.184
+0.984 ± 0.058
+0.845 ± 0.037
+Medium (11)
+2.225 ± 0.638
+1.918 ± 0.503
+1.168 ± 0.305
+0.998 ± 0.352
+Hard (6)
+0.404 ± 0.024
+0.389 ± 0.052
+0.260 ± 0.016
+0.259 ± 0.031
+Very Hard (5)
+4.236 ± 1.734
+3.930 ± 2.012
+1.992 ± 1.395
+1.645 ± 1.668
+Overall (53)
+2.206
+2.057
+0.996
+0.852
+Table 12. Temporal trajectory errors of SOAR before and after action calibration. TSE and ASE are in units of
+10−3 m2. Task-group results are mean ± sample standard deviation over three training seeds. Overall reports the
+task-weighted mean recomputed from the displayed group means. Lower is better.
+TSE
+ASE
+Task Group
+Before AC
+After AC
+Before AC
+After AC
+Adroit (3)
+4.118 ± 3.235
+1.665 ± 0.881
+2.104 ± 1.618
+0.525 ± 0.265
+Easy (28)
+2.579 ± 0.433
+1.720 ± 0.136
+1.153 ± 0.091
+0.760 ± 0.014
+Medium (11)
+3.915 ± 0.458
+1.563 ± 0.229
+1.774 ± 0.412
+1.116 ± 0.177
+Hard (6)
+1.001 ± 0.058
+0.878 ± 0.444
+0.621 ± 0.027
+0.497 ± 0.239
+Very Hard (5)
+9.714 ± 1.216
+7.047 ± 1.545
+3.355 ± 0.628
+2.298 ± 0.213
+Overall (53)
+3.438
+2.092
+1.483
+0.936
+standard deviations are omitted because the seed-wise task-group means are required to recompute
+them.
+DP3: One-step vs. Multi-step Generation. Table 11 compares the trajectory errors of DP3 with NFE=1
+and NFE=10. Increasing NFE from 1 to 10 reduces the overall TSE from 2.206 to 2.057 and ASE from 0.996
+to 0.852, corresponding to reductions of 6.8% and 14.4%, respectively. Both errors are lower at NFE=10
+across all five task groups.
+These measurements indicate that fewer inference steps are associated with larger trajectory-shape and
+spectral discrepancies in this DP3 evaluation.
+SOAR: Effect of Action Calibration. Table 12 compares the reconstructed trajectory errors before and
+after action calibration. Calibration reduces the overall TSE from 3.438 to 2.092, corresponding to a
+reduction of 39.2%. ASE decreases from 1.483 to 0.936, a reduction of 36.9%.
+Both TSE and ASE decrease after calibration in all five task groups. These results show that the
+calibrated actions have smaller trajectory-shape and spectral discrepancies relative to expert reference
+motion under the recorded evaluation conditions.
+A.5.2 Independent Final-Checkpoint Evaluation
+Evaluation Protocol. The main 3D benchmark results follow the periodic-evaluation protocol used
+in prior work, including MP1. Models are evaluated every 200 training epochs, and the five highest
+evaluation scores are averaged for each training seed. These reported scores come from the same
+evaluations used for checkpoint selection; no additional held-out rollouts were used for the original
+Top-5 results. The simulation environment was reset for each rollout, but initial states were not explicitly
+Technical Report
+24
+
+
+[PDF page 25]
+LeapWing AI
+SOAR
+Table 13. Independent evaluation of final training checkpoints on 53 Adroit and Meta-World tasks. Evaluation
+episodes were not used for periodic checkpoint selection, and initial observation configurations were matched
+between SOAR and MP1. Success rates (%) are mean ± sample standard deviation across three training seeds.
+Method
+Adroit (3)
+Easy (28)
+Medium (11)
+Hard (6)
+Very Hard (5)
+MP1
+71.11 ± 3.85
+91.90 ± 0.82
+63.64 ± 1.82
+66.67 ± 6.94
+64.00 ± 9.62
+SOAR
+77.11 ± 3.67
+94.05 ± 2.06
+70.91 ± 4.81
+77.78 ± 9.62
+72.00 ± 5.25
+matched across checkpoints.
+To assess the effect of checkpoint selection, we additionally evaluate the final training checkpoints
+of SOAR and MP1 on separate evaluation episodes that were not used for checkpoint selection. No
+checkpoint is selected using its periodic evaluation score. The two policies are evaluated with matched
+initial observation configurations. We use three independent training seeds and report the mean success
+rate and sample standard deviation across seeds. The evaluation covers all 53 tasks: three Adroit tasks
+and 50 Meta-World tasks.
+Results. Table 13 reports the independent final-checkpoint results. On Adroit, SOAR obtains 77.11 ±
+3.67%, compared with 71.11 ± 3.85% for MP1. On Meta-World, SOAR achieves higher mean success rates
+on Easy (94.05 ± 2.06% vs. 91.90 ± 0.82%), Medium (70.91 ± 4.81% vs. 63.64 ± 1.82%), Hard (77.78 ± 9.62%
+vs. 66.67 ± 6.94%), and Very Hard (72.00 ± 5.25% vs. 64.00 ± 9.62%). SOAR has a higher mean in all five
+groups under this final-checkpoint evaluation. Thus, the advantage over MP1 is also observed without
+selecting checkpoints by their periodic evaluation scores.
+A.5.3 Structure-Only Prediction and Two-Branch Evaluation
+Evaluation Protocol. We evaluate three action outputs from the final training checkpoints of SOAR: (i) the
+inverse-DCT reconstruction of the structure head prediction, (ii) the uncalibrated base action produced by
+the one-step generator, and (iii) the final action after spectral calibration. All three outputs are evaluated
+under the same diagnostic protocol within each benchmark. This comparison examines the respective
+roles of structure prediction, action generation, and calibration.
+Structure Prediction and Calibration. The observation-conditioned structure head predicts Cs = Hψ(c),
+supervised by the DCT coefficients of expert actions. In the 3D experiments, the complete set of DCT
+coefficients is used (K = T = 4), allowing the inverse discrete cosine transform (IDCT) to reconstruct
+an action sequence Astruct = IDCT(Cs). However, the structure head is not designed to independently
+generate reliable executable trajectories. Its primary role is to learn the temporal structure of expert
+actions and provide explicit guidance for subsequent action generation.
+Specifically, the predicted frequency bands are embedded into the observation condition to guide the
+one-step generator, which produces the base action Abase. The same structure prediction is further used
+to calibrate the generated action. For the complete orthonormal DCT, the calibration in Eq. equation 4
+can be written exactly as
+bA = (1 −α)Abase + αAstruct,
+α = tanh(ρ).
+(21)
+This formulation shows that calibration corresponds to a scalar blend in action space. The structure head
+and generator nevertheless serve different purposes: the former provides temporal guidance, while the
+latter produces the base executable action.
+Results. Table 14 compares the direct execution performance of the three outputs. The structure-only
+reconstruction obtained by applying IDCT to the predicted coefficients achieves success rates of only
+17.67% on Adroit and 24.03% on Meta-World. Although the full DCT coefficients can reconstruct a
+complete action sequence, these low success rates indicate that the structure prediction alone does not
+constitute a reliable executable policy. Instead, its primary purpose is to capture task-relevant temporal
+structure that supports action generation.
+In contrast, the one-step generator produces substantially more reliable base actions, achieving 59.22%
+and 69.07% on Adroit and Meta-World, respectively. This demonstrates the importance of the generator
+Technical Report
+25
+
+
+[PDF page 26]
+LeapWing AI
+SOAR
+in converting structure-conditioned observations into executable action trajectories. Applying spectral
+calibration further improves success rates to 74.56% and 80.60%, corresponding to gains of 15.34 and
+11.53 percentage points over the uncalibrated base actions.
+These results highlight the complementary roles of the three components: the structure head provides
+temporal guidance, the one-step generator produces executable actions, and spectral calibration refines
+the generated trajectories using the predicted structure.
+A.5.4 Deterministic Regression and Sample Diversity Analysis
+Deterministic Regression Baseline. We compare SOAR with an MSE-trained deterministic policy
+using the same observation encoder and action U-Net. The baseline conditions on the two most recent
+observations and predicts a four-step action sequence from fixed zero-action and time inputs. Unlike
+SOAR, it does not use stochastic noise, structure prediction, multi-band conditioning, action calibration,
+or MeanFlow training. Both policies require one network evaluation (NFE = 1).
+We evaluate 20 tasks (3 Adroit, 11 Meta-World Medium, and 6 Hard) with three training seeds.
+Adroit and Meta-World are trained for 3,000 and 1,000 epochs, respectively, with evaluation every 200
+epochs. Each evaluation uses 50 episodes on Adroit and 20 on Meta-World. We average the five highest
+evaluation scores per task and seed, then report the mean and sample standard deviation across seeds.
+On Meta-World, all five evaluations are included.
+Regression Results. Table 15 reports the comparison. Deterministic regression achieves 63.52 ± 1.25%
+average success across 20 tasks, compared with 71.9% for SOAR. The improvement is 8.38 percentage
+points overall, including 9.91 and 9.28 points on Meta-World Medium and Hard, respectively. The
+direct-action generative baseline in Table 5 achieves 69.3%. These comparisons distinguish deterministic
+regression from one-step generative prediction. The gain over regression reflects the complete SOAR
+design rather than any individual component.
+Conditional Sampling Protocol. We further compare deterministic regression and SOAR on Meta-
+World basketball. Using SOAR trained with seed 0, we select five fixed observations and generate 32
+samples per observation from different Gaussian noise initializations. The base and calibrated actions
+use identical noise initializations. We evaluate the three action steps retained for execution without
+additional environment rollouts. Deterministic regression produces identical predictions for repeated
+inputs. Results are reported as mean ± standard deviation across the five observations.
+Diversity Metrics. Let {Ai}M
+i=1 denote M = 32 samples for a fixed observation, with Ai ∈RTe×Da, Te = 3,
+and action dimension Da. Overall and temporal-shape diversity are defined as
+Dall =
+2
+M(M −1) ∑
+i<j
+∥Ai −Aj∥2
+F
+TeDa
+,
+Dshape =
+2
+M(M −1) ∑
+i<j
+∥eAi −eAj∥2
+F
+TeDa
+,
+(22)
+where eAi = Ai −Meant(Ai). We additionally measure pairwise variation in consecutive-action differ-
+ences.
+Prediction errors relative to the recorded expert action A⋆are
+Emean = 1
+M
+M
+∑
+i=1
+∥Ai −A⋆∥2
+F
+TeDa
+,
+Ebest =
+min
+i=1,...,M
+∥Ai −A⋆∥2
+F
+TeDa
+.
+(23)
+For deterministic regression, all pairwise distances are zero and Ebest = Emean.
+Diversity Results. Table 16 compares deterministic regression with SOAR before and after action
+calibration. On basketball, calibration retains 90.5% of overall pairwise diversity and 97.6% of temporal-
+shape diversity. Mean expert-reference MSE decreases from 46.197 to 0.733, a reduction of 98.4%.
+Calibrated SOAR also achieves lower reference MSE than deterministic regression (0.733 versus 22.880).
+Technical Report
+26
+
+
+[PDF page 27]
+LeapWing AI
+SOAR
+Table 14. Direct execution of three SOAR outputs using
+final training checkpoints. IDCT denotes the inverse
+discrete cosine transform. IDCT (Structure) reconstructs
+actions directly from the predicted structure coefficients
+without the generator. Base Action and Calibrated de-
+note outputs before and after spectral calibration. Re-
+sults are success rates (%).
+Action Output
+Adroit
+Meta-World
+IDCT (Structure)
+17.67
+24.03
+Base Action
+59.22
+69.07
+Calibrated
+74.56
+80.60
+Table 15. Deterministic regression versus SOAR on 20
+manipulation tasks. Results are success rates (%). Re-
+gression reports mean ± standard deviation across three
+seeds.
+Task Group
+Regression
+SOAR
+Adroit (3)
+78.91 ± 2.70
+79.8
+MW Medium (11)
+64.39 ± 1.65
+74.3
+MW Hard (6)
+54.22 ± 2.28
+63.5
+Overall (20)
+63.52 ± 1.25
+71.9
+Table 16. Conditional sample diversity on Meta-World basketball. Results are mean ± standard deviation over five
+observations, scaled by 10−3. AC denotes action calibration.
+Metric
+Regression
+Before AC
+After AC
+Overall pairwise distance
+0 ± 0
+4.238 ± 3.724
+3.834 ± 2.827
+Temporal-shape distance
+0 ± 0
+1.993 ± 1.394
+1.945 ± 1.276
+Action-difference diversity
+0 ± 0
+3.061 ± 2.128
+2.991 ± 1.925
+Mean reference MSE
+22.880 ± 47.746 46.197 ± 81.401 0.733 ± 0.688
+Best-of-32 MSE
+22.880 ± 47.746 45.196 ± 80.067 0.570 ± 0.600
+These measurements show that SOAR retains nonzero conditional sample variation after calibration,
+unlike deterministic regression.
+Thus, calibration adjusts the differences between samples without replacing stochastic action generation.
+The measured results show that this correction substantially reduces reference-action error while retaining
+most of the sampled action variation.
+A.5.5 Frequency Band Partition Ablation
+Evaluation Setup. We evaluate the effect of frequency-band partitioning on three Adroit tasks and 17
+Meta-World tasks, including 11 Medium and six Hard tasks. For these 3D manipulation benchmarks, the
+action horizon is T = 4, and the structure head predicts all four DCT coefficients (K = 4). We compare
+three frequency partitions: 2-band: B1 = {0, 1}, B2 = {2, 3}; 3-band: B1 = {0, 1}, B2 = {2}, B3 = {3};
+4-band: B1 = {0}, B2 = {1}, B3 = {2}, B4 = {3}.
+All configurations retain the same DCT coefficients. The frequency groups and their corresponding
+conditioning projections and gates are adjusted, while the structure prediction and action calibration
+formulations remain unchanged. The original SOAR uses the three-band partition.
+We follow the component ablation protocol. Each task is trained independently using 10 expert
+demonstrations and three random seeds. For each task and seed, we average the five highest periodic
+evaluation success rates. Task-group results are reported as mean ± sample standard deviation across
+seeds. All variants retain one-step inference (NFE = 1).
+Results. Table 17 compares the three frequency partitions. The original three-band SOAR achieves
+79.8 ± 2.9% on Adroit, 74.3 ± 0.6% on Meta-World Medium, and 63.5 ± 1.8% on Meta-World Hard. Its
+task-weighted average across 20 tasks is 71.9%, compared with 70.9% for 2-band and 71.2% for 4-band.
+The three-band configuration achieves the highest mean success rate in all three task groups. On Meta-
+World Medium, it improves over 2-band and 4-band by 1.48 and 0.85 percentage points, respectively. The
+differences on Hard are smaller, with a gain of 0.22 points over both alternatives. These results support
+the three-band configuration for the evaluated short-horizon tasks.
+Technical Report
+27
+
+
+[PDF page 28]
+LeapWing AI
+SOAR
+Table 17. Effect of frequency-band partitioning on Adroit and Meta-World. All configurations use T = K = 4 and
+retain the same DCT coefficients. Success rates (%) are reported as mean ± sample standard deviation over three
+training seeds. Overall is the task-weighted mean across 20 tasks, computed from the reported group means. The
+three-band configuration corresponds to the original SOAR. Bold denotes the highest mean in each column.
+Adroit (3)
+Meta-World (17)
+Partition
+Adroit
+Medium (11)
+Hard (6)
+Overall (20)
+2-band
+78.82 ± 1.55
+72.82 ± 1.99
+63.28 ± 2.30
+70.9
+3-band (SOAR)
+79.8 ± 2.9
+74.3 ± 0.6
+63.5 ± 1.8
+71.9
+4-band
+78.80 ± 1.05
+73.45 ± 0.64
+63.28 ± 2.67
+71.2
+A.5.6 MP1-Augmented Baseline Comparisons
+Evaluation Setup. To assess whether SOAR’s gains mainly arise from the MP1/MeanFlow training
+components, we augment DP, DP3, CP, and FlowPolicy with the MeanFlow objective, guidance target,
+and Dispersive Loss used in our local MP1 implementation.
+Each augmented baseline retains its observation encoder and action-generation backbone. We replace
+the original diffusion or consistency training objective with MeanFlow training. Given an expert action
+sequence a and Gaussian noise ϵ ∼N (0, I), we construct zt = (1 −t)a + tϵ.
+The network predicts the average velocity uθ(zt, t, r, c), where c denotes the observation features. The
+two time variables t and r are encoded independently, and their embeddings are added before being
+combined with the observation features. The MeanFlow target is constructed using Jacobian-vector
+products (JVPs).
+We further adopt the guidance target from our local MP1 implementation: uref = sg[uθ(zt, t, t, c)],
+bv = 2(ϵ −a) −uref, where sg denotes stop-gradient. No condition dropout or additional unconditional
+inference branch is used.
+Dispersive Loss is applied to intermediate features from the U-Net downsampling stages, excluding
+the final stage. The training objective is L = LMeanFlow + 0.5Ldispersive.
+At inference, the action sequence is recovered from a single velocity prediction: ba = ϵ −uθ(ϵ, 1, 0, c).
+All augmented baselines therefore retain one-step inference (NFE = 1).
+DP + MP1 retains the point-cloud-adapted DP PointNet encoder, robot-state encoder, and U-Net. DP3
++ MP1 retains the full DP3 encoder and U-Net, while FlowPolicy + MP1 retains the official FlowPolicy
+encoder and U-Net.
+For CP, we adapt its student network to the same point-cloud inputs and dual-time conditioning. After
+removing the teacher network and distillation objective, the resulting student-only implementation is
+equivalent to our adapted DP3 + MP1 model. We therefore report their shared result rather than treating
+them as independent baselines.
+We evaluate all methods on the same 37-task benchmark, including three Adroit tasks and 34 Meta-
+World tasks (21 Easy, four Medium, four Hard, and five Very Hard). Results are reported as mean ±
+sample standard deviation over three training seeds.
+Results. Table 18 compares SOAR with the MP1-augmented baselines under the same one-step inference
+setting. DP + MP1, DP3 + MP1, and FlowPolicy + MP1 achieve overall success rates of 79.9 ± 4.2%,
+81.4 ± 4.3%, and 81.1 ± 4.3%, respectively. SOAR achieves 84.4 ± 0.5%, exceeding these methods by 4.5,
+3.0, and 3.3 percentage points.
+On Meta-World, SOAR achieves 84.8 ± 0.7%, compared with 81.6 ± 4.4%, 81.9 ± 4.6%, and 80.6 ± 4.6%
+for the three augmented baselines. SOAR also obtains the highest mean success rates on Easy, Medium,
+and Very Hard tasks. The advantage is not uniform across all task groups: FlowPolicy + MP1 performs
+better on Adroit, while DP + MP1 performs better on Meta-World Hard.
+These results indicate that the additional gains arise from using the predicted temporal structure during
+action generation and calibration, rather than from the shared MP1 training components alone. These
+experiments support the effectiveness of SOAR’s structure-guided one-step action generation beyond the
+Technical Report
+28
+
+
+[PDF page 29]
+LeapWing AI
+SOAR
+Table 18. Comparison of SOAR with MP1-augmented baselines on 37 Adroit and Meta-World tasks. The augmented
+baselines retain their respective encoders and action-generation backbones while adopting MeanFlow/JVP training,
+the MP1 guidance target, and Dispersive Loss. CP denotes the adapted student-only model and shares the DP3 +
+MP1 result. All methods use NFE = 1. Success rates (%) are reported as mean ± sample standard deviation over
+three training seeds. Bold indicates the highest mean in each column.
+Adroit (3)
+Meta-World (34)
+Methods
+NFE
+Average
+Easy (21)
+Medium (4)
+Hard (4)
+Very Hard (5)
+Average
+Overall (37)
+DP + MP1
+1
+60.8 ± 9.8
+91.0 ± 3.5
+70.0 ± 18.9
+67.5 ± 18.5
+63.0 ± 12.3
+81.6 ± 4.4
+79.9 ± 4.2
+DP3 + MP1 / CP
+1
+75.8 ± 10.2
+91.2 ± 3.6
+67.5 ± 21.5
+62.5 ± 20.9
+70.0 ± 10.5
+81.9 ± 4.6
+81.4 ± 4.3
+FlowPolicy + MP1
+1
+86.7 ± 7.3
+87.9 ± 4.7
+72.5 ± 19.6
+60.0 ± 20.1
+73.0 ± 9.4
+80.6 ± 4.6
+81.1 ± 4.3
+SOAR (Ours)
+1
+79.8 ± 2.9
+92.3 ± 0.5
+76.8 ± 0.7
+63.5 ± 2.2
+76.9 ± 1.8
+84.8 ± 0.7
+84.4 ± 0.5
+Table 19. Component ablations on LIBERO-LONG using a SOAR-integrated VLA policy. MC: multi-band condition-
+ing; AC: action calibration; EA: inference-endpoint alignment. Results are success rates (%). Bold denotes the highest
+result.
+Metric
+Full
+w/o MC
+w/o AC
+w/o EA
+H
+10
+10
+10
+10
+Exec.
+5
+5
+5
+5
+NFE
+1
+1
+1
+1
+Success (%)
+96.0
+93.0
+94.0
+93.0
+adoption of MP1/MeanFlow training alone.
+A.5.7 Longer-Horizon VLA Ablations
+Evaluation Setup. We further evaluate the contributions of SOAR’s components on LIBERO-LONG
+using a SOAR-integrated VLA policy. The action prediction horizon is set to H = 10, with five actions
+executed per inference. We compare the complete SOAR model with variants without multi-band
+conditioning (MC), action calibration (AC), or inference-endpoint alignment (EA). Each variant removes
+the corresponding component while retaining the remaining components. All configurations use one-step
+action generation (NFE = 1).
+Results. Table 19 reports the component ablations on LIBERO-LONG. The complete SOAR achieves
+96.0% success with H = 10 and five executed actions. Removing MC, AC, or EA reduces the success rate
+to 93.0%, 94.0%, and 93.0%, respectively, corresponding to decreases of 3.0, 2.0, and 3.0 percentage points.
+Together with the component ablations in Table 5, these results further clarify the roles of struc-
+tural conditioning, action calibration, and inference-endpoint alignment. The structure head predicts
+observation-conditioned temporal information, which MC incorporates into action generation and AC
+uses to calibrate the generated trajectories.
+The main-text ablations show that utilizing the predicted temporal structure through MC and AC
+improves action generation. The LIBERO-LONG results further confirm that removing MC or AC reduces
+success by 3.0 and 2.0 percentage points, respectively, while removing EA leads to a 3.0 percentage-point
+decrease.
+Overall, these results indicate that the benefits of structural conditioning, action calibration, and
+endpoint alignment are not confined to short-horizon 3D manipulation. Their contributions remain
+observable after integration into a VLA policy with a longer prediction horizon.
+A.5.8 Multi-Seed Evaluation on LIBERO
+Evaluation Setup. To assess the robustness of the VLA results, we conduct additional evaluations on
+LIBERO using three independent training seeds for π0.5 with different NFEs and π0.5-SOAR.
+Each evaluation covers four standard LIBERO suites, with 50 episodes per task and 500 episodes per
+Technical Report
+29
+
+
+[PDF page 30]
+LeapWing AI
+SOAR
+Table 20. Multi-seed evaluation on LIBERO. Results are success rates (%) reported as mean ± standard deviation
+across three independent training seeds. * denotes baselines reproduced in this work. NFE denotes the number of
+action-expert evaluations per policy inference.
+Methods
+NFE
+Spatial
+Object
+Goal
+Long
+Average
+π0.5*
+10
+98.60 ± 0.35
+97.87 ± 0.31
+98.00 ± 0.20
+91.53 ± 0.81
+96.50 ± 0.35
+π0.5*
+2
+98.47 ± 0.31
+97.60 ± 0.20
+97.40 ± 1.06
+90.93 ± 0.42
+96.10 ± 0.43
+π0.5*
+1
+97.90 ± 0.99
+96.00 ± 3.39
+97.70 ± 0.42
+90.30 ± 0.14
+95.48 ± 0.95
+π0.5-SOAR
+1
+99.80 ± 0.20
+97.43 ± 0.45
+98.47 ± 0.15
+93.13 ± 0.64
+97.21 ± 0.34
+suite. We report the mean and sample standard deviation of success rates across training seeds. The
+overall success rate is computed by averaging the four suite-level results for each seed.
+Results. As shown in Table 20, π0.5-SOAR achieves an average success rate of 97.21 ± 0.34% with
+NFE = 1. The reproduced π0.5 baselines achieve 96.50 ± 0.35% , 96.10 ± 0.43% and 95.48 ± 0.95% with
+NFE = 10, 2 and 1, respectively.
+SOAR therefore improves the average success rate by 0.71, 1.11 and 1.73 percentage points over the
+reproduced 10-step ,two-step and one-step baselines, while requiring only one action-expert evaluation.
+These multi-seed results provide additional evidence that SOAR maintains competitive task perfor-
+mance across independent training runs under the one-step inference setting.
+Technical Report
+30

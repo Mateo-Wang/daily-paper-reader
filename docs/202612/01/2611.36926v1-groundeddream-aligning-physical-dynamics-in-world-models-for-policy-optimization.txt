@@ -1,0 +1,3087 @@
+
+[PDF page 1]
+GroundedDream: Aligning Physical Dynamics in World Models for Policy
+Optimization
+Hui Liu1
+Fangqi Zhu1
+Junhao Li1
+Xiaoyi Pang1
+Huang Jiarui1
+Zhuo Han1
+Yue Lin1
+Ying Chen1
+Hongrui Yin2
+Xuanzhi Feng1
+Jie ZHANG1
+Song Guo1
+1The Hong Kong University of Science and Technology
+2The Chinese University of Hong Kong, Shenzhen
+Abstract
+Generative world models hold great promise for scalable
+robot policy evaluation and optimization in imagined envi-
+ronments. However, their pixel-level training objectives em-
+phasize appearance, so rollouts often look realistic but mis-
+predict the outcomes of actions, especially when errors un-
+fold across multiple video chunks. We introduce Grounded-
+Dream, a post-training framework for video world models
+based on Physical Dynamics Alignment (PDA). Instead of
+comparing rollouts in pixel space, PDA learns a condi-
+tional critic in a predictive latent space that distinguishes
+the model’s own multi-chunk rollouts from reference roll-
+outs. Because the critic is differentiable, the world model
+can directly minimize the Wasserstein distance estimated by
+the critic, aligning all chunks of a rollout jointly while flow
+matching preserves visual fidelity. The aligned model then
+serves as an imagined environment for policy evaluation
+and model-based reinforcement learning (RL) of vision-
+language-action models (VLAs) and world action models
+(WAMs). Experiments in simulation and on four real-robot
+tasks show that GroundedDream (1) improves both the
+physical correctness and the visual quality of long-horizon
+predictions, (2) evaluates policies more accurately, and (3)
+yields better policies from model-based RL than other world
+models, improving real-robot success by 20.0 percentage
+points over the initial supervised fine-tuned (SFT) policy.
+1. Introduction
+World models learn how an environment evolves in re-
+sponse to actions, enabling an agent to anticipate the conse-
+quences of its behavior before acting in the real world [19,
+20, 36].
+For robot learning, they offer a scalable alter-
+native to physical trial and error, which is costly, slow,
+and unsafe [48, 55]. Driven by advances in video gener-
+ation [1, 8, 43], world models can now synthesize realis-
+tic, long-horizon rollouts of robot manipulation [18, 56].
+Yet realism alone does not guarantee physical correctness;
+a convincing rollout may still mispredict whether a grasp
+holds or how an object moves after contact [12, 34]. Conse-
+quently, success rates estimated in the world model can di-
+verge from those measured on the real robot [46], and poli-
+cies optimized within it may acquire behaviors that succeed
+in imagination but fail upon deployment [26].
+This gap between realism and physical correctness traces
+back to how video world models are pretrained. Their de-
+noising objectives [22, 28] scale well to large video cor-
+pora but are less effective at capturing physical dynamics.
+Scaling data or training narrows this gap only slowly. A re-
+cent large-scale study [12] shows that a 100-fold increase in
+training data, up to 30,000 hours of egocentric video, yields
+limited gains in object interactions, attributing the bottle-
+neck to how models are trained. We find in a diagnostic ex-
+periment (Fig. 1a, bottom) that continued pixel-level train-
+ing likewise lowers pixel error only slowly and barely re-
+duces the distance to reference rollouts in a predictive latent
+space, while its ranking of successful above failed action
+sequences (AUROC) stops improving early. This limita-
+tion stems from the denoising objective itself, which weighs
+all parts of an observation equally and spends capacity on
+unpredictable visual details [5], so a small contact region
+that often decides task success [55] receives little weight
+(Fig. 1a, top). Physical correctness also depends on the or-
+der of events, which often unfold across several chunks of
+a rollout and are hard to assess with a per-chunk loss. An
+object may, for instance, snap into the gripper before any
+contact is made [18], depicting a grasp that never occurred.
+What is needed after pretraining is therefore a training sig-
+nal that distinguishes physically faithful rollouts from un-
+faithful ones, emphasizing how the scene changes rather
+than how it looks and assessing these changes jointly across
+a trajectory instead of chunk by chunk.
+Existing post-training methods meet these two needs
+1
+arXiv:2611.36926v1  [cs.RO]  27 Nov 2026
+
+
+[PDF page 2]
+(a) Motivation
+(b) Method Overview
+(c) Performance
+Pixel MSE hardly reflects physical correctness
+Contact
+Grasp
+Place
+Ground 
+truth
+Ctrl-World
+Physical dynamics alignment is more effective
+Pixel only
+Pixel + PDA (ours)
+Pixel MSE ↓
+0.24
+0.22
+0.20
+Predictive latent dist. ↓
+Training steps
+16
+15
+14
+13
+AUROC ↑
+0.85
+0.80
+0.75
+World
+Model
+Generated trajectory
+Reference trajectory
+Predictive
+latent space
+…
+…
+W₁ ↓
+Conditional critic Dψ
+Joint alignment of all chunks
+GroundedDream
+Policy
+imagined observations
+actions
+LPIPS, FID and FVD are inverse-scaled; outward is better.
+LPIPS
+FID
+FVD
+SSIM
+PSNR
+AUROC ↑
+0
+0.2
+0.4
+0.6
+0.8
+1
+Object position error (px) ↓
+0
+2
+4
+6
+8
+10
+Unaligned world model
+Ctrl-World
+Self Forcing
+Ours
+SFT
+RL in unaligned world model
+Ours
+0
+20
+40
+60
+Success (%)
+Bottle
+Righting
+Pen
+Grasping
+Cup
+Stacking
+Test-tube
+Insertion
+same o0, instruction, actions
+chunk 1 chunk K
+Similar contact in pixel space obscures grasp success.
+Figure 1. Overview of GroundedDream. (a) Motivation. In the top row, a Ctrl-World [18] rollout looks similar to the ground truth but
+differs at contact, grasp, and placement, and such errors change the pixel loss only slightly. In the bottom row, adding Physical Dynamics
+Alignment (PDA) to pixel-level training brings rollouts much closer to reference rollouts in the predictive latent space and more often
+ranks successful action sequences above failed ones (AUROC), while pixel MSE also decreases. (b) Method. A conditional critic Dψ
+compares the world model’s multi-chunk rollouts with reference rollouts that share the same initial observation, instruction, and actions
+in a predictive latent space, and the world model reduces the estimated Wasserstein distance W1 for all chunks jointly. The aligned world
+model then serves as an imagined environment for policy evaluation and optimization. (c) Performance. GroundedDream improves visual
+quality, AUROC, and object position error over the Unaligned world model, Ctrl-World, and Self Forcing, and raises real-robot success on
+four tasks over the SFT policy and RL in the Unaligned world model.
+only in part. Distribution-matching methods such as Self
+Forcing [23, 50] train on multi-chunk self-rollouts but align
+them with a teacher’s video distribution, so their target re-
+mains the teacher’s appearance rather than physical dynam-
+ics. RL-based methods optimize rewards such as perceptual
+similarity [46] or inverse-dynamics action recovery [49],
+but compute them on individual predictions or short clips,
+leaving errors that unfold across chunks unassessed.
+In this work, we propose GroundedDream, a post-
+training framework for video world models based on Phys-
+ical Dynamics Alignment (PDA). PDA learns this signal
+with a conditional critic that compares the model’s own
+multi-chunk rollouts with reference rollouts sharing the
+same observation, instruction, and actions (Fig. 1b). Con-
+sistent differences between them therefore indicate where
+the world model mispredicts the outcome of the actions. To
+focus on physical dynamics, the critic operates in the pre-
+dictive latent space of a frozen V-JEPA 2 encoder [5], which
+reflects how the scene evolves rather than how it looks. To
+assess these dynamics at the trajectory level, it scores sev-
+eral consecutive chunks jointly. The critic is trained to es-
+timate the Wasserstein distance between generated and ref-
+erence trajectory distributions [4, 9], and the world model
+is trained to reduce this distance together with a self-rollout
+flow-matching loss that keeps its predictions visually faith-
+ful. Unlike RL fine-tuning [7, 30], which assigns a single
+scalar to each sampled rollout and compares groups of sam-
+ples to estimate an update, the critic is differentiable, so its
+trajectory-level assessment yields a separate gradient for ev-
+ery chunk from a single rollout. The aligned model is then
+frozen as an imagined environment, in which policies are
+evaluated and improved by model-based RL from the out-
+comes of complete rollouts. This applies to both VLAs and
+WAMs, and for WAMs these outcomes update both the vi-
+sual and the action components of the policy.
+We evaluate GroundedDream on LIBERO [29] and four
+real-robot tasks across three aspects: prediction, policy
+evaluation, and policy optimization. Its long-horizon pre-
+dictions better distinguish successful from failed action se-
+quences, nearly halving how often a failed sequence is
+ranked above a successful one (AUROC from 0.712 to
+0.849), and reduce the error in predicted object positions by
+39.4%, while visual quality also improves (Fig. 1a and c).
+Its success estimates are closer to actual success rates and
+better preserve the ranking of policy checkpoints. In model-
+based RL, policies optimized inside it outperform those op-
+timized in other world models for a WAM and two VLAs,
+and on the real robot they improve success by 20.0 percent-
+age points over the initial SFT policy and by 12.0 points
+over RL in the Unaligned world model (Fig. 1c).
+2. Related Work
+World models.
+Robotic world models incorporate hetero-
+geneous data [25, 48], jointly model observations and ac-
+tions [45], or adapt pretrained video models [13, 40] to
+2
+
+
+[PDF page 3]
+build imagined environments for closed-loop policy inter-
+action [14, 18, 24, 39].
+However, reconstruction or de-
+noising objectives do not explicitly ensure accurate predic-
+tions of action consequences [10, 46]. Another line of work
+learns dynamics in latent space [5, 21, 54], but typically
+does not directly generate image observations and thus can-
+not readily serve as an interaction environment for visual
+policies. GroundedDream instead supervises dynamics in a
+predictive latent space while retaining image generation for
+closed-loop interaction with visual policies.
+Predictive representations for physical plausibility.
+Self-supervised video representations capture physical dy-
+namics more reliably than the internal features of video gen-
+erators [5, 53], and have been used to improve the physi-
+cal plausibility of video generation: as relational alignment
+targets during fine-tuning [47, 53], as inference-time re-
+wards [51], and as feature teachers and reward critics in
+post-training [33, 52].
+These methods assess whether a
+generated video is physically plausible on its own, with-
+out reference to the actions that produced it. Grounded-
+Dream instead aligns generated and reference trajectories
+under matched initial observations, instructions, and actions
+to constrain action-specific outcomes.
+Post-training of world models.
+Existing post-training
+approaches differ in the source of supervision. Distribution-
+matching methods use teacher-generated targets to improve
+autoregressive video generation [11, 23, 32, 50], whereas
+reward-based methods derive supervision from visual qual-
+ity [46], human preferences [31], or inverse-dynamics ac-
+tion recovery [49]. Adversarial objectives in frozen fea-
+ture spaces have also been used to post-train image and
+video generators [27, 41], but they match appearance dis-
+tributions without action conditioning.
+GroundedDream
+instead aligns multi-chunk rollouts with recorded interac-
+tion trajectories rather than teacher-generated targets or
+predefined reward criteria.
+An extended discussion is
+provided in Appendix A.
+3. Physically Grounded World Model for Pol-
+icy Evaluation and Optimization
+Our goal is to learn a world model that supports reliable
+policy evaluation and effective policy optimization.
+As
+shown in Fig. 2, GroundedDream first aligns the world
+model with reference interaction trajectories through PDA,
+then uses it for closed-loop evaluation and optimization
+of VLA policies and WAMs. Implementation details are
+provided in Appendix B.
+3.1. Physical Dynamics-Aligned World Model
+We initialize the world model Mϕ, parameterized by ϕ,
+from Cosmos 3 Edge [2] and post-train it with policy roll-
+out data and a trajectory-level alignment objective. For a
+training trajectory containing K action chunks, we use g
+to denote the task instruction and k ∈{0, . . . , K −1}
+to index chunks.
+Action chunk ak produces the subse-
+quent RGB observation chunk Ok+1; thus, aK−1 produces
+the terminal chunk OK. The last frame of each observa-
+tion chunk becomes the starting observation for the next
+chunk. Hats denote generated observations, trajectories, or
+their representations.
+Policy rollout data and self-rollout training.
+Demon-
+strations predominantly contain successful executions,
+leaving limited coverage of states reached when a policy
+makes mistakes. A world model trained only on demon-
+strations may therefore become overly optimistic when the
+policy deviates from them. In addition, training conditions
+on reference observations, whereas closed-loop inference
+conditions on generated observations, allowing errors to ac-
+cumulate across chunks. We address both mismatches by
+combining policy rollout data with self-rollout training, ex-
+posing the model to policy-induced deviations and its own
+imperfect predictions.
+Specifically, we collect a policy rollout dataset Dπ con-
+taining successful and failed executions and combine it with
+demonstration data Ddemo, yielding D = Ddemo ∪Dπ. Pol-
+icy rollouts cover policy-induced states, while demonstra-
+tions retain coverage of successful task execution. For a
+reference trajectory τ = (O1, . . . , OK) sampled from D,
+the model starts from the initial frame ˆo0 = o0 and fol-
+lows its K recorded action chunks a0:K−1. Each chunk is
+conditioned on the last frame ˆok of the previous prediction,
+producing ˆτ = ( ˆO1, . . . , ˆOK). We apply auxiliary flow-
+matching supervision [28] to future observation latents:
+LSR
+gen(ϕ) = E
+h
+
+vϕ(xσ, σ | sg(ˆok), g, ak)
+−(ϵ −Zk+1)
+
+
+2
+2
+i
+.
+(1)
+Here, Zk+1 is the encoding of Ok+1 produced by the frozen
+variational autoencoder (VAE), xσ = (1 −σ)Zk+1 + σϵ,
+ϵ ∼N(0, I), and σ denotes the noise fraction. The ve-
+locity target ϵ −Zk+1 follows the increasing-noise conven-
+tion. The expectation covers trajectories, generated histo-
+ries, chunk indices, and noise sampling; sg denotes stop-
+gradient and SR denotes self-rollout conditioning.
+Conditional trajectory alignment in predictive latent
+space.
+Chunk-wise generative supervision does not di-
+rectly assess whether action-induced motion and interac-
+tions remain consistent throughout a trajectory. We there-
+3
+
+
+[PDF page 4]
+(a) Physical Dynamics Alignment
+(b) Policy Evaluation and Optimization
+Reference
+O₁
+OK
+…
+…
+ô₀ = o₀
+Ô₁
+ÔK
+ℒgen
+ℒgen
+sg
+a₀
+aK−1
+World model Mᵩ
+V-JEPA 2
+encoder
+ẑ, z
+Conditional critic Dψ
+W₁
+ẑ
+z
+high D
+Trajectory-level signal
+VLA / WAM
+Policy πθ
+Visual / shared
+WAM only
+Action
+aₖ
+ôₖ₊₁
+World model
+Mᵩ*
+G rollouts
+Reward model R
+Imagined environment
+GRPO: update policy θ
+Figure 2. Overview of GroundedDream. (a) Physical Dynamics Alignment. A conditional critic aligns generated and reference K-
+chunk trajectories in the latent space of a frozen V-JEPA 2 encoder under matched initial observations, instructions, and actions. Chunk-
+wise flow matching supplements trajectory alignment; sg denotes stop-gradient between chunks. (b) Policy evaluation and optimization.
+The aligned world model and reward model remain frozen during closed-loop policy evaluation and optimization. Terminal rewards
+provide group-relative advantages; WAM action-likelihood gradients pass through the policy’s visual and action components. Flames and
+snowflakes indicate trainable and frozen components, respectively.
+fore introduce conditional trajectory alignment to com-
+pare generated and reference spatiotemporal representa-
+tions under the same actions. We match distributions rather
+than regress paired features because sampled rollouts are
+stochastic, and a per-sample regression target would pull
+predictions toward the conditional mean.
+Specifically, a
+frozen V-JEPA 2 encoder [5] independently encodes each
+camera view. We concatenate the features along the chan-
+nel dimension while preserving the full spatiotemporal to-
+ken grid. We denote this feature extraction process by F and
+channel-wise standardization by S, using fixed means and
+standard deviations estimated from reference data. The re-
+sulting representations are z = S(F(τ)) and ˆz = S(F(ˆτ)).
+A conditional critic Dψ compares these representations
+under the shared condition c = (h(o0), g, a0:K−1), where
+ψ denotes its parameters. The initial observation feature
+h(o0) is obtained by repeating each initial-view image over
+time, encoding it, averaging over all tokens, and concate-
+nating the per-view vectors.
+The critic assigns a condi-
+tional trajectory score and minimizes a Wasserstein-style
+objective [4, 9, 16]:
+LD(ψ) = 1
+s
+E[Dψ(ˆz, c)] −E[Dψ(z, c)]
+
++ λgpLgp. (2)
+Here, the expectations cover reference trajectories and their
+generated counterparts; s =
+√
+d is a scale factor, with d
+the total number of elements in the concatenated trajectory
+feature. The term Lgp is a gradient penalty evaluated at
+interpolations between reference and generated representa-
+tions, and λgp is its weight. This penalty approximately
+enforces the critic’s Lipschitz constraint; its definition is
+provided in Appendix B.
+Training objective.
+To retain both trajectory-level su-
+pervision and local generative constraints, we use condi-
+tional trajectory alignment as the primary objective and self-
+rollout generative supervision as an auxiliary term:
+Lworld(ϕ) = −λW
+s E[Dψ(ˆzϕ, c)] + LSR
+gen(ϕ).
+(3)
+Here, ˆzϕ = S(F(ˆτϕ)), with the subscript emphasizing
+the dependence of the generated trajectory and its repre-
+sentation on ϕ.
+The coefficient λW controls the align-
+ment weight relative to auxiliary supervision. By increas-
+ing the critic’s score for generated trajectories, the world
+model learns to match the reference representation distri-
+bution under the same conditions.
+During world-model
+updates, the visual VAE, video encoder, and critic param-
+eters remain frozen, while alignment gradients propagate
+through trajectory decoding and feature extraction to the
+world model. Observations passed between chunks are de-
+tached to control training cost.
+3.2. Policy Evaluation and Optimization with
+GroundedDream
+Chunk-wise closed-loop rollout.
+After PDA, we freeze
+the world model Mϕ∗as an imagined environment for pol-
+icy πθ, parameterized by θ (Fig. 2b). Starting from ˆo0 = o0
+and instruction g, the policy generates an action chunk
+ak ∼πθ(· | ˆok, g), and the world model predicts the sub-
+sequent observation chunk ˆOk+1 ∼Mϕ∗(· | ˆok, g, ak).
+Its last frame ˆok+1 becomes the next policy observation.
+Repeating this process for J action chunks produces ˆτ =
+( ˆO1, . . . , ˆOJ), where J is the policy rollout horizon.
+4
+
+
+[PDF page 5]
+Deployment-free policy evaluation.
+An independently
+trained, frozen reward model scores temporal windows
+from each complete rollout. We average the highest-scoring
+windows to obtain a trajectory score q(ˆτ, g). The reward
+model conditions on both the rollout video and the task in-
+struction. We define the terminal reward and predicted suc-
+cess rate as
+R(ˆτ, g) = r+ 1[q(ˆτ, g) ≥κ],
+ˆS(πθ) = 1
+N
+N
+X
+n=1
+1[q(ˆτ (n), g(n)) ≥κ].
+(4)
+Here, κ is a fixed success threshold, r+ > 0 is the success
+reward, and 1[·] is the indicator function. The number of
+evaluation conditions is N, and ˆτ (n) is the rollout from the
+n-th initial observation and instruction g(n). All policies
+are evaluated under the same conditions for performance
+comparison and checkpoint selection.
+Policy optimization with trajectory-level feedback.
+For
+each initial condition, we sample G trajectories and com-
+pute group-relative advantages from terminal rewards as
+Ai = (Ri −¯R)/(σR + η). Here, i indexes trajectories
+within the group, Ri = R(ˆτi, g) is the terminal reward,
+¯R and σR are the group reward mean and standard de-
+viation, and η > 0 ensures numerical stability. Follow-
+ing Group Relative Policy Optimization (GRPO) [42] and
+Flow-GRPO [30], we optimize stochastic action-denoising
+transitions using
+Lpolicy(θ) = −Ei,k,j
+h
+min
+ρi,k,jAi,
+clip(ρi,k,j, 1 −δ, 1 + δ)Ai
+i
+.
+(5)
+Here, k and j index action chunks and denoising transi-
+tions, respectively.
+The ratio ρi,k,j = exp[ℓθ(i, k, j) −
+ℓθold(i, k, j)] compares the probability of the same sam-
+pled transition under the current and behavior policies. The
+quantity ℓθ is its log-probability given the corresponding
+observation, instruction, and denoising conditions, and θold
+denotes the policy parameters used to collect the rollouts.
+Here, δ > 0 is the clipping threshold. The expectation av-
+erages over sampled trajectories and their action-denoising
+transitions. All transitions within a trajectory share its ter-
+minal advantage, avoiding a learned value network.
+Joint optimization of visual and action components
+in WAMs.
+For WAMs, action-transition log-probabilities
+are recomputed from cached video and action latents, which
+are treated as constants. Gradients propagate through the
+visual input projection, shared generative backbone, and
+action-generation modules participating in this recompu-
+tation.
+The visual VAE and imagined environment re-
+main frozen, and gradients do not propagate through ear-
+lier cached denoising transitions.
+Thus, terminal advan-
+tages optimize action-transition likelihoods through the pol-
+icy’s visual and action components, without differenti-
+ating through the environment or introducing a separate
+video-prediction objective.
+4. Experiments
+We
+evaluate
+GroundedDream
+through
+three
+research questions:
+• (Q1) Visual quality and physical fidelity. To what ex-
+tent does PDA improve long-horizon prediction quality
+and bring predicted arm motion and scene changes closer
+to simulator trajectories?
+• (Q2) Policy evaluation. Does PDA make imagined roll-
+outs a more accurate evaluator of VLA and WAM poli-
+cies?
+• (Q3) Policy optimization. Does PDA make reinforce-
+ment learning inside the world model more effective at
+improving the success rates of VLA and WAM policies
+in the simulator and on a real robot?
+Table 1. World-model prediction quality, action-sequence ranking, and object-center localization. Training chunks specifies the
+autoregressive post-training horizon (–: not applicable); all methods predict 240 frames at evaluation. AUROC uses complete trajectories.
+Object-center error measures Euclidean distance in 256 × 256 front-view images, averaged first over frames and then over trajectories.
+GroundedDream uses four training chunks by default. Bold: best; underline: second best.
+Method
+Training
+chunks
+Front View
+Wrist View
+AUROC↑
+Object-Center
+Error (px)↓
+LPIPS↓
+FID↓
+FVD↓
+SSIM↑
+PSNR↑
+LPIPS↓
+FID↓
+FVD↓
+SSIM↑
+PSNR↑
+Unaligned world model
+–
+0.103
+20.17
+77.78
+0.826
+22.07
+0.339
+70.98
+245.65
+0.659
+17.30
+0.712
+9.02
+Ctrl-World
+–
+0.134
+26.50
+82.40
+0.803
+20.44
+0.335
+54.09
+301.21
+0.684
+16.85
+0.610
+9.03
+Self Forcing (DMD)
+2
+0.103
+11.52
+105.63
+0.806
+21.26
+0.369
+40.02
+160.56
+0.615
+17.23
+0.685
+8.65
+4
+0.094
+10.51
+98.13
+0.826
+22.30
+0.326
+37.83
+143.57
+0.635
+17.52
+0.699
+8.23
+8
+0.098
+10.98
+58.94
+0.815
+22.23
+0.345
+38.56
+144.26
+0.642
+17.48
+0.702
+8.17
+GroundedDream (ours)
+2
+0.082
+9.02
+42.12
+0.829
+23.12
+0.203
+32.36
+92.36
+0.703
+18.29
+0.823
+6.15
+4
+0.061
+8.96
+35.77
+0.862
+23.94
+0.198
+30.80
+85.64
+0.710
+18.69
+0.849
+5.47
+8
+0.069
+8.11
+57.21
+0.851
+23.44
+0.213
+54.21
+191.67
+0.695
+18.24
+0.837
+6.03
+5
+
+
+[PDF page 6]
+Figure 3. Long-horizon action-conditioned prediction. Under the same initial observation and action sequence, we compare Ctrl-World
+and GroundedDream with simulator ground truth at 2.4, 4.8, 7.2, and 12.0 s. The left and right panels show the front and wrist views,
+respectively. GroundedDream more closely preserves the arm position and the wrist-camera view at later time steps.
+Table 2. Ablation of PDA. “w/o Trajectory Alignment” removes conditional Wasserstein alignment but retains self-rollout flow matching.
+“w/ Chunk-wise Alignment” averages independent chunk-level alignment losses over the same four-chunk rollout instead of aligning it
+jointly. “w/o Critic Action Cond.” removes action conditioning from the critic only. The last two variants replace frozen V-JEPA 2 features
+with VideoMAE features or VAE latents, retaining trajectory alignment. Metrics follow Table 1. Bold: best; underline: second best.
+Method
+Front View
+Wrist View
+AUROC↑
+Object-Center
+Error (px)↓
+LPIPS↓
+FID↓
+FVD↓
+SSIM↑
+PSNR↑
+LPIPS↓
+FID↓
+FVD↓
+SSIM↑
+PSNR↑
+GroundedDream (Full)
+0.061
+8.96
+35.77
+0.862
+23.94
+0.198
+30.80
+85.64
+0.710
+18.69
+0.849
+5.47
+w/o Trajectory Alignment
+0.072
+19.50
+42.59
+0.840
+22.79
+0.205
+33.37
+98.88
+0.707
+17.58
+0.791
+8.06
+w/ Chunk-wise Alignment
+0.063
+12.96
+40.36
+0.848
+22.84
+0.203
+33.28
+92.34
+0.704
+17.63
+0.816
+7.95
+w/o Critic Action Cond.
+0.066
+12.87
+39.65
+0.852
+23.01
+0.207
+31.22
+100.96
+0.671
+17.61
+0.835
+6.98
+w/o V-JEPA 2 (w/ VideoMAE)
+0.077
+13.93
+39.53
+0.839
+22.97
+0.221
+42.78
+197.07
+0.687
+17.98
+0.834
+7.56
+w/o V-JEPA 2 (w/ VAE latent)
+0.107
+27.93
+195.47
+0.818
+22.99
+0.304
+73.90
+365.79
+0.686
+17.91
+0.793
+7.43
+4.1. (Q1): Visual quality and physical fidelity of
+long-horizon prediction
+Prediction quality and action-sequence ranking.
+Vi-
+sual fidelity alone does not guarantee that a world model
+is useful for policy learning: its predictions become in-
+puts to subsequent decisions and must therefore preserve
+information that distinguishes successful from unsuccess-
+ful actions. We evaluate video prediction quality in both
+front and wrist views, together with action-sequence rank-
+ing. The latter is measured by AUROC, computed from re-
+ward scores on generated trajectories against simulator suc-
+cess labels. We additionally measure object-center local-
+ization error to assess spatial agreement between generated
+and reference trajectories.
+We compare GroundedDream with the Unaligned world
+model, Ctrl-World, and Self Forcing with distribution
+matching distillation (DMD) on LIBERO-Spatial. All post-
+training methods use the same training data, and all meth-
+ods are evaluated using identical initial observations and
+recorded action sequences. The Unaligned world model is
+the initial world model before PDA post-training. We also
+conduct extensive evaluations on other datasets; these re-
+sults, together with data, training, and evaluation details,
+are provided in Appendices C and D.3.
+Table 1 shows that GroundedDream achieves the best re-
+sults on nearly all metrics, notably improving FVD and AU-
+ROC while reducing object-center localization error from
+9.02 to 5.47 px, a 39.4% reduction. Although Self Forc-
+ing (DMD) improves FID, its FVD varies across views and
+training chunk counts, and its AUROC remains below that
+of the Unaligned world model.
+GroundedDream instead
+improves video prediction, action-sequence ranking, and
+object localization together, supporting the effectiveness
+of conditional trajectory alignment.
+With the evaluation
+horizon fixed, extending the training rollout from K = 4
+to K = 8 brings no further gain.
+AUROC and object-
+center error remain comparable (0.837 vs. 0.849 and 6.03
+vs. 5.47 px) and front-view FID improves slightly, whereas
+FVD rises in both views. Four chunks thus appear sufficient
+6
+
+
+[PDF page 7]
+40
+60
+80
+100
+Ground-truth success rate (%)
+40
+60
+80
+100
+World-model success rate (%)
+r = 0.995,
+= 0.983
+r = 0.950,
+= 0.886
+r = 0.945,
+= 0.920
+Task
+Ramekin-side bowl
+Center bowl
+Stove + moka pot
+Method
+Ours
+Unaligned world
+model
+Ctrl World
+Identity (y = x)
+Figure 4. Consistency between imagined and simulator pol-
+icy evaluation (WAM). Each point is one task–checkpoint pair
+(markers identify tasks), comparing the success rate estimated in
+a world model with that measured in the simulator. The dashed
+line denotes ideal agreement (y = x) and solid lines are linear
+fits; Pearson correlation r and Spearman rank correlation ρ are re-
+ported across the plotted task–checkpoint pairs. Rollouts last 12 s
+for the placement tasks and 26 s for the stove-and-moka-pot task.
+to capture the physical dynamics of these tasks, and we use
+K = 4 in subsequent experiments.
+Long-horizon action-outcome prediction.
+To examine
+when and where predictions deviate from actual action con-
+sequences, we compare generated observations with sim-
+ulator trajectories under identical initial observations and
+action sequences (Fig. 3). The front view shows arm and
+object motion, while the wrist view shows local changes
+around the gripper. Ctrl-World gradually drifts from the ref-
+erence arm configuration, whereas GroundedDream main-
+tains agreement with the reference in arm position and
+wrist-camera view until the end of the rollout.
+Ablation of trajectory alignment, action conditioning,
+and latent space.
+Table 2 isolates three aspects of PDA:
+joint trajectory alignment, action conditioning, and the pre-
+dictive latent space.
+Policy rollout data and self-rollout
+training alone already improve action-sequence ranking.
+Adding trajectory alignment further improves AUROC
+and accounts for most of the gains in object localiza-
+tion accuracy and front-view visual quality.
+Replacing
+joint alignment with independent chunk-wise alignment
+also reduces prediction quality, action-sequence ranking,
+and object localization accuracy.
+These results support
+supervising action consequences jointly across multiple
+prediction chunks.
+Removing action conditioning from the critic weakens
+action-sequence ranking and object localization, while re-
+placing V-JEPA 2 with VideoMAE [44] features or VAE
+latents also degrades performance. Together, these com-
+parisons support aligning generated and reference trajec-
+tories jointly in a predictive latent space under matched
+action conditions.
+4.2. (Q2): Agreement between imagined and simu-
+lator policy evaluation
+Low per-step error does not by itself guarantee that a world
+model ranks policies correctly, since evaluation depends
+on whether complete closed-loop executions succeed or
+fail. Moreover, a world model trained mainly on success-
+ful demonstrations can remain overly optimistic when a
+policy deviates from them, masking differences between
+weaker and stronger policies. We therefore roll out multiple
+checkpoints of the Unified WAM policy built on Cosmos 3
+Edge [2] in closed loop inside each world model and in the
+simulator from matched initial conditions, and compare the
+resulting success rates. The two spatial placement tasks as-
+sess differences between policies in object placement, while
+the sequential stove-and-moka-pot task tests whether agree-
+ment holds over a longer sequence of operations.
+As shown in Fig. 4, the Unaligned world model and Ctrl-
+World systematically overestimate success, especially for
+weaker checkpoints. This flattens their fitted lines and com-
+presses the gaps between policies. In contrast, Grounded-
+Dream estimates are closer to the identity line across all
+three tasks and achieve the highest Pearson and Spearman
+correlations across the evaluated task–checkpoint pairs.
+These results show closer agreement with simulator evalu-
+ation and support using imagined rollouts to compare poli-
+cies. We conduct the same evaluation for the VLA policies
+π0.5 [37] and π0 [6], with results provided in Appendix E.2.
+4.3. (Q3): Policy optimization through reinforce-
+ment learning in the world model
+We test whether improved world-model fidelity translates
+into policy gains. Each initial policy is obtained by SFT on
+one demonstration per task, which leaves headroom for RL.
+Within each policy backbone, all world-model comparisons
+use the same initial SFT policy and reward model. The to-
+tal number of training rounds and the number of optimizer
+steps are identical across the compared world models.
+Policy optimization for WAMs and VLAs.
+We optimize
+the Cosmos 3 Edge Unified WAM and the VLA policies
+π0.5 and π0 with RL inside each world model. Grounded-
+Dream achieves the highest success rates among the com-
+pared world models across all evaluated tasks and WAM
+update scopes (Fig. 5), as well as for both VLA back-
+bones across all three LIBERO suites (Fig. 6).
+For the
+WAM, jointly updating the visual and action components
+consistently outperforms updating either alone. In this set-
+ting, GroundedDream raises the average success rate from
+53.3% after SFT to 90.0%.
+Across these settings, poli-
+7
+
+
+[PDF page 8]
+Ramekin-
+Side Bowl
+Center
+Bowl
+Stove +
+Moka Pot
+0
+20
+40
+60
+80
+100
+Success rate (%)
+42
+74
+44
+54
+72
+58
+62
+68
+56
+72
+76
+60
+70
+78
+58
+(a) Action only
+Ramekin-
+Side Bowl
+Center
+Bowl
+Stove +
+Moka Pot
+0
+20
+40
+60
+80
+100
+42
+74
+44
+50
+76
+56
+52
+72
+50
+54
+80
+58
+56
+78
+60
+(b) Video only
+Ramekin-
+Side Bowl
+Center
+Bowl
+Stove +
+Moka Pot
+0
+20
+40
+60
+80
+100
+42
+74
+44
+72
+74
+70
+76
+88
+68
+88
+100
+82
+90
+98
+78
+(c) Video + Action
+SFT
+Unaligned world model
+Ctrl World
+Ours
+RL (simulator)
+Figure 5. Policy optimization on LIBERO (WAM). Simulator success rates (%) after RL in each world model under three update scopes:
+(a) action-interface layers only, (b) video-generation layers only, and (c) both jointly. SFT is the shared initial policy. Each task is evaluated
+on 50 placements. Gray diamonds indicate policy success rates after RL directly in the simulator.
+Spatial
+Object
+Goal
+80
+85
+90
+95
+100
+Success rate (%)
+84.6
+95.4
+82.4
+90.2
+95.6
+88.4
+90.6
+95.8
+86.8
+92.0
+97.2
+90.6
+94.0
+98.0
+90.4
+π0.5
+(a)
+Spatial
+Object
+Goal
+45
+50
+60
+70
+80
+90
+100
+Success rate (%)
+65.4
+64.4
+49.8
+88.0
+86.2
+72.6
+87.2
+84.0
+72.2
+91.0
+92.8
+79.6
+92.2
+92.2
+80.4
+π0
+(b)
+SFT
+Unaligned world model
+Ctrl World
+Ours
+RL (simulator)
+Figure 6. VLA policy optimization on LIBERO. Simulator suc-
+cess rates (%) for (a) π0.5 and (b) π0 on Spatial, Object, and
+Goal. SFT is the initial policy for each backbone; the remain-
+ing bars apply RL in the Unaligned world model, Ctrl-World,
+or GroundedDream (Ours). Gray diamonds indicate policy suc-
+cess rates after RL directly in the simulator. Panels use different
+vertical-axis ranges.
+cies optimized in GroundedDream achieve success rates
+close to those obtained through simulator-based RL, sup-
+porting its effectiveness as an imagined environment for
+policy optimization.
+Policy optimization on a real robot.
+We evaluate the
+Cosmos 3 Edge Unified WAM on the AgileX dual-arm
+platform.
+The policy is initialized by SFT on a small
+set of demonstrations, and the world model is trained on
+80 real-robot interaction trajectories. As shown in Fig. 7,
+Bottle
+Righting
+Pen
+Grasping
+Cup
+Stacking
+Test-tube
+Insertion
+0
+20
+40
+60
+Success rate (%)
+34
+26
+34
+30
+42
+40
+38
+36
+50
+60
+48
+46
+SFT
+Unaligned world model
+Ours
+Figure 7. Real-robot success rates (%) (WAM). SFT is the ini-
+tial policy; “Unaligned world model” and “Ours” apply RL in the
+world model before and after PDA, respectively. Each task is eval-
+uated over 50 trials.
+GroundedDream improves success rates on bottle righting,
+pen grasping, cup stacking, and test-tube insertion relative
+to both the initial SFT policy and policies optimized in the
+Unaligned world model, with the largest gain on pen grasp-
+ing. Averaged across the four tasks, GroundedDream im-
+proves real-robot success by 20.0 percentage points over
+SFT and by 12.0 points over RL in the Unaligned world
+model. Detailed optimization results and real-robot analy-
+ses are provided in Appendices E.3 and E.5, respectively.
+5. Conclusion
+We presented GroundedDream, a post-training framework
+that improves the physical fidelity of action-conditioned
+world models by aligning generated and reference trajec-
+tory distributions in a predictive latent space.
+Experi-
+ments demonstrate that GroundedDream improves long-
+horizon prediction, makes policy evaluation less overopti-
+mistic, and supports effective policy optimization in imag-
+ination. Across four real-robot tasks, policies optimized in
+GroundedDream achieve an average absolute success-rate
+8
+
+
+[PDF page 9]
+gain of 20.0% over the initial SFT policy.
+Despite these promising results, several important chal-
+lenges remain.
+GroundedDream relies on reference in-
+teraction data for trajectory alignment, and its generaliza-
+tion to tasks and interaction states beyond the coverage of
+these data requires further evaluation. Moreover, the world
+model remains fixed during policy optimization; as the pol-
+icy evolves, it may visit states beyond the world model’s
+post-training distribution. Future work could explore active
+collection of interaction data and alternating updates of the
+world model and policy to expand coverage of task-relevant
+states and support continued policy improvement.
+9
+
+
+[PDF page 10]
+6. LLM Usage Statement
+We used GPT-series LLMs for manuscript language edit-
+ing and code implementation and debugging. All use was
+directed and supervised by the authors, who reviewed all
+edits and rigorously checked the assisted code. The models
+did not conduct autonomous research. The authors take full
+responsibility for the paper and code.
+10
+
+
+[PDF page 11]
+GroundedDream: Aligning Physical Dynamics in World Models for Policy
+Optimization
+Supplementary Material
+This supplement provides implementation details, exper-
+imental settings, and evaluation protocols for the Grounded-
+Dream method and results presented in the main paper. Ap-
+pendix A expands on the related work, and Appendix B de-
+tails trajectory alignment and policy optimization in imag-
+ination.
+Appendix C describes reward-model training,
+threshold calibration, and trajectory scoring, and reports
+classification accuracy on held-out simulator videos. The
+supplementary prediction experiments referenced in the
+main paper are in Appendix D. Appendix D.1 gives the
+world-model training and evaluation settings and the paired
+regression control, Appendix D.2 examines grasp and trans-
+port events, and Appendix D.3 reports the LIBERO-Long
+results. Appendix E details the closed-loop policy evalu-
+ation and optimization protocols and reports results under
+initial placement shifts, across independent training seeds,
+and for each real-robot task.
+A. Extended Related Work
+Action-conditioned
+video
+models
+for
+interaction.
+Action-conditioned world models predict future obser-
+vations from the current scene and the actions applied
+to it [17, 45].
+In Ctrl-World [17], generated camera
+observations can become the inputs to a visual policy at
+its next decision. An error that occupies only a few pixels
+can therefore change the course of an interaction. If the
+model depicts an object rising with the gripper after a
+missed grasp, the policy may initiate transport because its
+observation suggests that the grasp succeeded. This setting
+gives a concrete reference for assessing a prediction: what
+happened when those actions were actually executed?
+GroundedDream retains the video interface used by the
+policy and pairs each training rollout with a recorded
+execution under the same initial observation, instruction,
+and action sequence.
+Predictive representations as supervision for dynamics.
+Pretrained video features offer ways to compare motion and
+interaction beyond frame reconstruction. VideoREPA [53],
+for example, transfers relational structure from a founda-
+tion model to a video generator. LDO [33] uses a frozen
+predictive model to align the structure of generator features
+and derives a reinforcement learning reward from temporal
+predictability. In robotic manipulation, MIND-V [52] uses
+V-JEPA 2 [5] to construct a foresight-coherence reward for
+video generation. GroundedDream also uses a frozen pre-
+dictive encoder, but the training reference is a recorded con-
+sequence of the particular actions supplied to the generator.
+For a grasp followed by a lift, the recording shows whether
+the object moved with the gripper and whether it stayed in
+the grasp during transport. Encoding both executions in the
+same space lets a conditional critic use discrepancies any-
+where along that sequence.
+Autoregressive rollout and post-training objectives.
+Self Forcing [23] conditions the generator on its own pre-
+vious outputs during training, exposing it to the histories
+it will encounter at inference.
+Adversarial post-training
+(APT) [27] uses a discriminator to improve one-step
+video generation.
+In world-model post-training, RLVR-
+World [46] uses rewards based on prediction quality, while
+RLIR [49] uses an inverse model to assess whether the ac-
+tions underlying a generated transition can be recovered.
+For manipulation, the most informative evidence about one
+transition may appear several transitions later. At gripper
+closure, the fingers may occlude the contact region; once
+the arm lifts, the subsequent motion reveals whether the ob-
+ject was secured. PDA unrolls several chunks along the
+recorded actions and assigns a joint score to their predic-
+tive features. The score can thus depend on both closure
+and transport, while the flow-matching objective continues
+to supervise the visual predictions within each chunk.
+Policy evaluation and optimization in imagination.
+WorldGym [38] evaluates policies using action-conditioned
+video rollouts.
+Ctrl-World [17] also evaluates policies
+through imagined interaction and uses selected successful
+synthetic trajectories for supervised policy improvement.
+WMPO [56] adapts a world model with policy execution
+data before optimizing a VLA through imagined rollouts.
+WoVR [26] studies the reliability of such updates when the
+world model is imperfect. Policy evaluation and optimiza-
+tion place distinct demands on an imagined environment.
+For evaluation, an estimated success rate should track dif-
+ferences between policy checkpoints. During optimization,
+an action sequence rewarded in imagination must still suc-
+ceed when the updated policy is executed. GroundedDream
+freezes the aligned world model before policy learning. We
+examine these two demands separately by comparing imag-
+ined and simulator success rates for matched policies, then
+executing the optimized policies in the simulator and on the
+robot.
+11
+
+
+[PDF page 12]
+B. Additional Method Details
+GroundedDream aligns conditional trajectory distributions
+to improve action-outcome prediction while retaining im-
+age generation for policy evaluation and optimization.
+Training combines two complementary paths: self-rollout
+flow matching supervises reference futures under generated
+histories, while a conditional critic jointly assesses consecu-
+tive observation chunks in a predictive representation space.
+After alignment, the world model is frozen as an imag-
+ined environment, and policies are optimized using terminal
+feedback from complete rollouts.
+This appendix supplements Secs. 3.1–3.2 and Eqs. (1)–
+(5) of the main paper. Reward-model data, world-model
+training settings, and policy optimization budgets are de-
+tailed in Appendices C.1, D.1, and E.1, respectively. Fol-
+lowing the main paper, ϕ, ψ, and θ parameterize the world
+model, critic, and policy, respectively; K is the world-
+model training horizon in chunks, whereas J is the closed-
+loop policy horizon. Hats denote generated observations,
+trajectories, or representations.
+B.1. World-Model Interface and Action Condition-
+ing
+Closed-loop interaction requires predicting future observa-
+tions from the current observation and intended actions. We
+use a chunk-based interface in which action and observa-
+tion chunks cover the same physical interval, and generated
+observations are passed between calls.
+Conditional generation.
+We initialize the world model
+from Cosmos 3 Edge, retaining its visual VAE and multi-
+modal generative backbone [35]. Let ˆok be the current ob-
+servation, g the instruction, and ak an ordered action chunk.
+A call produces
+ˆOk+1 = Mϕ(sg(ˆok), g, ak; ξk),
+ˆo0 = o0.
+(6)
+Here o0 is the real initial observation, ξk denotes sampling
+randomness, and sg is stop-gradient. The last generated
+frame, after observation preprocessing, forms ˆok+1. The
+conditioning frame is not counted again among newly pre-
+dicted frames.
+Views and actions.
+Front and wrist images are concate-
+nated horizontally in a fixed order and jointly generated in
+one call. Actions preserve their within-chunk order and en-
+ter the multimodal sequence through a learned projection
+and modality embedding. Known action conditions are dis-
+tinguished from noisy policy actions, which additionally re-
+ceive denoising-time embeddings. Policy outputs are con-
+verted to executed actions and then to the world-model con-
+ditioning representation. Appendix D.1 specifies the control
+frequency and the number of actions per chunk.
+B.2. Multi-Chunk Self-Rollout and Reference Su-
+pervision
+Consecutive rollout.
+We sample o0, consecutive actions
+a0:K−1, and corresponding real observation chunks O1:K.
+The generated terminal observation conditions the next
+chunk:
+ˆok+1 = Boundary( ˆOk+1).
+(7)
+The boundary operator includes last-frame extraction, range
+conversion, and observation preprocessing. Its output is de-
+tached in the next call, while the current generated chunk
+retains its trajectory-alignment path.
+Reference latents.
+The frozen VAE supplies Zk+1 in
+main-paper Eq. (1). Encoding includes the current bound-
+ary and the corresponding real future:
+Zk+1 = EVAE ([sg(ˆok); Ok+1]) .
+(8)
+Here EVAE is frozen and the semicolon denotes temporal
+concatenation. The first chunk uses a real boundary and
+subsequent chunks use generated boundaries; future obser-
+vations always come from the reference trajectory.
+Condition-preserving flow matching.
+We regress the ve-
+locity of a linear data–noise path [28]. Let σ be the noise
+fraction and ϵ ∼N(0, I) be shape-matched Gaussian noise.
+With Mk equal to one at fixed conditioning positions and
+zero elsewhere, the packed input is
+xpack
+k,σ =Mk ⊙Zk,cond
++ (1 −Mk) ⊙[(1 −σ)Zk+1 + σϵ].
+(9)
+Here ⊙denotes elementwise multiplication and Zk,cond
+contains layout-compatible conditioning values. Future po-
+sitions follow xσ in the main paper, while conditioning po-
+sitions remain fixed. The same Zk+1 is used for both nois-
+ing and velocity supervision.
+LSR
+gen = E
+"
+1
+K
+K−1
+X
+k=0
+meanfuture
+h
+vϕ(xpack
+k,σ , σ | sg(ˆok), g, ak)
+−(ϵ −Zk+1)
+2i#
+.
+(10)
+The mean covers valid future visual-latent scalars, exclud-
+ing conditioning positions, actions, and text. This specifies
+the implemented reduction of the squared error in main-
+paper Eq. (1).
+Sampling gradients.
+Generation uses numerical integra-
+tion. To control cost, we retain gradients only through the
+final integration update of each chunk; earlier sampling
+12
+
+
+[PDF page 13]
+updates and inter-chunk boundaries are detached. Every
+chunk can therefore receive trajectory supervision without
+differentiating through the complete sampling chain or re-
+cursive history. Appendix D.1 gives the Euler integration
+grid.
+B.3. Predictive Trajectory Representation and Con-
+ditional Critic
+Trajectory alignment requires retaining temporal changes
+and assessing relationships across chunk boundaries. We
+extract spatiotemporal features and process them with a
+critic that connects time steps and views.
+Features and standardization.
+A frozen V-JEPA 2 en-
+coder [5] independently encodes the complete training win-
+dow of each view. Final-layer spatiotemporal tokens are
+concatenated across channels.
+Temporal indices identify
+synchronized observations; spatial indices do not imply
+geometric correspondence across cameras. Following the
+main paper,
+z = S(F(τ)),
+ˆz = S(F(ˆτ)),
+(11)
+where τ = (O1, . . . , OK), ˆτ = ( ˆO1, . . . , ˆOK), F extracts
+and concatenates features, and S applies fixed channel-wise
+standardization. For channel r and spatiotemporal position
+p,
+S(F)r,p =
+Fr,p −µr
+p
+max(νr, ϵvar)
+.
+(12)
+The means µr and variances νr are estimated over training
+reference samples and their temporal and spatial positions;
+ϵvar > 0 is a variance floor. Real and generated features use
+the same fixed statistics.
+Conditions
+and
+joint
+scoring.
+We
+retain
+c
+=
+(h(o0), g, a0:K−1).
+Each initial-view image is repeated
+in time, encoded, and token-averaged; per-view vectors
+are concatenated into h(o0) and internally organized as
+view-condition tokens.
+Within the fixed task set, g is
+mapped to a categorical identifier and learned task token
+rather than a free-form language embedding.
+Actions
+preserve their order and are projected into temporally
+corresponding tokens.
+Trajectory features undergo spatial pooling and chan-
+nel projection, followed by temporal, view, and spatial
+positional encodings. Full-window self-attention connects
+chunks and views; conditional cross-attention incorporates
+initial observations, task identity, and temporally corre-
+sponding actions.
+Learned-query pooling produces the
+scalar Dψ(z, c).
+Future trajectories are neither globally
+mean-pooled before processing nor scored as independent
+chunks.
+B.4. Conditional Wasserstein Alignment and Alter-
+nating Optimization
+Local generative supervision does not directly assess
+trajectory-wide dynamics. We learn a feature-distribution
+discrepancy under matched conditions and propagate its dif-
+ferentiable signal to the world model.
+Critic and gradient penalty.
+We use a Wasserstein critic
+objective [3], corresponding to main-paper Eq. (2):
+LD =1
+s (EDψ(ˆz, c) −EDψ(z, c))
++ λgpLgp,
+s =
+√
+d.
+(13)
+Here d counts feature elements per trajectory and λgp
+weights the penalty. A single α ∼U[0, 1) is sampled and
+broadcast per window:
+˜z = αz + (1 −α) sg(ˆz),
+(14)
+Lgp = E
+
+(∥∇˜zDψ(˜z, c)∥2 −1)2
+.
+(15)
+This follows WGAN-GP input-gradient regularization [15].
+Conditions c are held fixed and detached. Gradients are
+taken in standardized feature coordinates before spatial
+pooling. The unit-gradient target applies to Dψ, not Dψ/s.
+World-model
+objective
+and
+weighting.
+Main-paper
+Eq. (3) can be written as
+LW = −1
+sEDψ(ˆzϕ, c),
+Lworld = LSR
+gen + λW LW .
+(16)
+The notation ˆzϕ = S(F(ˆτϕ)) emphasizes parameter de-
+pendence.
+Critic, video-encoder, and VAE parameters
+are frozen during world-model updates, while their input
+derivatives are retained.
+Let gF , gW denote the flow-matching and alignment
+gradients.
+We calibrate the initial weight using sums of
+global norms over calibration batches.
+At update n, let
+u = min(n/T, 1), b = uλold and r = ∥bgW ∥/∥gF ∥. With
+numerical safeguard ϵ, the weights are
+λ0 = 0.1
+P
+i ∥gF,i∥
+P
+i ∥gW,i∥,
+λ(n)
+W = b min{1, 0.2u/ max(r, ϵ)},
+λnext = clip
+0.1/ max(E, ϵ), λold/2, 2λold
+
+.
+(17)
+At scheduled updates, initialize E to r/ max(b, ϵ) and sub-
+sequently update it by exponential averaging with decay β.
+The new weight applies from the next step. The initial tar-
+get ratio is 0.1 and the ratio cap reaches 0.2 after warm-in.
+Weight adaptation is detached.
+13
+
+
+[PDF page 14]
+Alternation and gradient paths.
+For each reference win-
+dow, the world model rolls out the recorded actions us-
+ing its own boundary frames. The corresponding recorded
+future provides the flow-matching target for each chunk,
+and the generated chunks together provide the input to the
+trajectory critic. We first update the critic with detached
+generated features and draw fresh interpolation coefficients
+when reusing a batch. We then freeze the updated critic,
+rescore the same generated trajectory, and update the world
+model with the combined loss Lworld. Each chunk receives
+alignment gradients through the full-trajectory score along
+ϕ →ˆOk+1 →F(ˆτ) →Dψ. Detaching boundary frames
+truncates the gradient through later chunks conditioned on
+those frames. New windows and trajectories are sampled
+across iterations.
+B.5. Reward Model and Trajectory-Level Success
+Estimation
+Model and supervision.
+The reward classifier takes a
+video window and the task instruction g as inputs and
+estimates the probability that the instructed task has
+been completed.
+In simulation, its visual branch uses
+a shared VideoMAE-base backbone across the front and
+wrist views [44]. We average the final-layer visual tokens
+within each view and concatenate the two view representa-
+tions. For real-robot tasks, the video comes from the fixed
+workspace camera described in Appendix E.5. We train one
+classifier per simulator suite and one per real-robot task.
+Labels are constructed from execution outcomes and first-
+success times. Models are frozen thereafter.
+Within each simulator suite or real-robot task, all poli-
+cies and world models share the frozen classifier.
+Ap-
+pendix C.2 defines the trajectory score, and Appendix C.2
+specifies threshold calibration and terminal rewards.
+B.6. Policy Optimization for VLAs and WAMs
+To translate improved prediction into policy gains, we op-
+timize action-transition likelihoods using terminal feedback
+in a frozen imagined environment, without backpropagating
+through the environment or reward computation.
+Closed-loop rollout and advantages.
+For each group,
+the behavior policy πθold samples G > 1 trajectories from
+the same initial observation and task instruction. At each
+decision, it samples an action chunk from the current obser-
+vation. The actions are converted to the input representa-
+tion of the frozen world model Mϕ∗, and the final generated
+frame supplies the next policy observation after preprocess-
+ing. We repeat this interaction until termination or the J-
+chunk horizon. The frozen reward model assigns a terminal
+reward as in Appendix C.2. With Ri = R(ˆτi, g),
+¯R = 1
+G
+X
+i
+Ri,
+σR =
+s
+1
+G −1
+X
+i
+(Ri −¯R)2,
+Ai = Ri −¯R
+σR + η .
+(18)
+Here η > 0 is the main-paper advantage stabilizer. Ad-
+vantages are held fixed and shared across valid chunks and
+transitions of each trajectory.
+Equal group rewards give
+zero advantages. This follows group-relative feedback in
+GRPO [42].
+Stochastic action transitions.
+We define likelihoods
+through stochastic denoising transitions, following the flow-
+policy optimization approach of Flow-GRPO [30].
+Let
+tj > tj+1, ∆tj = tj −tj+1, xa
+tj be the action state, and
+vθ the native predicted velocity. Define
+x0 = xa
+tj −tjvθ,
+x1 = xa
+tj + (1 −tj)vθ,
+(19)
+µθ = (1 −tj+1)x0 +
+ 
+tj+1 −
+ν2
+tj∆tj
+2tj
+!
+x1,
+σtr,j =
+p
+∆tj νtj.
+(20)
+Here νtj controls noise strength. WAM uses νtj = ηSDEtj.
+The VLA schedule and first-step convention appear in Ta-
+ble 8. The noise coefficient ηSDE is distinct from the advan-
+tage stabilizer η. Transition schedules are specified in Ap-
+pendix E; only selected nonzero-variance transitions con-
+tribute Gaussian likelihoods.
+Cached recomputation and reduction.
+Rollouts cache
+transition endpoints, conditions, indices, and behavior log-
+probabilities. Current parameters rescore the same transi-
+tion:
+ℓθ(i, k, j) =
+X
+p,r
+log N
+
+xa
+tj+1,p,r; µθ,p,r, σ2
+tr,j
+
+,
+(21)
+Here p indexes actions within a chunk and r indexes valid
+action coordinates. Fixed conditions include observations,
+instructions, noise times, and required cached inputs. The
+ratio in main-paper Eq. (5) is
+ρi,k,j = exp[ℓθ(i, k, j) −ℓθold(i, k, j)].
+(22)
+Termination masks retain the terminal action and exclude
+later actions. A chunk is valid if any action in it is valid. Let
+Ti be the number of valid original actions, H the maximum
+action count, mi,k the chunk mask, and Ji,k,j the signed,
+per-transition clipped loss in main-paper Eq. (5). The re-
+duction is
+Lpolicy = meani,k,j
+
+mi,kJi,k,j
+H
+Ti
+
+.
+(23)
+14
+
+
+[PDF page 15]
+The outer mean is over the fixed sampled tensor, rather than
+renormalizing by the valid-position count. Additional run-
+specific clipping settings are given in Appendix E.
+Gradient paths.
+WAM detaches cached joint latents be-
+fore recomputation, but differentiates current network op-
+erations on those inputs. Action likelihoods can therefore
+update participating visual input projections, shared back-
+bone parameters, and action modules. No separate video
+likelihood is introduced, and gradients do not traverse ear-
+lier cached transitions, the environment, or RM. VLA visual
+and language prefixes are frozen and evaluated without gra-
+dients; trainable action experts and associated projections
+receive gradients. Complete parameter scopes are given in
+Appendix E.
+C. Reward-Model Validation and Trajectory
+Scoring
+GroundedDream uses a reward model to estimate success
+in imagined rollouts and to supply terminal rewards for pol-
+icy optimization. We first validate this signal on simulator
+videos with known outcomes, then describe how window-
+level predictions yield a trajectory score.
+C.1. Accuracy of Video-Based Success Judgments
+A failure classified as a success can inflate the estimated
+success rate in imagination. To quantify both classifica-
+tion accuracy and the direction of this bias, we compare the
+frozen classifier’s predictions with simulator outcomes on
+500 trajectories from the official LIBERO-Spatial test set.
+The classifier correctly judges 468 of 500 trajectories
+(93.6%; Table 3).
+It misses 8 of 276 successful execu-
+tions and labels 24 of 224 failures as successes. The esti-
+mated success rate is consequently 58.4%, compared with
+55.2% in the simulator. Thus, the classifier identifies task
+outcomes accurately on Spatial simulator videos, with a
+modest upward bias of 3.2 percentage points. Final policy
+performance is measured through execution: simulator ex-
+periments use the environment’s native success signal, and
+real-robot trials use the predefined criteria in Appendix E.5.
+The classifier’s bias therefore does not enter the final suc-
+cess counts directly. Appendix E.3 separately tests whether
+rewards during training agree with the consequences of re-
+playing the same actions.
+Simulator reward data.
+We train a separate classifier for
+each of Spatial, Long, Object, and Goal using the architec-
+ture in Appendix B.5. For each suite, supervised fine-tuned
+(SFT) policies collect 2,500 complete trajectories. We use
+2,000 to train the classifier and 500 to calibrate the success
+threshold. Window labels follow the simulator success sig-
+nal and the first time the task succeeds. For Spatial, four
+Table 3.
+Reward judgments on held-out simulator videos.
+Rows give simulator outcomes and columns give reward-model
+predictions. Each trajectory contributes one observation.
+Reward prediction
+Simulator outcome
+Success
+Failure
+Total
+Success
+268
+8
+276
+Failure
+24
+200
+224
+Total
+292
+208
+500
+executions per task and initial state supply training data and
+a fifth supplies calibration data.
+Once the classifier and
+threshold are fixed, we evaluate on the official test set for
+the corresponding suite, which contains 50 initial states for
+each of ten tasks. Table 3 reports the Spatial results.
+Real-robot reward data.
+We train a classifier separately
+for each of the four robot tasks. Of the 80 interaction trajec-
+tories collected by the SFT policy for each task, 50 train the
+classifier, 15 calibrate its threshold, and 15 test it. The same
+80 trajectories also train the task-specific world model. The
+policy success rates in Appendix E.5 come from robot exe-
+cutions.
+C.2. Continuous Trajectory Scores and Terminal
+Rewards
+The reward model estimates a success probability for each
+video window. Let pi,(1) and pi,(2) denote the largest and
+second-largest probabilities for trajectory i. For instruction
+gi and imagined trajectory ˆτi, the continuous score si =
+q(ˆτi, gi) in the main paper is
+si = 1
+2
+pi,(1) + pi,(2)
+
+.
+(24)
+The selected windows need not be adjacent. For the 240-
+frame Spatial predictions, each window contains eight con-
+secutive frames. Endpoints range from frame 64 to frame
+240 at a stride of four, giving 45 windows per trajectory.
+The same rule gives 113 windows for each 512-frame Long
+prediction.
+Action-sequence ranking in main-paper Table 1 uses si
+directly. To estimate imagined success rates, we select a
+threshold by trajectory-level macro-F1 on the 500 calibra-
+tion trajectories for each simulator suite and hold it fixed
+across policies and world models on that suite. In imagined
+RL, the terminal reward is 5 when the score reaches the
+threshold and 0 otherwise. Intermediate rewards are zero.
+Direct simulator RL uses the native LIBERO reward.
+15
+
+
+[PDF page 16]
+D. Action-Conditioned World-Model Predic-
+tions and Physical Events
+Main-paper Tables 1 and 2 evaluate video quality, action-
+outcome ranking, and target localization. We extend this
+analysis in three ways: a regression control isolates the role
+of the conditional trajectory critic, manual event labels test
+whether improvements are visible during grasp and trans-
+port, and full LIBERO-Long trajectories test prediction over
+a longer horizon.
+D.1. Supplementary Ablation of Trajectory Align-
+ment
+Motivation.
+Main-paper
+Table
+2
+removes
+trajectory
+alignment, scores chunks independently, removes action
+conditioning from the critic, and replaces the predictive
+representation. One question remains: given the same V-
+JEPA 2 features, does direct regression to the paired refer-
+ence features recover the gains of a learned critic?
+Ablation.
+We add paired feature regression between the
+no-alignment control and Full PDA. Regression and Full
+PDA share the training data, two-view inputs, frozen en-
+coder, autoregressive rollout, flow-matching supervision,
+and world-model update budget. Regression minimizes the
+elementwise mean squared error between generated and
+reference trajectory features. Full PDA instead trains an
+action-conditioned critic to score predictive features jointly
+across consecutive chunks.
+Relative to removing alignment, paired regression raises
+AUROC from 0.791 to 0.813 and reduces target-center error
+from 8.06 to 7.23 pixels (Table 4). Predictive features thus
+provide useful supervision even with a direct regression tar-
+get. Using the conditional trajectory critic in the same fea-
+ture space further increases AUROC to 0.849 and reduces
+center error to 5.47 pixels. Full PDA also improves all five
+video metrics in both views over regression. Together with
+main-paper Table 2, these results identify an additional ben-
+efit of learning how to compare action consequences in pre-
+dictive feature space.
+World-model data and comparison conditions.
+For
+each suite–backbone combination evaluated on Spatial,
+Long, Object, or Goal, we execute the corresponding SFT
+policy (Cosmos 3 Edge WAM, π0, or π0.5) to collect 2,500
+trajectories.
+We split complete episodes into 2,000 for
+world-model training and 500 for validation. Final evalu-
+ation uses each suite’s official test set of 50 initial states per
+task and 500 per suite. Training windows and PDA feature-
+normalization statistics come from the training split.
+Within a suite and policy backbone, all methods share
+the training and validation splits.
+Unaligned is the
+base world-model reference, and Ctrl-World is an action-
+conditioned baseline. Self Forcing and GroundedDream use
+the same starting checkpoint and training data. The align-
+ment ablations in main-paper Table 2 and supplementary
+Table 4 retain self-rollout training and flow matching.
+Training windows and optimization.
+The simulator’s
+front and wrist cameras and robot controller operate at
+20 Hz. We resize each view to 256 × 256 and concatenate
+them horizontally, front view first, to obtain a 256 × 512
+observation. Each chunk covers 16 consecutive actions and
+16 future observations (0.8 s); a shared boundary frame is
+counted once. We sample a task uniformly, then extract K
+consecutive chunks from one of its training trajectories. The
+default K = 4 covers 64 actions and future observations
+(3.2 s). The K = 2, 4, 8 settings span 1.6, 3.2, and 6.4 s
+during training and use the same 12 s Spatial test horizon.
+The default Spatial run uses eight NVIDIA H100 GPUs,
+with one four-chunk window per GPU and a global batch of
+eight. Learning rates are 2 × 10−6 for the main parameters
+and 10−5 for the action interface. The generator takes four
+Euler steps on the grid 1, 0.75, 0.5, 0.25, 0 with the gradient
+truncation described in Appendices B.2–B.4. Training takes
+approximately one to two days on this hardware.
+The reference and generated branches encode simulator
+RGB observations and VAE-decoded observations, respec-
+tively, using a shared frozen V-JEPA 2 encoder and channel-
+wise normalization. We use 64 training windows to estimate
+the normalization statistics and another 64 to calibrate the
+alignment weight. The critic uses Adam with learning rate
+10−4, (β1, β2) = (0, 0.9), and gradient penalty coefficient
+10. After 400 critic warm-up steps, each world-model up-
+date is paired with two critic updates. The target alignment-
+to-flow-matching gradient norm ratio is 0.1. We phase in
+alignment over the first 200 updates and adjust its weight
+every ten updates using the moving average of the gradi-
+ent norm ratio. The weighted alignment gradient norm is
+capped at 0.2 times the flow-matching gradient norm.
+Matched-action evaluation.
+For each held-out reference
+execution, all world models receive the same initial ob-
+servations, task instruction, and recorded action sequence.
+Each model generates its rollout autoregressively, condi-
+tioning each subsequent chunk on its own preceding pre-
+diction. We compare each generated rollout with the sim-
+ulator trajectory recorded for that same action sequence to
+assess how faithfully the model predicts the observed con-
+sequences of the executed actions. On Spatial, each rollout
+spans 15 chunks (240 future frames).
+Evaluation metrics.
+For frame-level metrics, we pair
+each prediction with the simulator observation at the same
+time step and exclude the conditioning frame.
+16
+
+
+[PDF page 17]
+Table 4. Paired feature regression on LIBERO-Spatial. Video metrics are grouped by view. AUROC and front-view object-center error
+are reported once per model. Bold and underlining indicate the best and second-best values in each column, respectively.
+Method
+Front View
+Wrist View
+AUROC↑
+Object-Center
+Error (px)↓
+LPIPS↓
+FID↓
+FVD↓
+SSIM↑
+PSNR↑
+LPIPS↓
+FID↓
+FVD↓
+SSIM↑
+PSNR↑
+w/o Trajectory Alignment
+0.072
+19.50
+42.59
+0.840
+22.79
+0.205
+33.37
+98.88
+0.707
+17.58
+0.791
+8.06
+Paired Feature Regression
+0.069
+10.68
+39.11
+0.852
+23.24
+0.214
+35.04
+90.46
+0.704
+18.26
+0.813
+7.23
+Full PDA
+0.061
+8.96
+35.77
+0.862
+23.94
+0.198
+30.80
+85.64
+0.710
+18.69
+0.849
+5.47
+Video quality. We compute PSNR, SSIM, and LPIPS
+per frame, then average within trajectories and across the
+500 test trajectories. SSIM uses RGB in [0, 1], an 11 × 11
+Gaussian window with σ = 1.5, and population covariance.
+LPIPS uses AlexNet v0.1. FID uses 2,048-dimensional In-
+ception features per frame; FVD uses one 400-dimensional
+I3D feature per complete video. We report each view sep-
+arately and use their arithmetic mean when aggregating
+views.
+Target localization. We initialize the target tracker in the
+shared 256×256 front-view frame and track the object sep-
+arately in generated and reference videos. The frame-level
+error is
+ei,t = ∥ˆci,t −ci,t∥2.
+(25)
+We average within trajectories and then over test trajecto-
+ries.
+Action-outcome ranking.
+We pair the continuous
+generated-video score si with the simulator outcome for the
+same actions. The 500 Spatial world-model test trajectories
+contain 284 successes and 216 failures. For each success–
+failure pair, we assign 1 if the successful sequence scores
+higher, 0.5 for a tie, and 0 otherwise. AUROC is the mean
+over pairs. These counts describe the reference executions
+for prediction evaluation; Table 3 describes the executions
+used to test the reward classifier.
+D.2. Agreement on Grasp and Transport Events
+Main-paper Fig. 1(a) illustrates how similar images can
+depict different grasp outcomes. On two bowl-placement
+tasks, we manually annotate grasp and transport outcomes
+in the generated videos and their matched simulator execu-
+tions, then report event-level agreement with the simulator
+labels. We evaluate transport agreement on executions in
+which the simulator shows a successful grasp. The manual
+annotations are independent of the reward classifier used to
+compute AUROC.
+Table 5 distinguishes lifting the target, retaining it during
+transport, and achieving stable placement. Annotators label
+each event independently as yes, no, or unknown in the
+generated and reference videos. A lift followed by a drop
+counts as a successful grasp and failed transport. A clearly
+missed grasp leaves the later stages unreached. When oc-
+clusion or insufficient detail prevents a judgment, only the
+Table 5. Observable criteria for physical-event annotation in place-
+ment tasks. Each event is labeled separately in the reference and
+generated videos.
+Event
+Criterion for yes
+Grasping
+The target object lifts off its original sup-
+port surface with the gripper.
+Carrying
+After grasping the object, the gripper re-
+tains it throughout transport until release.
+Placement
+After release, the designated plate supports
+the object, and subsequent frames show that
+it remains stable.
+affected event receives an unknown label. For example, a
+video ending at release or first contact with the plate pro-
+vides insufficient evidence of stable placement.
+Full PDA agrees more often with the simulator on both
+events in both tasks (Table 6). For the ramekin-side bowl,
+Full PDA correctly predicts the transport outcome in 14 of
+the 18 trajectories in which the reference gripper lifts the
+target, compared with 10 for Unaligned.
+For the center
+bowl, both models already reproduce nearly all grasps, yet
+transport agreement increases from 24/27 to 26/27. These
+judgments are independent of the reward classifier and con-
+nect the gains in the main paper to visible consequences of
+the actions.
+Grasp agreement uses all 30 trajectories per task. Trans-
+port agreement uses the same reference-defined subset for
+both models. If a reference grasp succeeds but a generated
+grasp fails, the trajectory remains in the transport denomi-
+nator with a generated transport label of no.
+D.3. Long-Horizon Prediction on LIBERO-Long
+Main-paper Table 1 reports LIBERO-Spatial predictions
+and refers to supplementary evaluation on other datasets.
+We evaluate the same four models on full LIBERO-Long
+trajectories to test whether the findings extend to longer
+tasks. Long follows the protocol in Appendix D.1, with 500
+official test initial states across all ten tasks. Each model fol-
+lows the same recorded actions for 32 consecutive chunks,
+conditioning each chunk on the final predicted frame of the
+preceding one. We score all 512 future frames (25.6 s).
+17
+
+
+[PDF page 18]
+Table 6. Agreement with simulator reference videos on physi-
+cal events. Each cell reports the number of matching event labels
+over the number of evaluated trajectories, followed by the agree-
+ment rate. Transport is evaluated conditional on a successful grasp
+in the reference video.
+Event
+Unaligned
+Full PDA
+Place Ramekin-Side Bowl on Plate
+Grasp
+20/30 (66.7%)
+23/30 (76.7%)
+Transport
+10/18 (55.6%)
+14/18 (77.8%)
+Place Center Bowl on Plate
+Grasp
+29/30 (96.7%)
+30/30 (100.0%)
+Transport
+24/27 (88.9%)
+26/27 (96.3%)
+GroundedDream achieves the best value for all five video
+metrics in both views, the highest AUROC, and the low-
+est target-center error (Table 7).
+Relative to Ctrl-World,
+the strongest FVD baseline, front-view FVD decreases from
+119.67 to 59.92 and wrist-view FVD from 141.88 to 71.18.
+Relative to Unaligned, the strongest ranking and localiza-
+tion baseline, AUROC increases from 0.593 to 0.665 and
+center error decreases from 20.84 to 14.27 pixels.
+The
+improvements in video prediction, action-outcome rank-
+ing, and localization observed on Spatial thus extend to the
+longer autoregressive rollouts on Long.
+E. Closed-Loop Policy Evaluation and Opti-
+mization
+The main paper uses world models both to evaluate fixed
+policies and to train new ones. We first compare closed-loop
+success estimates with simulator outcomes for the same pol-
+icy. We then optimize policies in each world model and
+evaluate the resulting policies through execution in the sim-
+ulator or on the robot.
+E.1. Policy Initialization and Closed-Loop Training
+We evaluate a Cosmos 3 Edge WAM and the π0 and π0.5
+VLAs.
+For simulator SFT, Spatial and Long each pro-
+vide 50 successful official demonstrations for each of ten
+tasks. We randomly select one demonstration per participat-
+ing task and use the same demonstration across backbones.
+Within a task and backbone, RL runs start from the same
+SFT policy and are compared at matched update rounds
+with fixed reward models and optimization settings. The
+WAM policy and the action-conditioned world model are
+initialized separately. The world model and reward model
+remain frozen during policy training.
+The WAM stove-and-moka-pot task in main-paper
+Figs. 4 and 5 uses the Long world model described in Ap-
+pendix D.3. For the Object and Goal results in main-paper
+Fig. 6, the SFT policy for each suite–VLA combination
+collects the training data, and its separately trained world-
+model checkpoint serves as the imagined environment.
+Closed-loop interaction and update budget.
+The policy
+predicts an action chunk from the current observation and
+instruction. The world model predicts the resulting observa-
+tions and returns them for the next decision. At termination,
+the reward in Appendix C.2 determines the group-relative
+advantage in Flow-GRPO. For the two LIBERO-Spatial
+WAM bowl-placement experiments, each world model re-
+tains 64 groups containing both successful and failed tra-
+jectories per round, for a total of 512 trajectories used for
+policy updates. Groups whose trajectories all succeed or all
+fail have zero group-relative advantages and are excluded
+from updates. The compared world models use the same
+total number of training rounds and optimizer steps.
+Table 8 specifies the action horizon, stochastic transi-
+tions, and optimizer settings for each backbone.
+These
+settings are fixed when comparing world models within a
+backbone. Both configurations use Adam with (β1, β2) =
+(0.9, 0.95), ϵ = 10−8, and weight decay 0.01.
+Within-
+group normalization uses the sample standard deviation
+plus 10−6. KL and entropy coefficients are zero and the
+noise parameter is 0.5. WAM uses transition order (2, 1, 0)
+with learning-rate multipliers (1, 1, 0.5). The VLA shares
+the sampled transition within a batch; its noise schedule
+is given in the table caption. Both recompute action log-
+likelihoods on cached transitions.
+Parameter update scopes.
+Main-paper Fig. 5 compares
+three WAM settings. Action-only updates train the action
+input and output projections and the action modality em-
+bedding. Video-only updates train the video latent input
+and output projections. Joint updates train both interfaces
+and the shared generative parameters participating in action
+prediction, including the time embedding, generation ex-
+pert, and associated key normalization. All three optimize
+the log-likelihood of action-denoising transitions. For π0.5,
+updates cover the action expert’s attention, MLP and nor-
+malization layers, action input and output projections, and
+time MLP projections. The visual and language prefix re-
+mains frozen.
+E.2. Closed-Loop Policy Evaluation and Initial
+Placement Shifts
+Evaluation from official test states.
+Main-paper Fig. 4
+compares imagined and simulator success rates for WAM
+checkpoints. We extend this comparison to checkpoints of
+π0 and π0.5. For each task and checkpoint, simulator and
+world-model rollouts begin from matched official test states
+(50 per task, 500 per suite). The policy then acts on observa-
+tions returned by the respective environment, so subsequent
+actions can diverge.
+18
+
+
+[PDF page 19]
+Table 7. Prediction on complete LIBERO-Long trajectories. AUROC measures action-sequence ranking across trajectories. Object-
+center error is measured in the front view. Bold and underlining indicate the best and second-best values in each column, respectively.
+Method
+Front View
+Wrist View
+AUROC↑
+Object-Center
+Error (px)↓
+LPIPS↓
+FID↓
+FVD↓
+SSIM↑
+PSNR↑
+LPIPS↓
+FID↓
+FVD↓
+SSIM↑
+PSNR↑
+Unaligned world model
+0.534
+109.03
+586.53
+0.670
+17.24
+0.478
+79.66
+447.98
+0.653
+16.18
+0.593
+20.84
+Ctrl-World
+0.487
+38.26
+119.67
+0.746
+18.07
+0.422
+56.16
+141.88
+0.630
+15.79
+0.590
+25.55
+Self Forcing (DMD)
+0.362
+90.44
+330.95
+0.580
+17.58
+0.551
+67.68
+266.93
+0.534
+15.26
+0.584
+21.12
+GroundedDream
+0.146
+13.29
+59.92
+0.794
+19.11
+0.323
+27.07
+71.18
+0.671
+17.23
+0.665
+14.27
+Table 8. Actor-only GRPO settings. The WAM column covers joint Video + Action updates on the two bowl-placement tasks. The π0.5
+column describes the actor configuration. Batch sizes refer to optimizer inputs. The VLA noise schedule is νtj = ηSDE
+p
+tj/(1 −dj),
+with dj = tj+1 on the first step and dj = tj thereafter.
+Setting
+Cosmos 3 Edge WAM
+π0.5
+Group size / optimizer epochs
+8 / 1
+8 / 1
+Actions per policy query
+16
+5
+Denoising time grid
+1, 3/4, 1/2, 1/4, 0
+1, 2/3, 1/3, 0
+Stochastic transitions
+First three
+One selected per sampling batch
+Optimizer updates per outer round
+3
+12
+Actor batch / microbatch
+2560 / 8
+2048 / 32
+Learning rate
+10−5
+5 × 10−6
+PPO ratio clipping / gradient norm cap
+[0.8, 1.2] / 1.0
+[0.8, 1.2] / 1.0
+Additional log-ratio clipping
+[−20, 20]
+Disabled
+In Fig. 8, each point represents one task–checkpoint pair.
+The horizontal axis gives simulator success and the vertical
+axis gives estimated success in imagination. Points above
+the identity line indicate overestimation. Within each panel,
+we pool the plotted pairs to calculate Pearson’s r and Spear-
+man’s ρ. The two bowl-placement tasks last 12 s. WAM
+rollouts on the Long stove-and-moka-pot sequence last ap-
+proximately 26 s. The separate VLA stove task succeeds
+when the stove is turned on.
+For π0, Full PDA reaches r
+=
+0.959 and ρ
+=
+0.941, compared with 0.817/0.831 for Unaligned and
+0.886/0.891 for Ctrl-World. For π0.5, the corresponding
+values are 0.914/0.870, 0.534/0.675, and 0.675/0.662.
+For example, one π0 stove checkpoint succeeds in 42% of
+simulator trials. Unaligned, Ctrl-World, and Full PDA es-
+timate 58%, 54%, and 50%, respectively, reducing over-
+estimation from 16 points for Unaligned to 8 points for
+Full PDA. Across the evaluated task–checkpoint pairs, the
+stronger linear and rank correlations extend the main-paper
+finding to both VLA backbones.
+Initial object-position shifts.
+The preceding comparison
+assesses differences between policies at standard place-
+ments.
+To test whether a world model also captures a
+change in performance for a fixed policy, we construct 100
+additional initial states and vary only the tabletop position
+of the target black bowl in two placement tasks. Bowl ori-
+entation, other objects, robot state, cameras, and instruction
+remain fixed. ID denotes new positions within the world-
+model post-training placement range; OOD positions fall
+outside it.
+In both tasks, OOD placements shift the target primarily
+in the negative x direction (Table 9). We define the sam-
+pling regions in advance from the source scene, position
+sampler, and initial-state pool; eligible targets are visible
+and reachable, and initial scenes are collision-free. Selec-
+tion is independent of policy success. We save the simulator
+state, scene XML, and initial images from both views. A
+fixed SFT policy runs once from each state in the simulator,
+Unaligned, and Full PDA, giving 300 closed-loop rollouts.
+Each rollout allows 240 control steps at 20 Hz, with 16 ac-
+tions per query. Simulator success requires meeting the task
+criterion within this horizon. Both world models use the
+same frozen reward classifier and precalibrated threshold.
+The two tasks respond differently to the shift (Table 10).
+Simulator success drops by 68 percentage points on Task 1;
+Unaligned predicts a 24-point drop and Full PDA a 60-point
+drop. On Task 2, the actual drop is 16 points; the two mod-
+els predict drops of 12 and 16 points. Averaged equally
+over tasks, Unaligned’s absolute error increases from 12
+points under ID placements to 28 under OOD placements.
+Full PDA’s error is 6 points under both conditions. Full
+PDA thus estimates both success rates and their sensitivity
+to placement more accurately in these two experiments.
+19
+
+
+[PDF page 20]
+Unaligned world model
+Ctrl-World
+Unaligned world model
+Ctrl-World
+Figure 8. Closed-loop policy evaluation for π0 (top) and π0.5 (bottom). Each point pairs a simulator success rate with the world-model
+estimate for the same task and checkpoint. Marker shapes identify tasks and colors identify world models. The dashed line denotes equal
+success rates. Each legend reports Pearson’s r and Spearman’s ρ over all task–checkpoint pairs in that panel.
+E.3. Reward Agreement during Optimization and
+Performance across Seeds
+Main-paper Figs. 5 and 6 compare policies trained in dif-
+ferent world models. For WAM, joint video and action up-
+dates raise mean simulator success across the three evalu-
+ated tasks from 53.3% for SFT to 90.0% for Full PDA RL.
+VLA results are reported by suite on Spatial, Object, and
+Goal. We examine whether rewards assigned during train-
+ing track actual action outcomes and whether final gains
+persist across independent training seeds.
+Simulator action replay.
+Appendix C.1 tests the classi-
+fier on simulator videos. During imagined RL, the classi-
+fier receives generated videos. To test whether the rewards
+assigned in imagination agree with outcomes of the same
+actions, we sample WAM at RL rounds 0, 25, and 50 on the
+ramekin-side bowl task using seed 42. Each method con-
+tributes 64 groups of eight trajectories per round, for 4,608
+trajectories overall. We record the policy’s actions in its
+20
+
+
+[PDF page 21]
+Table 9. Initial positions of the target bowl. Coordinates are in
+meters in the simulator scene frame. For Task 2 under ID place-
+ments, x is fixed and only y varies.
+Task
+Split
+x (m)
+y (m)
+States
+1
+ID
+[−0.19, −0.17]
+[0.31, 0.33]
+25
+1
+OOD
+[−0.28, −0.25]
+[0.30, 0.33]
+25
+2
+ID
+−0.075
+[−0.01, 0.01]
+25
+2
+OOD
+[−0.18, −0.14]
+[−0.015, 0.015]
+25
+world model, restore the simulator to the same initial state,
+and replay those actions. The native simulator label sup-
+plies the reference for macro-F1, averaged over the success
+and failure classes.
+Table 11 reports how closely the rewards that policies re-
+ceive during closed-loop training agree with simulator out-
+comes.
+At round 50, reward agreement reaches 86.17%
+macro-F1 for Full PDA and 80.33% for the Unaligned
+world model. Each score is computed on trajectories col-
+lected by the policy through interaction with its own world
+model.
+Independent training seeds.
+To test whether gains recur
+across training runs, we initialize both environments from
+the same WAM SFT policy and train with joint video and
+action updates using seeds 42, 1, and 2 on the two bowl-
+placement tasks. We evaluate each final policy in the simu-
+lator from the same 50 official test states per task using the
+native success criterion.
+Full PDA improves final simulator success in all six
+task–seed comparisons (Table 12).
+Mean gains are 15.3
+points for the ramekin-side bowl and 19.3 for the center
+bowl, with greater variation in the latter task. The direc-
+tion of the main-paper gain is consistent across independent
+runs on both tasks. Means and sample standard deviations
+are computed over training seeds.
+E.4. Contribution of Trajectory Alignment to Policy
+Performance
+Main-paper Table 2 and Appendix D.1 examine alignment
+during open-loop prediction. To test whether the same com-
+ponent improves the policies ultimately executed, we train
+policies in world models with alignment removed, with in-
+dependent chunk-wise alignment, and with joint alignment
+across chunks. All variants use the same task, initial Cos-
+mos 3 Edge WAM policy, and downstream update settings.
+This component ablation uses seed 42 and the same 50 offi-
+cial simulator test states per task.
+Relative to removing alignment, chunk-wise alignment
+improves success by 6 and 10 percentage points on the two
+tasks. Joint alignment yields a further four and seven suc-
+cessful placements over chunk-wise alignment. Full PDA
+improves over the no-alignment variant by 14 and 24 points
+(Table 13). Thus, the benefit of supervising consecutive
+chunks jointly extends from action-outcome prediction to
+actual simulator performance on these tasks. This compo-
+nent comparison uses seed 42; Table 12 compares Full PDA
+with Unaligned across seeds.
+E.5. Policy Execution on the Real Robot
+Main-paper Fig. 7 reports mean policy gains over four real-
+robot tasks. To show how those gains are distributed, we
+evaluate the initial SFT policy, the policy optimized in the
+Unaligned world model, and the policy optimized in Full
+PDA on the same platform and at the same predefined place-
+ments.
+Platform and training data.
+All three policies use the
+Cosmos 3 Edge Unified WAM on the AgileX Cobot Magic
+dual-arm platform. A fixed RGB camera is mounted be-
+tween the arms above the workspace (Fig. 9). We collect
+two teleoperated demonstrations at each of five placements
+per task for WAM policy SFT, yielding ten demonstrations
+per task and 40 overall. We then run each task’s SFT pol-
+icy 16 times per placement, yielding 80 interaction trajec-
+tories per task and 320 overall. The Unaligned and PDA
+world models for a task use the same 80 trajectories. Ap-
+pendix C.1 specifies the training, calibration, and test splits
+for its reward classifier.
+Execution protocol.
+All three policies use the same five
+predefined placements within each task. An operator re-
+stores the objects and resets the arms before each trial; the
+policy then acts autonomously. Ten trials per policy and
+placement yield 50 trials per policy and task, or 600 phys-
+ical executions across the three policies and four tasks. No
+emergency stops or equipment failures occurred.
+The criteria in Table 14 require the completed task state.
+Each physical execution contributes one binary outcome.
+Task success is the total across the five placements divided
+by 50, and the overall rate gives equal weight to all four
+tasks.
+Full PDA RL achieves the highest observed success rate
+on each task (Table 15).
+Mean success reaches 51.0%,
+a gain of 20 percentage points over SFT (31.0%) and 12
+points over Unaligned RL (39.0%). The largest improve-
+ment is on pen grasping: Full PDA RL succeeds in 30 of
+50 trials, compared with 20 for Unaligned RL. A Cochran–
+Mantel–Haenszel test stratified by task compares Full PDA
+RL with Unaligned RL (102/200 vs. 78/200 successes, p =
+0.016) and with SFT (102/200 vs. 62/200, p < 10−4).
+Figure 10 shows how the completion criteria appear in
+practice, from releasing the upright bottle to seating the test
+tube in its designated slot. The trial counts establish that the
+mean improvement in main-paper Fig. 7 extends across all
+21
+
+
+[PDF page 22]
+Table 10. Policy evaluation under initial object-position shifts. Each row uses the same 25 initial states across environments. Absolute
+error is measured against the simulator success rate in percentage points (pp).
+Simulator
+Estimated success rate
+Absolute error (pp)
+Task
+Split
+Successes/trials
+Success rate
+Unaligned
+Full PDA
+Unaligned
+Full PDA
+1
+ID
+17/25
+68%
+60%
+64%
+8
+4
+1
+OOD
+0/25
+0%
+36%
+4%
+36
+4
+2
+ID
+21/25
+84%
+100%
+92%
+16
+8
+2
+OOD
+17/25
+68%
+88%
+76%
+20
+8
+Table 11.
+Reward agreement during RL. Trajectory-level
+macro-F1 (%) against simulator action replay. Each entry uses
+512 trajectories.
+RL round
+Unaligned
+Ctrl-World
+Full PDA
+0
+63.36
+64.52
+69.99
+25
+68.41
+69.42
+73.18
+50
+80.33
+80.52
+86.17
+Figure 9.
+Real-robot platform and camera setup.
+A fixed
+RGB camera is mounted between the two robot arms above the
+workspace.
+four tasks when evaluated by actual task completion at the
+five predefined placements.
+References
+[1] Niket Agarwal, Arslan Ali, Maciej Bala, Yogesh Balaji,
+Erik Barker, Tiffany Cai, Prithvijit Chattopadhyay, Yongxin
+Chen, Yin Cui, Yifan Ding, Daniel Dworakowski, Jiaojiao
+Fan, Michele Fenzi, Francesco Ferroni, Sanja Fidler, Dieter
+Fox, Songwei Ge, Yunhao Ge, Jinwei Gu, Siddharth Guru-
+rani, Ethan He, Jiahui Huang, Jacob Huffman, Pooya Jan-
+naty, Jingyi Jin, Seung Wook Kim, Gergely Kl´ar, Grace Lam,
+Shiyi Lan, Laura Leal-Taixe, Anqi Li, Zhaoshuo Li, Chen-
+Hsuan Lin, Tsung-Yi Lin, Huan Ling, Ming-Yu Liu, Xian
+Liu, Alice Luo, Qianli Ma, Hanzi Mao, Kaichun Mo, Ar-
+salan Mousavian, Seungjun Nah, Sriharsha Niverty, David
+Page, Despoina Paschalidou, Zeeshan Patel, Lindsey Pavao,
+Morteza Ramezanali, Fitsum Reda, Xiaowei Ren, Vasanth
+Rao Naik Sabavat, Ed Schmerling, Stella Shi, Bartosz Ste-
+faniak, Shitao Tang, Lyne Tchapmi, Przemek Tredak, Wei-
+Cheng Tseng, Jibin Varghese, Hao Wang, Haoxiang Wang,
+Heng Wang, Ting-Chun Wang, Fangyin Wei, Xinyue Wei,
+Jay Zhangjie Wu, Jiashu Xu, Wei Yang, Yen-Chen Lin, Xi-
+aohui Zeng, Yu Zeng, Jing Zhang, Qinsheng Zhang, Yuxuan
+Zhang, Qingqing Zhao, and Artur Zolkowski. Cosmos world
+foundation model platform for physical AI. arXiv preprint
+arXiv:2501.03575, 2025. 1
+[2] N. Agarwal, A. Ali, J. Allen, M. Antolini, A. Aubame, A.
+Azzolini, et al. Cosmos 3: Omnimodal world models for
+physical AI. arXiv preprint arXiv:2606.02800, 2026. 3, 7
+[3] Martin Arjovsky, Soumith Chintala, and L´eon Bottou.
+Wasserstein GAN. arXiv preprint arXiv:1701.07875, 2017.
+13
+[4] Martin Arjovsky, Soumith Chintala, and L´eon Bottou.
+Wasserstein generative adversarial networks.
+In Interna-
+tional Conference on Machine Learning, 2017. 2, 4
+[5] Mido Assran, Adrien Bardes, David Fan, Quentin Garrido,
+Russell Howes, Mojtaba Komeili, Matthew Muckley, Am-
+mar Rizvi, Claire Roberts, Koustuv Sinha, Artem Zholus,
+Sergio Arnaud, Abha Gejji, Ada Martin, Francois Robert
+Hogan, Daniel Dugas, Piotr Bojanowski, Vasil Khalidov,
+Patrick Labatut, Francisco Massa, Marc Szafraniec, Kapil
+Krishnakumar, Yong Li, Xiaodong Ma, Sarath Chandar,
+Franziska Meier, Yann LeCun, Michael Rabbat, and Nico-
+las Ballas.
+V-JEPA 2: Self-supervised video models en-
+able understanding, prediction and planning. arXiv preprint
+arXiv:2506.09985, 2025. 1, 2, 3, 4, 11, 13
+[6] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, Lachy Groom,
+Karol Hausman, Brian Ichter, et al. π0: A vision-language-
+action flow model for general robot control. arXiv preprint
+arXiv:2410.24164, 2024. 7
+[7] Kevin Black, Michael Janner, Yilun Du, Ilya Kostrikov, and
+Sergey Levine.
+Training diffusion models with reinforce-
+ment learning.
+In International Conference on Learning
+Representations (ICLR), 2024. 2
+[8] Tim Brooks, Bill Peebles, Connor Holmes, Will DePue,
+Yufei Guo, Li Jing, David Schnurr, Joe Taylor, Troy Luh-
+man, Eric Luhman, Clarence Ng, Ricky Wang, and Aditya
+22
+
+
+[PDF page 23]
+Table 12. Final simulator success across independent RL seeds. Seed columns give successes out of 50 trials and the corresponding
+success rate. Means weight the three seeds equally. SD is the sample standard deviation in percentage points, and s2 is the sample variance
+in squared percentage points.
+Training seed
+Across seeds
+RL world model
+42
+1
+2
+Mean (%) ± SD
+s2
+Place Ramekin-Side Bowl on Plate
+Unaligned
+36/50 (72%)
+38/50 (76%)
+35/50 (70%)
+72.7 ± 3.1
+9.33
+Full PDA
+44/50 (88%)
+45/50 (90%)
+43/50 (86%)
+88.0 ± 2.0
+4.00
+Place Center Bowl on Plate
+Unaligned
+37/50 (74%)
+39/50 (78%)
+40/50 (80%)
+77.3 ± 3.1
+9.33
+Full PDA
+50/50 (100%)
+49/50 (98%)
+46/50 (92%)
+96.7 ± 4.2
+17.33
+Table 13. Effect of world-model alignment on final policy success. Each entry gives simulator successes out of 50 trials and the
+corresponding success rate. All RL results use training seed 42. SFT denotes the initial policy before RL.
+Policy or RL training environment
+Place Ramekin-Side Bowl on Plate
+Place Center Bowl on Plate
+SFT policy
+21/50 (42%)
+37/50 (74%)
+Unaligned world model
+36/50 (72%)
+37/50 (74%)
+w/o Trajectory Alignment
+37/50 (74%)
+38/50 (76%)
+w/ Chunk-wise Alignment
+40/50 (80%)
+43/50 (86%)
+Full PDA
+44/50 (88%)
+50/50 (100%)
+Table 14. Success criteria for real-robot evaluation. The final column gives examples of unsuccessful trials that reach an intermediate
+task state.
+Task
+Success criterion
+Example failure
+Bottle righting
+The robot rights a bottle lying on its side. After the
+gripper withdraws, the bottle remains upright on its
+base.
+The bottle stands briefly while supported by
+the gripper but falls when the gripper with-
+draws.
+Pen grasping
+The robot picks up the pen from the table and places
+it in the designated container. The pen remains in-
+side after the gripper releases it and withdraws.
+The robot lifts the pen but drops it during
+transport, or the pen lands outside the con-
+tainer after release.
+Cup stacking
+Two cups form the base of a three-cup pyramid and
+jointly support the top cup. The pyramid remains
+stable after the gripper withdraws.
+The top cup leans against only one base cup or
+slips off after release.
+Test-tube insertion
+The robot inserts the test tube into the designated
+slot in the rack. The tube remains in that slot after
+release.
+The tube tip only touches the slot opening, the
+tube rests against the rack, or the tube enters a
+different slot.
+Ramesh. Video generation models as world simulators. Ope-
+nAI technical report, 2024. 1
+[9] Jannis Chemseddine, Paul Hagemann, Gabriele Steidl, and
+Christian Wald. Conditional Wasserstein distances with ap-
+plications in Bayesian OT flow matching. Journal of Ma-
+chine Learning Research, 26(141):1–47, 2025. 2, 4
+[10] Sixiang Chen, Jiaming Liu, Jixian Wu, Yichen Guo, Tinghao
+Wang, QR Li, Siyuan Qian, Peterson Co, Hao Chen, Jiajun
+Cao, Zhoujian Li, Lingfei Zhai, Jian Tang, and Shanghang
+Zhang. Do robotic world models really follow actions? diag-
+nosing and aligning action-conditioned generation for policy
+learning. arXiv preprint arXiv:2608.24885, 2026. 3
+[11] Justin Cui, Jie Wu, Ming Li, Tao Yang, Xiaojie Li, Rui
+Wang, Andrew Bai, Yuanhao Ban, and Cho-Jui Hsieh. Self-
+Forcing++: Towards minute-scale high-quality video gener-
+ation. In International Conference on Learning Representa-
+tions (ICLR), 2026. 3
+[12] Jiahua Dong,
+Anurag Bagchi,
+Yash Jangir,
+Muham-
+23
+
+
+[PDF page 24]
+Table 15. Real-robot policy success by task. Each task entry gives successes out of 50 trials and the corresponding success rate. The final
+row gives the equal-weight mean of the four task success rates.
+Task
+SFT
+Unaligned RL
+Full PDA RL
+Bottle righting
+17/50 (34%)
+21/50 (42%)
+25/50 (50%)
+Pen grasping
+13/50 (26%)
+20/50 (40%)
+30/50 (60%)
+Cup stacking
+17/50 (34%)
+19/50 (38%)
+24/50 (48%)
+Test-tube insertion
+15/50 (30%)
+18/50 (36%)
+23/50 (46%)
+Mean success rate
+31.0%
+39.0%
+51.0%
+Figure 10. Representative executions of the four real-robot tasks. Frames progress from left to right. From top to bottom, the robot
+rights a bottle and releases it upright, picks up a pen and places it in the designated container, stacks three cups into a stable pyramid, and
+inserts a test tube into the designated rack slot.
+mad Zubair Irshad, Sergey Zakharov, Martial Hebert,
+Homanga Bharadhwaj, Yu-Xiong Wang, Vitor Campag-
+nolo Guizilini, and Pavel Tokmakov.
+What 30,000 hours
+of ego-centric video does not teach.
+arXiv preprint
+arXiv:2610.12464, 2026. 1
+[13] Yilun Du, Sherry Yang, Pete Florence, Fei Xia, Ayzaan
+Wahid, Brian Ichter, Pierre Sermanet, Tianhe Yu, Pieter
+Abbeel, Joshua B. Tenenbaum, Leslie Kaelbling, Andy
+Zeng, and Jonathan Tompson.
+Video language planning.
+In International Conference on Learning Representations,
+2024. 2
+[14] Shenyuan
+Gao,
+William
+Liang,
+Kaiyuan
+Zheng,
+Ayaan Naveed Malik, Seonghyeon Ye, Sihyun Yu, Wei-
+Cheng Tseng, Yuzhu Dong, Kaichun Mo, Chen-Hsuan
+Lin, Jiannan Xiang, Yuqi Xie, Ruijie Zheng, Dantong Niu,
+Pooya Jannaty, Jinwei Gu, Jun Zhang, Jitendra Malik,
+Pieter Abbeel, Ming-Yu Liu, Yuke Zhu, Joel Jang, and
+Linxi Fan.
+DreamDojo: A generalist robot world model
+from large-scale human videos.
+In Proceedings of the
+International Conference on Machine Learning (ICML),
+pages 33340–33366, 2026. 3
+[15] Ishaan Gulrajani, Faruk Ahmed, Martin Arjovsky, Vincent
+Dumoulin, and Aaron Courville.
+Improved training of
+Wasserstein GANs. In Advances in Neural Information Pro-
+cessing Systems, 2017. 13
+[16] Ishaan Gulrajani, Faruk Ahmed, Martin Arjovsky, Vincent
+24
+
+
+[PDF page 25]
+Dumoulin, and Aaron Courville.
+Improved training of
+Wasserstein GANs. In Advances in Neural Information Pro-
+cessing Systems, 2017. 4
+[17] Yanjiang Guo, Lucy Xiaoyang Shi, Jianyu Chen, and
+Chelsea Finn.
+Ctrl-World:
+A Controllable Generative
+World Model for Robot Manipulation.
+arXiv preprint
+arXiv:2510.10125, 2025. 11
+[18] Yanjiang Guo, Lucy Xiaoyang Shi, Jianyu Chen, and
+Chelsea Finn. Ctrl-World: A controllable generative world
+model for robot manipulation. In International Conference
+on Learning Representations, 2026. 1, 2, 3
+[19] David Ha and J¨urgen Schmidhuber. World models. arXiv
+preprint arXiv:1803.10122, 2018. 1
+[20] Danijar Hafner, Jurgis Pasukonis, Jimmy Ba, and Timothy
+Lillicrap.
+Mastering diverse control tasks through world
+models. Nature, 640:647–653, 2025. 1
+[21] Nicklas Hansen, Hao Su, and Xiaolong Wang. TD-MPC2:
+Scalable, robust world models for continuous control. In In-
+ternational Conference on Learning Representations (ICLR),
+2024. 3
+[22] Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising dif-
+fusion probabilistic models. In Advances in Neural Informa-
+tion Processing Systems, 2020. 1
+[23] Xun Huang, Zhengqi Li, Guande He, Mingyuan Zhou, and
+Eli Shechtman. Self forcing: Bridging the train-test gap in
+autoregressive video diffusion. In Advances in Neural Infor-
+mation Processing Systems, 2025. 2, 3, 11
+[24] Ze Huang, Jiahui Zhang, Hairuo Liu, Chenxi Zhang, Ran
+Cheng, and Li Zhang. Learning transferable dynamics pri-
+ors from action to world modeling. In Proceedings of the
+European Conference on Computer Vision (ECCV), 2026. 3
+[25] Joel Jang, Seonghyeon Ye, Zongyu Lin, Jiannan Xiang, Jo-
+han Bjorck, Yu Fang, Fengyuan Hu, Spencer Huang, Kaushil
+Kundalia, Yen-Chen Lin, Lo¨ıc Magne, Ajay Mandlekar,
+Avnish Narayan, You Liang Tan, Guanzhi Wang, Jing Wang,
+Qi Wang, Yinzhen Xu, Xiaohui Zeng, Kaiyuan Zheng, Rui-
+jie Zheng, Ming-Yu Liu, Luke Zettlemoyer, Dieter Fox, Jan
+Kautz, Scott Reed, Yuke Zhu, and Linxi Fan. DreamGen:
+Unlocking generalization in robot learning through video
+world models.
+In Proceedings of the 9th Conference on
+Robot Learning, pages 5170–5194, 2025. 2
+[26] Zhennan Jiang, Shangqing Zhou, Yutong Jiang, Zefang
+Huang, Mingjie Wei, Yuhui Chen, Tianxing Zhou, Zhen
+Guo, Hao Lin, Quanlu Zhang, Yu Wang, Haoran Li, Chao
+Yu, and Dongbin Zhao. WoVR: World models as reliable
+simulators for post-training VLA policies with RL. arXiv
+preprint arXiv:2602.13977, 2026. 1, 11
+[27] Shanchuan Lin, Xin Xia, Yuxi Ren, Ceyuan Yang, Xuefeng
+Xiao, and Lu Jiang. Diffusion adversarial post-training for
+one-step video generation. In International Conference on
+Machine Learning, 2025. 3, 11
+[28] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxi-
+milian Nickel, and Matt Le. Flow matching for generative
+modeling. In International Conference on Learning Repre-
+sentations, 2023. 1, 3, 12
+[29] Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu,
+Yuke Zhu, and Peter Stone. LIBERO: Benchmarking knowl-
+edge transfer for lifelong robot learning. In Advances in Neu-
+ral Information Processing Systems, 2023. 2
+[30] Jie Liu, Gongye Liu, Jiajun Liang, Yangguang Li, Jiaheng
+Liu, Xintao Wang, Pengfei Wan, Di Zhang, and Wanli
+Ouyang. Flow-GRPO: Training flow matching models via
+online RL. In Advances in Neural Information Processing
+Systems, 2025. 2, 5, 14
+[31] Jie Liu, Gongye Liu, Jiajun Liang, Ziyang Yuan, Xiaokun
+Liu, Mingwu Zheng, Xiele Wu, Qiulin Wang, Menghan Xia,
+Xintao Wang, Xiaohong Liu, Fei Yang, Pengfei Wan, Di
+Zhang, Kun Gai, Yujiu Yang, and Wanli Ouyang. Improv-
+ing video generation with human feedback. In Advances in
+Neural Information Processing Systems, 2025. 3
+[32] Kunhao Liu, Wenbo Hu, Jiale Xu, Ying Shan, and Shijian
+Lu. Rolling forcing: Autoregressive long video diffusion in
+real time. In International Conference on Learning Repre-
+sentations (ICLR), 2026. 3
+[33] Romy Mi Luo, Yujia Chen, Alex Dimakis, Kristen Grauman,
+Wen-Sheng Chu, and Du Tran. Predictive structure improves
+video diffusion dynamics. In European Conference on Com-
+puter Vision, 2026. 3, 11
+[34] Saman Motamed, Laura Culp, Kevin Swersky, Priyank Jaini,
+and Robert Geirhos. Do generative video models understand
+physical principles? In Proceedings of the IEEE/CVF Winter
+Conference on Applications of Computer Vision, pages 948–
+958, 2026. 1
+[35] NVIDIA. Cosmos 3 model reference. Official model docu-
+mentation, 2026. Last updated October 30, 2026. 12
+[36] Jack Parker-Holder and Shlomi Fruchter. Genie 3: A new
+frontier for world models. Google DeepMind blog, 2025. 1
+[37] Physical Intelligence, Kevin Black, Noah Brown, James
+Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, Manuel Y. Gal-
+liker, Dibya Ghosh, Lachy Groom, Karol Hausman, Brian
+Ichter, Szymon Jakubczak, Tim Jones, Liyiming Ke, Devin
+LeBlanc, Sergey Levine, Adrian Li-Bell, Mohith Mothukuri,
+Suraj Nair, Karl Pertsch, Allen Z. Ren, Lucy Xiaoyang Shi,
+Laura Smith, Jost Tobias Springenberg, Kyle Stachowicz,
+James Tanner, Quan Vuong, Homer Walke, Anna Walling,
+Haohuan Wang, Lili Yu, and Ury Zhilinsky.
+π0.5:
+A
+vision-language-action model with open-world generaliza-
+tion. arXiv preprint arXiv:2504.16054, 2025. 7
+[38] Julian Quevedo, Ansh Kumar Sharma, Yixiang Sun, Varad
+Suryavanshi, Percy Liang, and Sherry Yang.
+WorldGym:
+World Model as An Environment for Policy Evaluation.
+arXiv preprint arXiv:2506.00613, 2025. 11
+[39] Julian Quevedo, Ansh Kumar Sharma, Yixiang Sun, Varad
+Suryavanshi, Percy Liang, and Sherry Yang.
+WorldGym:
+World model as an environment for policy evaluation. In In-
+ternational Conference on Learning Representations (ICLR),
+2026. 3
+[40] Marc Rigter, Tarun Gupta, Agrin Hilmkil, and Chao Ma.
+AVID: Adapting video diffusion models to world models.
+arXiv preprint arXiv:2410.12822, 2024. 2
+[41] Axel Sauer, Dominik Lorenz, Andreas Blattmann, and Robin
+Rombach. Adversarial diffusion distillation. In European
+Conference on Computer Vision, 2024. 3
+25
+
+
+[PDF page 26]
+[42] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li,
+Y. Wu, and Daya Guo. DeepSeekMath: Pushing the limits
+of mathematical reasoning in open language models. arXiv
+preprint arXiv:2402.03300, 2024. 5, 14
+[43] Team Wan, Ang Wang, Baole Ai, Bin Wen, Chaojie Mao,
+Chen-Wei Xie, Di Chen, Feiwu Yu, et al. Wan: Open and ad-
+vanced large-scale video generative models. arXiv preprint
+arXiv:2503.20314, 2025. 1
+[44] Zhan Tong, Yibing Song, Jue Wang, and Limin Wang.
+VideoMAE: Masked autoencoders are data-efficient learners
+for self-supervised video pre-training. In Advances in Neural
+Information Processing Systems, 2022. 7, 14
+[45] Jialong Wu, Shaofeng Yin, Ningya Feng, Xu He, Dong Li,
+Jianye Hao, and Mingsheng Long. iVideoGPT: Interactive
+VideoGPTs are scalable world models. In Advances in Neu-
+ral Information Processing Systems, 2024. 2, 11
+[46] Jialong Wu, Shaofeng Yin, Ningya Feng, and Mingsheng
+Long. RLVR-World: Training world models with reinforce-
+ment learning. In Advances in Neural Information Process-
+ing Systems, 2025. 1, 2, 3, 11
+[47] Zhexiao Xiong, Yizhi Song, Liu He, Wei Xiong, Yu Yuan,
+Feng Qiao, and Nathan Jacobs. PhysAlign: Physics-coherent
+image-to-video generation through feature and 3D represen-
+tation alignment. arXiv preprint arXiv:2603.13770, 2026. 3
+[48] Sherry Yang, Yilun Du, Kamyar Ghasemipour, Jonathan
+Tompson, Leslie Kaelbling, Dale Schuurmans, and Pieter
+Abbeel. Learning interactive real-world simulators. In In-
+ternational Conference on Learning Representations, 2024.
+1, 2
+[49] Yang Ye, Tianyu He, Shuo Yang, and Jiang Bian. Reinforce-
+ment learning with inverse rewards for world model post-
+training. arXiv preprint arXiv:2509.23958, 2025. 2, 3, 11
+[50] Tianwei Yin, Qiang Zhang, Richard Zhang, William T. Free-
+man, Fredo Durand, Eli Shechtman, and Xun Huang. From
+slow bidirectional to fast autoregressive video diffusion mod-
+els. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 22963–
+22974, 2025. 2, 3
+[51] Jianhao Yuan, Xiaofeng Zhang, Felix Friedrich, Nicolas
+Beltran-Velez, Melissa Hall, Reyhane Askari-Hemmat, Xi-
+aochuang Han, Nicolas Ballas, Michal Drozdzal, and Adri-
+ana Romero-Soriano. Inference-time physics alignment of
+video generative models with latent world models. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition, pages 16118–16129, 2026. 3
+[52] Ruicheng Zhang, Mingyang Zhang, Jun Zhou, Xiaofan Liu,
+Zunnan Xu, Zhizhou Zhong, Puxin Yan, Haocheng Luo,
+and Xiu Li. MIND-V: Hierarchical world model for long-
+horizon robotic manipulation with RL-based physical align-
+ment. arXiv preprint arXiv:2512.06628, 2025. 3, 11
+[53] Xiangdong Zhang, Jiaqi Liao, Shaofeng Zhang, Fanqing
+Meng, Xiangpeng Wan, Junchi Yan, and Yu Cheng. Vide-
+oREPA: Learning physics for video generation through re-
+lational alignment with foundation models. arXiv preprint
+arXiv:2505.23656, 2025. 3, 11
+[54] Gaoyue Zhou, Hengkai Pan, Yann LeCun, and Lerrel Pinto.
+DINO-WM: World models on pre-trained visual features en-
+able zero-shot planning. In Proceedings of the International
+Conference on Machine Learning (ICML), pages 79115–
+79135, 2025. 3
+[55] Fangqi Zhu, Hongtao Wu, Song Guo, Yuxiao Liu, Chilam
+Cheang, and Tao Kong.
+IRASim: A fine-grained world
+model for robot manipulation.
+In Proceedings of the
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 9834–9844, 2025. 1
+[56] Fangqi Zhu, Zhengyang Yan, Zicong Hong, Quanxin Shou,
+Xiao Ma, and Song Guo. WMPO: World model-based policy
+optimization for vision-language-action models. In Interna-
+tional Conference on Learning Representations, 2026. 1, 11
+26
