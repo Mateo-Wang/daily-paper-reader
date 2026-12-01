@@ -1,0 +1,1496 @@
+
+[PDF page 1]
+1
+Deploying Embodied Model with Online Residual Imitation
+Qi Guo1, Entong Dong1, Wenshuo Gou1, Tong Yang12, Jie Tang2
+Abstract—This paper proposes a new paradigm for online
+residual imitation learning that aims to reduce the burden of
+deployment-side adaptation, thereby enabling the deployment of
+larger-scale pretrained action models for which per-site retrain-
+ing is impractical. This contrasts with the conventional pipeline
+which separates training, deployment, and retraining into distinct
+stages. The main difficulty to achieving residual imitation learning
+has been recognised as the causal confusion problem: A residual
+module often degenerates into an independent behaviour clone
+that cancels the base model. It is shown in this paper that the
+solution is pretty simple: Do not feed the base model’s action
+to the residual head. The advantages it takes are significant: no
+access to the base model’s internals, no reward function design,
+and no separate retraining phase, with improvements taking
+effect within hours whilst the operator continues correcting. This
+paradigm applies to all kinds of action models, including vision-
+language-action (VLA) models, world action models (WAMs),
+and non-fine-tunable black-box foundation models with embodied
+capabilities. Simulated experiments on selected LIBERO-Plus
+and BEHAVIOR-1K tasks show that all three classes of action
+models benefit from the proposed paradigm, with success rates
+rising by 19 to 36 percentage points, and GPT-6 Astra reaching
+99.6% on LIBERO-Plus with prompt engineering alone. A
+real-world socket-insertion task further validates the paradigm,
+raising the success rate of π0.5 from 10.0% to 53.3% with
+two hours of human data, outperforming HG-DAgger and HIL-
+SERL. Moreover, the paradigm has been applied to public real-
+world embodied challenges, the LeHome folding challenge and
+the EBiM manipulation challenge, winning first place in both.
+I. INTRODUCTION
+Ask a robot to assemble a part on a factory line, pack a box
+in a warehouse, or tidy a kitchen at home, and today’s action
+models, built atop large language models [1], can already carry
+out most of the tasks in an end-to-end fashion: reaching, grasp-
+ing, and carrying. Yet the final step of physical contact with
+the world, when millimetres or degrees decide the outcome,
+is precisely where they fail to fulfil the tasks [2]: a connector
+may land just to one side of its socket, or a gripper may close
+a moment too soon and let the object slip free. Embodied
+tasks exhibit a wide spectrum of precision requirements, and
+even within a single task different subprocesses may demand
+different levels of manipulation precision. In a peg-in-hole
+task, for instance, only the aligning phase requires far higher
+precision than other time steps. However, this variation in
+precision demand is never taken into account during training.
+The embodied capabilities that a foundation model acquires
+during pre-training (prior to domain-specific fine-tuning) can
+be viewed as arising from maximum likelihood estimation over
+the empirical distribution of the pre-training dataset. Such an
+objective rewards capturing the broad motion pattern across
+Corresponding author: Tong Yang (tong.yang@z.ai)
+1 Z-Lab, Z.AI
+2 Department of Computer Science and Technology, Tsinghua University
+Ours
+online residual
+imitation
+HIL-SERL, RLIF, RL-100
+RPL, ResiP,
+Policy Decorator
+HG-DAgger,
+Sirius, IWR
+RL Token, HiL-ResRL, test-time adapt.
+TRANSIC, CR-DAgger
+Online, on site
+improves within hours, during deployment
+Imitation from humans
+supervised by takeovers, no reward design
+Frozen base
+any base model,
+any scale
+Fig. 1.
+Positioning of the proposed paradigm. Each axis is one property
+that a deployment-side adaptation algorithm should satisfy: online, on site, so
+that a correction takes effect within hours whilst the operator keeps correcting;
+imitation from humans, so that no reward need be designed; and frozen base, so
+that any base model at any scale is compatible. Existing methods lie on a single
+axis or on a plane spanned by two axes, satisfying at most two of the three
+properties. The corner that combines online updates with human supervision
+but lacks a pre-trained base is empty (∅), because updating the full model
+online is too slow to take effect on site, and a small model trained from scratch
+cannot carry a language-conditioned manipulation task. The corner where all
+three hold has also remained empty, because feeding the base action to the
+residual module as input causes causal confusion. Removing it is what makes
+online residual imitation realisable, and this is the aim of this work.
+generalised scenes, not being precisely accurate in any one of
+them. This opens a large gap in the amount of data required
+to move a general policy, within one specialised requirement,
+from producing the right directional trend of motion to actually
+meeting the precision requirement at the point where precision
+matters most. For a well-pretrained model, a handful of
+samples or even in-context learning suffices to produce the
+correct motion trend, whereas fine-tuning on far more data
+still does not guarantee that the output meets the precision
+requirement. Moreover, spending large amounts of training
+data to chase the point of highest precision in a specialised
+task in fact causes a markable drop in generalisation at actual
+deployment. This is a painful dilemma rooted in the training
+mechanism itself (minimising maximum-likelihood error on a
+given dataset), which cannot be systematically resolved except
+by strengthening the base model’s capability. Precision is the
+most conspicuous shortfall, but not the only one: lighting that
+differs from training, a slightly moved camera, or an object
+added to or removed from the scene can likewise make an
+otherwise competent policy fall short on site.
+On the other hand, there is a logical inversion between
+the offline training pipeline and such shortfalls, which only
+arXiv:2611.40852v1  [cs.RO]  30 Nov 2026
+
+
+[PDF page 2]
+2
+manifest, together with their error feedback, at deployment.
+They can only be improved through training, yet they tend
+to surface only on site. Training-side data and evaluation can
+rarely cover every scene actually encountered on site, so the
+shortfall becomes apparent only once the system is genuinely
+deployed. Every current framework therefore consists of a
+tight coupling between the training side and the deployment
+side: once a problem is discovered at deployment, data must
+be collected and the system taken back to the training side
+for retraining, whether by fine-tuning on freshly collected
+demonstrations [3] [4] [5] or by merging operator takeovers
+into the training set [6] [7] [8]. This retrain-and-redeploy cycle
+in practice slows the development pace on both sides. It is
+therefore believed that the only reasonable approach is to sep-
+arate general-purpose generalisation ability from task-specific
+needs: Without touching the model’s general capability, one
+waits until the error is actually observed on site at deployment
+and only then design a small, local correction module. This
+practice learns a correction online and on site, on top of a
+policy that is already deployed and whose weights no longer
+change. We call this practice deployment-side adaptation.
+Compared with the residual learning paradigm built on
+reinforcement learning (RL) [9] [10] [11] which has so far
+dominated deployment-side correction, learning the residual
+by imitating the operator spares two costs at once: exploration
+on real hardware with the risk and the personnel it ties
+up, and a reward function that is task-specific and hardest
+to specify precisely where contact is fine. Imitation-based
+residual learning does exist [12] [13], but it is trained of-
+fline and therefore forgoes what online learning offers: no
+separate training-deployment cycle, and improvements that
+are perceivable immediately. Test-time and deployment-time
+adaptation [14] [15] [16] are online, but their correction signal
+comes from the policy’s own perception. Systematic errors,
+at fine contact or under a shifted scene, are precisely what
+the policy cannot perceive and what an on-site operator must
+point out instead. That said, one might have expected an
+online residual head supervised by the difference between the
+operator’s action and the base’s action to have closed this gap
+long ago. Prior work [6] [7] [17] has moved in this direction,
+yet one natural design choice, feeding the base action to the
+residual head as an input, carries a defect that explains why
+online residual imitation has not materialised.
+The main observation of this paper is intuitive. Suppose
+the residual head receives both the base action and the ob-
+servations, and is supervised by the difference between the
+operator’s action and the base action. The reason for the
+intervention is hidden in the observations, perhaps the operator
+sees that the peg is about to be inserted off-centre, whereas
+the base action is an explicit signal, so the head learns to
+correct the base action because of the base action rather than
+because of that hidden reason. This is causal confusion in
+imitation learning [18] [19] [20]. The paradigm proposed in
+this paper therefore excludes the base action from the input
+of the residual head, and this single choice is what allows
+the three properties in Fig. 1 to hold at once. It learns from
+the operator’s takeovers by imitation, so no reward needs
+designing. It learns online whilst the operator continues to
+correct, so the improvement is observable on site within hours.
+It leaves the base model untouched, so any base at any scale
+is compatible. This paradigm is not limited to adding an
+independent residual module: For a foundation model that can
+only be called through its interface, writing the takeover signal
+into its context brings the same kind of improvement.
+The novel contributions of this paper are listed as follows:
+1) The first solution to imitation-based online residual
+learning.
+Eliminating this causal confusion failure
+mode opens up a new avenue for imitation learning of
+the human-demonstration residual at the deployment site
+without degraded performance.
+2) An integrated human-in-the-loop framework for
+deployment-side adaptation.
+The practical merit of
+this framework is its rapid and observable learning
+progress. Being applicable to both VLA and WAM, it
+allows human operators to monitor policy improvement
+and issue updated corrections when needed. An imple-
+mentation that applies the proposed paradigm to non-
+fine-tunable LLMs is also provided.
+3) Championship-level performance in the real world.
+Extensive simulated and realistic benchmarking results
+demonstrate the state-of-the-art performance of the pro-
+posed algorithm. In particular, the end-to-end framework
+has been deployed in the EBiM competition [21] and the
+LeHome competition [22]1, winning first place.
+The remainder of this paper is organised as follows.
+Section II reviews existing literature. Section III formu-
+lates the problem definition. Section IV details the proposed
+deployment-side adaptation paradigm. The online training of
+the whole framework is presented in Section V. The appli-
+cation of the residual updating idea on foundation models
+is discussed in Section VI. Extensive simulated and realistic
+experiments in Section VII evaluates the practical efficiency of
+the proposed algorithm, with final conclusive findings gathered
+in Section VIII.
+II. RELATED WORKS
+A. Residual Correction
+Superimposing a learned correction on a fixed controller
+dates back to feedback error learning [23] in 1988. Given a
+policy model or a controller, residual policy learning [24] [25]
+adds a residual network on top of it. Among them, [24] zero-
+initialises the residual network so that the composite system
+coincides with the base at the start of training. Almost all
+residual models are trained by reinforcement learning (RL).
+RL Token [10] incorporates L2 loss to restrict the deviation
+of the actual output from the model’s original output. Policy
+Decorator [9] sets an upper bound on the magnitude of the
+residual output. ResiP [26] adopts closed-loop corrections to
+the action chunks of a diffusion policy [27] executed open-
+loop. Residual off-policy RL [28] trains the residual with
+an off-policy critic. Self-Correcting VLA [29] constructs a
+dense reward based on predictions of future states and task
+1This is achieved together with the team in China Merchants Lion Rock AI
+Lab.
+
+
+[PDF page 3]
+3
+progress. Closest to our setting is HiL-ResRL [11], which
+trains a residual on the output actions of a VLA with human-
+in-the-loop RL. However, its reward signal is hard to design,
+and real-robot exploration remains costly to be realised in the
+real world.
+Another line of work adds no residual and updates the
+policy itself directly. Q-VGM [30] turns critic gradients into a
+velocity-matching target for the action expert. RL-100 [31]
+post-trains diffusion policies with real-robot reinforcement
+learning. SOP [32] proposes grouped online co-learning of
+multiple robots. The RECAP strategy [33] feeds deployment-
+time expert interventions, demonstrations and on-policy data
+together into advantage-conditioned RL over the whole VLA.
+In summary, training a residual module with reinforcement
+learning has proven a valid strategy, despite its heavy burden
+of reward design. This is in contrast to the paradigm to be
+proposed in this work, which is imitation-based and involves
+no reward design.
+B. Human Intervention as a Learning Signal
+Treating human takeovers as a learning signal is an estab-
+lished route [34]. Existing methods differ in how the takeover
+data are used. One class updates the whole policy. Methods
+following the idea of DAgger [6], such as HG-DAgger [7],
+IWR [35], and Sirius [8], add the takeovers to the dataset
+and re-train the policy offline, so an improvement does not
+take effect until the next round of training is complete.
+RLIF [36] and HIL-SERL [37] instead feed the takeovers into
+reinforcement learning, which however requires exploration on
+the robot. Recent work in this class is concerned with the
+source and reliability of the interventions rather than with
+how they are used: UniIntervene [38] replaces most human
+interventions with an agent, Max-Q selective imitation [39]
+imitates interventions selectively and keeps improving on top
+of them, and the method of [40] learns from sub-optimal
+interventions. The other class keeps the base policy fixed and
+learns a residual from the corrections. TRANSIC [41] labels
+the residual with the difference between the robot’s state before
+and after a whole intervention. Compliant Residual DAgger
+(CR-DAgger) [17] admits a compliant interface that receives
+the operator’s corrections represented as external force and
+trains a residual module on this force. In FlowCorrect [42],
+the operator superimposes an offset on the base model’s action
+rather than taking over, and the adapter is trained with the
+corrected action as the target. FlowDAgger [43] adapts gener-
+ative policies in latent space from interventions. All of these
+methods update the residual in batches between deployments,
+after a round of corrections has been collected, which are
+essentially offline techniques. In contrast, the residual in this
+paper is updated continuously after each episode of takeover,
+whilst the operator keeps correcting.
+C. Causal Confusion in Imitation Learning
+The causal confusion problem has in fact been encountered
+in many prior works, though not always under this name.
+[44] even denied it and attributed it instead to a covariate
+shift driven by feedback. The best-known instances are the
+inertia problem [19], where a driving policy given the vehicle
+speed learns that a stopped car stays stopped, and the copycat
+problem [20], where a policy given the observation history
+learns to repeat its previous action. In robot manipulation,
+distractors in demonstrations mislead visual policies [45] [46],
+generalist policies bind actions to camera viewpoints and
+ignore the instruction [47], and VLAs are largely insensitive to
+language perturbations [48], which CofactVLA [49] attributes
+to the dense visual stream overriding the sparse instruction.
+Each instance has so far needed its own fix [50] [51] [52], or
+the general but expensive remedy of querying the expert online
+as in DAgger [6]. None of these has been shown to transfer
+to another instance, and whether it is called causal confusion
+or covariate shift, the family remains a standing hazard of
+imitation learning rather than a solved problem. The instance
+that this paper deals with belongs to the same family, but its
+structure is different. In the classical instances, the confounder,
+be it the vehicle speed or the previous action, is an input that
+happens to predict the label. Here, by contrast, the base action
+is not only an input to the residual head but also a term of the
+label, since the label is the difference between the operator’s
+action and the base action. The head can therefore reproduce
+that term exactly by copying its input, and the shortcut is not a
+side effect of limited data but the exact solution of the imitation
+problem, which no amount of data removes. This structure is
+what allows the instance to be stated and proven as a theorem
+in Section IV-A.
+III. PROBLEM STATEMENT
+Let π be a robotic base model, defined as
+π : ({Ik
+t }K
+k=1, st, L) 7→ab,t,
+st, ab,t ∈Rd,
+(1)
+where Ik
+t is the kth camera observation at time step t, st
+is the robot’s state, L is the language instruction, and ab,t
+is the action output, with the subscript b denoting that it is
+generated by the “base” model. Without loss of generality, we
+assume that both st and ab,t consist of the joint angles together
+with the gripper opening. In this case, the formulation is the
+most succinct because the action values and the state values
+are directly subtractable. Practically speaking, should the base
+model produce other types of representations, such as SE(3)
+end-effector movements or delta end-effector movement, the
+joint targets are obtained through corresponding transforma-
+tion techniques. Policies with chunked action output are also
+valid [53] [27], whilst the detailed formalism is omitted for
+clarity.
+At a certain time step, the human operator may begin to
+take over control. Such interventions may occur multiple times
+within a single task execution episode, whilst only one of
+the continuous interventions is formulated here for clarity.
+As shown in Fig. 2, denoting the starting time step of the
+intervention as t0, the takeover spans the consecutive time
+steps t0, t1, · · · , tN, with tN being the last step that the human
+operator provides a takeover command. During this period,
+the action actually executed is that of the operator rather than
+of the base model. It is denoted as ah,ti, with the subscript
+h standing for “human”, and is expressed in the same joint
+
+
+[PDF page 4]
+4
+st0
+ah,t0
+ah,t1
+ah,t2
+ah,tN
+ab,t0
+ab,t1
+ab,t2
+ab,tN
+Fig. 2. Demonstration of the notations used in this paper.
+space as ab,ti. The robot states under takeover are accordingly
+denoted as st0, st1, · · · , stN . Since the takeover is continuous,
+these time steps are simply
+ti = t0 + i, i = 0, · · · , N,
+(2)
+and the notation ti is kept for brevity. At each of these steps,
+the base model still computes its intended action ab,ti, which
+is overridden by the operator’s action.
+The online residual imitation learning problem is to design
+a paradigm satisfying the following conditions
+1) The base model π is frozen.
+2) The overall action output is the composition of the base
+model’s action and a residual correction, i.e.,
+at = ab,t + ∆(· · · ),
+(3)
+where ∆denotes the residual module to be designed.
+3) The operator’s takeover is the only external supervision.
+I.e., ∆is learned solely from the data collected during
+takeovers,
+  i, ti, {Ik
+ti}K
+k=1, sti, ab,ti, ah,ti
+     N
+i=0,
+(4)
+No reward and no autonomous exploration are involved.
+4) ∆is updated during deployment as takeovers accumu-
+late, without an offline training cycle, so that takeovers
+from earlier episodes are reflected in later ones.
+The problem is considered solved when the action output
+meets the operator’s expectations, typically reflected in a
+reduction in the operator’s takeovers and an improvement in
+task performance.
+IV. PROPOSED DEPLOYMENT-SIDE ADAPTATION
+A. Common-sense Supervision Signal
+The most intuitive imitation learning label is to set the
+complementary value ∆∗
+ti as the learning target,
+∆∗
+ti = ah,ti −ab,ti,
+i ∈{0, . . . , N},
+(5)
+This choice, however, is problematic, which is formulated as
+the theorem below.
+Theorem 1 (Degeneration into Behavior Cloning). Let the
+residual module ∆take the base action as one of its inputs, i.e.,
+ati = ab,ti + ∆(ab,ti, · · · ), where · · · denotes the remaining
+inputs {Ik
+ti}K
+k=1 and sti, and let F be the family of all functions
+of (ab,ti, · · · ), so that ∆∈F. Then, for any training set and
+any per-sample loss Loss, the residual problem
+min
+∆∈F
+X
+i
+Loss
+ ∆(ab,ti, · · · ) −∆∗
+ti
+
+(6)
+Inputs
+Output
+L
+“Fold the T-shirt.”
+{Ik
+t}K
+k=1
+st
+[−15.8, −103.1, …]
+Frozen Base Policy π
+VLA · WAM
+Residual Head Δ
+ϕt
+ab,t
+Δt
+at
+ab,t
+Δt
+at
+Fig. 3. Demonstration of the deployment of the proposed paradigm.
+and the behaviour-cloning problem, in which a policy f ∈F
+maps the same inputs (ab,ti, · · · ) directly to the action to be
+executed,
+min
+f∈F
+X
+i
+Loss
+ f(ab,ti, · · · ) −ah,ti
+
+,
+(7)
+have the same optimal value, and ∆solves Eqn. (6) if and
+only if the policy f = ab,ti + ∆solves Eqn. (7).
+Proof. By Eqn. (5), for every i,
+∆(ab,ti, · · · ) −∆∗
+ti = ab,ti + ∆(ab,ti, · · · ) −ah,ti,
+(8)
+so the objective of Eqn. (6) evaluated at ∆equals that of
+Eqn. (7) evaluated at f = ab,ti + ∆.
+Consider the mapping
+Φ : F →F, ∆7→f = ab,ti + ∆.
+(9)
+Φ is well-defined, because f is a function of (ab,ti, · · · )
+whenever ∆is. It is also a bijection, since it has the inverse
+f 7→f −ab,ti, and f −ab,ti ∈F because ab,ti is among the
+inputs of ∆. Moreover, by Eqn. (8), Φ preserves the objective
+value. A bijection that preserves the objective value makes the
+two problems identical up to a relabelling of the candidates in
+F. Therefore, their optimal values coincide, and a module ∆
+solves Eqn. (6) if and only if Φ(∆) solves Eqn. (7).
+■
+This theorem reveals that causal confusion is inevitable once
+the residual head receives the base action. What the operator
+does, ah,ti, is caused by the scene (the object, the gripper, the
+task, etc.), and not by what the base model intended, since ab,ti
+is overridden and never executed. The label ∆∗
+ti = ah,ti −ab,ti
+therefore consists of two parts of different nature: ah,ti, which
+depends on the scene, and −ab,ti, which is merely an input of
+the head with its sign flipped. The second part costs the head
+nothing, since it can be copied from the input. What the head
+actually has to learn is the first part, namely the operator’s
+full action from the images and the state. The residual head
+is thus not learning a residual term to the base action but the
+action itself, with ab,ti passed through and cancelled. This is a
+vision-based action generation problem that a lightweight head
+trained on a handful of takeovers cannot solve–and it arises at
+exactly the states where the far larger base model has already
+failed. The base model’s capability is discarded rather than
+built upon.
+
+
+[PDF page 5]
+5
+Inputs
+Residual Head Δ
+Frozen Base Policy π
+Output & Online Training
+[24.4, −42.8, … ]
+“Fold the T-shirt.”
+frozen
+trainable
+online training
+Ik
+t
+st
+Ik
+t, st, L
+Vision
+Encoder
+hk
+attention pooling
+Attn
+Attn
+Attn
+pk
+camera gate
+pk st ek
+softmax
+αk
+Σ
+p̄
+st
+t
+ϕt
+MLP
+Base Policy π
+ab,t
+t,   ϕt = ‖ab,t − st‖2
+Δt
+at
+ah,t
+takeover
+Ik
+t, st, ah,t
+ab,t
+takeover data
+(Ik
+t, st, ab,t, ah,t)
+pace-aligned label
+Δpa
+t
+ℒ
+Huber loss
+update
+online
+Fig. 4. Structure of the residual head and its online training.
+B. New Paradigm
+Our solution to avoid causal confusion is therefore not to
+feed the base model’s action into the residual head, only its
+norm to indicate the magnitude of the residual, meaning
+∆t = ∆
+ {Ik
+t }K
+k=1, st, ϕt, t
+
+.
+(10)
+where
+ϕt =
+
+
+ab,t −st
+
+
+2
+(11)
+as shown in Fig. 3. The residual head receives images and
+proprioceptive state, and outputs a correction that is added to
+the base action. This suffices to avoid causal confusion and
+to solve the online residual learning problem, and is the only
+modification we make to the deployment of this new paradigm.
+Details for the structure of this residual head and its training
+are provided in the next section.
+V. ONLINE ADAPTATION
+A. Residual Head Structure
+The structure of the residual head and its online training
+are provided in Fig. 4. The image inputs are encoded by the
+frozen visual encoder DINOv3 [54] and then compressed into
+a single vector pk by attention pooling [55]:
+hk = DINOv3(Ik
+t ), k = 1, · · · , K
+(12)
+pk = AttnPool(hk), k = 1, · · · , K
+(13)
+The camera gate scores each camera with a linear layer,
+normalises the scores with softmax, and sums the features to
+obtain a fused visual feature ¯p:
+zk = Linear
+ [ pk; st; ek ]
+
+, k = 1, · · · , K
+(14)
+αk =
+exp zk
+PK
+j=1 exp zj
+, k = 1, · · · , K
+(15)
+¯p =
+K
+X
+k=1
+αk pk,
+(16)
+where ek is a learnable embedding corresponding to the
+kth camera. As such, different images are assigned different
+importance, and the weighting is fully automated. Finally, the
+residual value is generated by a two-layer MLP,
+∆t = MLP
+ [ ¯p; st; t; ϕt ]
+
+.
+(17)
+st0
+pt0
+ϕt0
+ab,t0
+Δpa
+t0
+sti
+pti
+ϕti
+ab,ti
+Δpa
+ti
+stN+1
+Fig. 5. Demonstration of the pace-aligned label.
+The authors believe that this is one of the simplest implemen-
+tations to the residual head.
+B. Training Label Construction
+Without causal confusion, directly applying ∆∗
+ti in Eqn. (5)
+as the training label is feasible. However, it is observed that this
+label inherits the speed at which the operator moves the robot.
+When the operator makes fine adjustments during a takeover,
+especially near the target, the robot’s step-wise displacement
+is often smaller than the step commanded by the base model.
+The operator’s pace is a matter of teleoperation rather than
+of the task, and what is worth learning from a takeover is
+the positions through which the operator takes the robot, not
+how fast it moves. We therefore preserve the base model’s step
+length when constructing the label and take only the path from
+the operator.
+Recall that the robot states during a continuous takeover are
+st0, st1, . . . , stN , where stN is the state at which the operator
+issues the last takeover command. For simpler mathematical
+formulation, the position reached by this last command is
+denoted as
+stN+1 ≜ah,tN ,
+(18)
+so that the path travelled under the takeover is
+st0, st1, . . . , stN , stN+1.
+(19)
+When the takeover ends, the pace-aligned pose pti at each
+step ti is computed as the point on this path whose travelling
+distance from sti equals the base model’s step length ϕti in
+
+
+[PDF page 6]
+6
+Model
+Harness
+Robot
+Frozen Base Policy π
+(e.g., GPT / Claude)
+Frozen Base Policy π
+(e.g., GPT / Claude)
+base policy idle during takeover
+<image> <state>
+<task>
+prompt
+“Turn on the radio.”
+Text m0
+Function Call
+<image> <state>
+<task>
+<takeover record>
+prompt
+Text m1
+Function Call
+Takeover Record Construct
+“You output m0 with the target ab,t0.
+The operator took over at s0 and
+handed back at s1. Please continue
+the task: <image><state><task>”
+ab,t0
+s0
+s1
+ab,t0
+Operator
+ab,t1
+interrupt
+observation <image>, <state>
+moves toward ab,t0
+takeover from s0 to s1
+new observation <image>, <state>
+moves toward ab,t1
+Fig. 6.
+Pictorial demonstration of the human takeover for a generative foundation model.
+Eqn. (11), as depicted in Fig. 5. Denote the travelling distance
+from sti to stm along the path by
+Λi,m =
+
+
+
+
+
+
+
+0,
+m = i,
+m−1
+X
+j=i
+
+
+stj+1 −stj
+
+
+2,
+m ∈{i + 1, . . . , N + 1},
+(20)
+For the index m such that
+Λi,m ≤ϕti < Λi,m+1,
+m ∈{i, . . . , N},
+(21)
+the pti is computed as
+pti = (1−β) stm +β stm+1,
+β =
+ϕti −Λi,m
+
+
+stm+1 −stm
+
+
+2
+. (22)
+If ϕti ≥Λi,N+1, i.e., if the remaining path is shorter than
+the base model’s step, no such m exists and pti is set to the
+endpoint, pti = stN+1 = ah,tN .
+Finally, the training label ∆pa
+ti at time step ti is the difference
+between the pace-aligned pose and the base action,
+∆pa
+ti = pti −ab,ti,
+(23)
+called the pace-aligned label. The opening and closing of the
+end-effector is not interpolated along the path; the end-effector
+dimension of every pti within the takeover segment takes
+the corresponding component of the operator’s last command
+ah,tN .
+C. Online Training
+During deployment, training samples are collected contin-
+uously. If a takeover is in progress, the training labels are
+accumulated. If no human intervention occurs, the action is
+deemed acceptable, and the label is therefore the model’s own
+output ∆t, so that the residual head does not forget. Denoting
+this label as yt, we have
+yt =
+(
+∆pa
+ti ,
+takeover,
+∆t,
+otherwise.
+(24)
+The residual head regresses the labels with a weighted
+Huber loss [56], regularised by an L2 penalty on the correction
+itself:
+L =
+X
+t
+
+wt Huber
+ ∆t −yt
+
++ λ ∥∆t∥2
+2
+
+.
+(25)
+The regulariser is necessary because otherwise training on the
+head’s own outputs would allow the correction to drift arbi-
+trarily at states without takeover data. It pulls the corrections
+at these states towards zero, so that the correction takes effect
+only near states where takeovers occurred. The weight wt is
+determined by the stability of the operator’s final command,
+wt =
+
+
+
+
+
+max
+
+0, 1 −
+∥ah,tN −stN ∥2
+1
+N+1
+PN
+i=0 ∥ab,ti −sti∥2
+
+,
+takeover,
+wa,
+otherwise,
+(26)
+where ∥ah,tN −stN ∥2 is the norm of the operator’s last
+command, the denominator is the average step length of the
+base model within the segment, and wa is a constant (set to 0.3
+in our case). In other words, the weight of a takeover process
+is penalised if the robot ends with a moving state.
+Takeover samples and autonomous samples are stored sep-
+arately, and each batch draws half from each. Within a batch,
+one-fourth of the training samples are drawn from the latest
+takeover episode, so that new takeovers take effect immedi-
+ately. The remaining three-fourths are drawn uniformly from
+all existing samples. To avoid jumps in the correction between
+adjacent time steps, an exponential moving average is applied
+to ∆t before it is added to the base model’s action.
+VI. RESIDUAL UPDATING WITH FOUNDATION
+MODELS
+Unlike the VLA and WAM models of the previous sections,
+embodied foundation models such as GPT-6 Astra [57] are not
+designed to output high-frequency continuous actions. Their
+output is often not numerical but textual or consists of function
+calls, which a harness, i.e., a program that wraps the model
+and executes its tool calls, translates into executable motion.
+
+
+[PDF page 7]
+7
+base policy fails
+one takeover
+base policy + ours
+LIBERO-Plus
+T1
+hovers above the handle, never pulls
+operator pulls
+the drawer open
+opens the drawer, places the bowl
+T2
+grasps the look-alike sauce bottle
+operator moves the
+gripper over the ketchup
+picks the ketchup, places it in the basket
+T3
+holds the mug in front of the door, tilts it
+operator guides the
+mug into the microwave
+places the mug, closes the door
+BEHAVIOR-1K
+B2
+brings the poster to the wall, misses the nail
+operator aligns the
+hook on the nail
+poster hangs on the nail
+B3
+stops in front of the tripod, camera left behind
+operator seats the
+camera on the mount
+camera mounted on the tripod
+Fig. 7. Five typical failures in the simulated benchmarks and their corresponding human takeover with the corrected robotic behaviors.
+A typical output is a desired goal pose of the gripper, which
+is sparse in time, and the model is too slow for the operator
+to wait for its next output. Such models can often only be
+called through an interface and cannot be fine-tuned. The
+residual head of Section V therefore no longer applies: There
+are too few samples for it to converge during deployment, and
+there are no step-wise actions for it to correct. The proposed
+paradigm still applies, with the residual still learned from
+human takeovers, but its implementation differs. The process
+is shown in Fig. 6.
+Let mt be the text that the foundation model outputs at
+time step t. The harness parses from it the joint action target
+ab,t and drives the robot there through function calls. When
+the operator takes over, the harness does not record the whole
+takeover segment but only the state s0 at which the takeover
+starts and the state s1 at which it ends. These two states and the
+model’s last output are written into the next prompt together
+with the new observations and the task instruction, as follows:
+“You output mt with the target ab,t. The operator took
+over at s0 and handed back at s1. Please continue the
+task: <image><state><task>”
+The symbols are replaced with their values, and the three
+placeholders with the current images, the proprioceptive state
+and the task instruction. The correction thus enters the model
+through its input rather than being added to its output, and
+the model draws on it in the next inference. Although each
+takeover yields only two states, it is experimentally revealed
+that the foundation model learns from them quickly: Often,
+after two or three takeovers at the same failure, failures of that
+type largely no longer occur. Fine manipulation that requires
+continuous high-frequency correction from foundation models,
+rather than a few targets, remains beyond what this correction
+can offer.
+VII. EXPERIMENTS
+The proposed paradigm is evaluated in both simulated
+and real-world experiments. The simulated benchmarking in
+Section VII-A is conducted on two benchmarks: LIBERO-Plus
+and Behavior-1K 2026. On the most challenging sub-tasks of
+these benchmarks, where the base model (π0.5) performs the
+worst, the proposed paradigm improves all baseline models
+(VLA, WAM and foundation model). In particular, the perfor-
+mance of GPT-6 Astra is improved to 99.6% on LIBERO-Plus
+and 78% on Behavior-1K 2026. Real-world socket-insertion
+
+
+[PDF page 8]
+8
+T1
+T2
+T3
+All
+0
+20
+40
+60
+80
+100
+Success rate (%)
+0.5 (VLA)
+33.7
+50.0
+54.4
+45.8
+64.8
+81.5
+76.4
+74.1
+T1
+T2
+T3
+All
+0
+20
+40
+60
+80
+100
+(a) LIBERO-Plus
+Cosmos-Policy (WAM)
+21.1
+66.5
+70.4
+52.1
+50.0
+81.2
+84.0
+71.3
+T1
+T2
+T3
+All
+0
+20
+40
+60
+80
+100
+GPT-6 Astra
+84.4
+23.5
+94.8
+67.4
+99.3
+100.0
+99.6
+99.6
+B1
+B2
+B3
+B4
+B5
+All
+0
+20
+40
+60
+80
+100
+Success rate (%)
+0.5 (VLA)
+40
+0
+0
+60
+50
+30
+90
+30
+30
+100
+80
+66
+B1
+B2
+B3
+B4
+B5
+All
+0
+20
+40
+60
+80
+100
+(b) BEHAVIOR-1K 2026
+Cosmos-Policy (WAM)
+50
+0
+10
+50
+70
+36
+90
+20
+20
+90
+90
+62
+B1
+B2
+B3
+B4
+B5
+All
+0
+20
+40
+60
+80
+100
+GPT-6 Astra
+90
+10
+0
+80
+30
+42
+100
+50
+50
+100
+90
+78
+base alone
+base + ours
+Fig. 8. Experimental results on simulated benchmarks LIBERO-Plus and Behavior-1K.
+experiments are presented in Section VII-B, where the pro-
+posed paradigm raises the success rate of π0.5 from 10% to
+53.3%. The proposed paradigm has also been applied to two
+open real-robot competitions, the ICRA LeHome Challenge
+2026 and the EBiM Challenge 2026, winning first place in
+both. These are introduced in Section VII-C, and detailed
+ablation studies conducted in the EBiM scenario are provided
+in Section VII-D.
+A. Simulated Comparisons
+The scenes for simulated comparison are selected from the
+LIBERO-Plus [48] and BEHAVIOR-1K [58] benchmarks. To
+identify the most challenge sub-tasks, we trained π0.5 on them
+and selected the perturbed variant-subtask pairs with the lowest
+success rates. This yields three challenging LIBERO-Plus sub-
+tasks under camera viewpoint variation and robot initial state
+variation: put the bowl into the top drawer (represented by T1),
+put the ketchup into the basket (T2), and put the mug into the
+microwave (T3), consisting of 260 variants in total. This is split
+7:3 into 182 training variants and 78 test variants. Similarly,
+five challenging BEHAVIOR-1K tasks are selected, focusing
+on the final contact phase where existing base models are
+prone to failure: turning on a radio (B1), hanging pictures (B2),
+attaching a camera to a tripod (B3), installing a modem (B4),
+and composting waste (B5). Among the 20 public instances
+for each task provided by the Behavior-1K organisers, we train
+online residual imitation on the first 10 instances and evaluate
+on the last 10. Human takeovers are collected only on the
+training set, and success rates are reported only on the test
+set.
+Three representative action models are chosen in our ex-
+periments: π0.5 [59] for VLA, Cosmos-Policy [60] for WAM,
+and GPT-6 Astra [57] for the generative foundation model.
+Human takeovers are implemented by a Pico VR controller
+in LIBERO-Plus and by an additional keyboard for mobile
+base control in BEHAVIOR-1K. Case studies of how a failure
+is corrected after takeover are shown in Fig. 7. Experimental
+results show that in all selected tasks the success rates of the
+three classes of base models improve significantly under the
+proposed paradigm, as recorded in Fig. 8. Most notably, π0.5
+on B2 and B3, Cosmos-Policy on B2, and GPT-6 Astra on
+B3 achieve success rates of 30%, 20% and 50% respectively,
+where they previously scored 0%. The proposed paradigm also
+improves the success rate of GPT-6 Astra on T3 from 94.8%
+to 99.6%, which the authors believe is the lightest-weight
+approach (requiring only prompt engineering) for improving
+the performance of foundation models on embodied tasks.
+B. Real-world Experiments
+Real-world validation is conducted on a socket-insertion
+task performed by a single-arm xArm. Three types of plugs
+are used–USB, two-pin and three-pin–and the task is to insert
+each plug into the corresponding socket of a power strip,
+as depicted in Fig. 9. Performance statistics are collected in
+Table I. The π0.5 baseline is trained on 5 hours of teleoperated
+demonstrations. The proposed paradigm is applied to the
+pretrained π0.5 with 2 hours of human takeover effort. HG-
+DAgger [7] merges the same 2 hours of human efforts into
+the training set and retrains the π0.5 base. HIL-SERL [37] is
+trained on 2 hours teleoperated data as demonstrations and
+then explores online on the real robot with a sparse success
+reward. With the same 2 hours of human work, the proposed
+paradigm improves the average success rate from 10.0% to
+53.3%, correcting the frozen base online, which is more
+efficient than π0.5 with HG-DAgger and more accurate than it
+(20.0%). In this experiment, HIL-SERL fails to converge to a
+usable policy with the 2-hour data and achieves only a 3.3%
+success rate.
+
+
+[PDF page 9]
+9
+wrist camera
+head camera
+power strip
+plug stand
+xArm7, wrist camera, table-height head camera
+(a) platform setting
+USB
+2-pin
+3-pin
+one plug per episode, into its matching socket
+(b) task setting
+operator takes over with a GELLO leader arm
+(c) human takeover
+Fig. 9. Demonstration of the socket-insertion task. (a) The scene. (b) The three tasks: USB, two-pin and three-pin. (c) The GELLO teleoperation for takeover.
+LeHome Challenge
+long-sleeve top
+short-sleeve top
+long pants
+shorts
+EBiM Benchmark
+position 1
+position 2
+position 3
+position 4
+Fig. 10. Video stills of the LeHome and EBiM competitions. Upper rows: the simulated and real-world garments that were folded in LeHome. Lower rows:
+the simulated and real-world thermal pad placement to four positions in EBiM.
+TABLE I
+Comparison with human-in-the-loop learning methods on the
+real-robot socket-insertion task.
+Success (%) ↑
+Method
+Human h ↓
+USB
+Two-pin
+Three-pin
+Ave
+π0.5
+5
+0.0
+10.0
+20.0
+10.0
+π0.5+HG-DAgger
+2
+10.0
+10.0
+40.0
+20.0
+HIL-SERL
+2
+0.0
+10.0
+0.0
+3.3
+π0.5+ours
+2
+40.0
+50.0
+70.0
+53.3
+“Human h" denotes the amount of time that a human operator takes.
+Each statistic data is the success rate over 10 trials.
+C. Deployment in Robot Competitions
+The proposed paradigm is also applied in two real-robot
+competitions. Illustrations of these competitions are shown
+in Fig. 10. In the ICRA LeHome Challenge [22], an action
+model (we adopt π0.5 again) is pretrained on four types of
+garments, long-sleeve tops, short-sleeve tops, long trousers
+and shorts, using SO-101 manipulators with three cameras.
+The score is given by the flatness and alignment of the folded
+garment, out of a maximum of 960 points. We obtained 895
+points. In another real-world robotic challenge, EBiM [21], we
+applied the proposed paradigm to Task 2, which uses a Mobile
+FR3 Duo robot (not yet publicly sold) to attach a deformable
+thermal pad to a target area. The IoU of the placement is
+the metric of this competition, as shown in Fig. 11(a). Apart
+from prior simulation-based training, all work regarding the
+real-world phase of the competition was conducted on-site on
+the organisers’ robot. Ten trials were conducted at each of
+the possible target positions. With the proposed paradigm, the
+mean IoU of pad placement rose from 43.7% to 75.1%.
+
+
+[PDF page 10]
+10
+TABLE II
+Ablation Studies
+Setting
+Success Rate (%) ↑
+Coverage IoU (%) ↑
+π0.5
+57.5
+39.3
+π0.5+ours
+95.0
+80.4
+with causal confusion
+40.0
+50.9
+no pace-aligned label
+77.5
+47.3
+no camera gate
+90.0
+64.8
+Each statistic data is the average over 10 trials.
+IoU 0.29
+IoU 0.44
+IoU 0.84
+IoU =
+overlap / (
+target ∪
+pad box)
+(a) coverage (IoU)
+dithers above the target until timeout
+(b) failure: no placement
+Fig. 11. Demonstration of the coverage IoU and a failure case in the ablations.
+D. Ablations
+Ablation studies are conducted on the EBiM Task 2 sce-
+nario. Because the competition schedule was very tight, we
+were unable to conduct ablations on the real robot and
+therefore performed them in simulation. In contrast to the
+vanilla pretrained π0.5 and the proposed paradigm built upon
+it, three variants are compared: re-introducing causal confusion
+(by feeding π0.5 action into the residual head), skipping the
+construction of pace-aligned labels (Eqn. (22)), and removing
+the camera gate (Eqn. (14)–Eqn. (16)). Table II reports the
+corresponding statistics. The success rate metric counts the
+ratio of episodes in which the thermal pad overlaps the correct
+target region within the time limit, and the coverage IoU metric
+is the same as in the competition. A visual comparison of high
+and low coverage is shown in Fig. 11(a). Results show that the
+pretrained π0.5 achieves a success rate of 57.5% and a coverage
+IoU of 39.3%, which the proposed paradigm improves to
+95.0% and 80.4%, respectively.
+With causal confusion, performance is even worse than that
+of the vanilla pretrained π0.5, with a success rate of 40%,
+because, as analysed in Section IV, causal confusion causes
+the residual head to learn the whole action policy rather
+than the intended residual. In a large portion of the failed
+episodes, the gripper hovers above the target area making small
+back-and-forth adjustments until timeout. Such failures are
+shown in Fig. 11(b). With causal confusion eliminated, even
+when the human operator’s label is sent directly for training,
+performance still improves to a success rate of 77.5% and
+a coverage IoU of 47.3%. Finally, designing camera gates is
+observed to indeed let the residual head focus on the most
+informative camera view, without which there is a small drop
+to a success rate of 90.0% and a coverage IoU of 64.8%.
+VIII. CONCLUSION
+This paper has introduced a new online residual imitation
+learning paradigm for deploying pretrained action models in
+robotics, including VLA and WAM models and foundation
+models. Theoretical analysis has proven that the key lies in
+eliminating causal confusion, which is implemented simply by
+not feeding the base model’s action into the residual head. This
+gives birth to the proposed paradigm. Without separate retrain-
+ing, reward design, or fine-tuning of the base action model, the
+authors believe the paradigm is sufficiently lightweight and
+general to suit a wide range of base action models and robotic
+tasks. Experimentally, the proposed paradigm demonstrates
+improved performance on two simulation benchmarks and on
+a real-world socket-insertion task, and won first place in two
+international robot competitions.
+References
+[1] M. J. Kim, K. Pertsch, S. Karamcheti et al., “OpenVLA:
+An open-source vision-language-action model,” in CoRL,
+2024.
+[2] O. Kwon, P. Ortega-Kral, A. Bucker et al., “What can one
+sentence fix? A failure taxonomy and a minimal language
+correction for frozen VLA policies,” arXiv:2608.29967,
+2026.
+[3] N. Houlsby, A. Giurgiu, S. Jastrzebski et al., “Parameter-
+efficient transfer learning for NLP,” in ICML, 2019.
+[4] E. J. Hu, Y. Shen, P. Wallis et al., “LoRA: Low-rank
+adaptation of large language models,” in ICLR, 2022.
+[5] Y. Wang, P. Ding, L. Li et al., “VLA-Adapter: An
+effective paradigm for tiny-scale vision-language-action
+model,” in AAAI, 2026.
+[6] S. Ross, G. J. Gordon, and J. A. Bagnell, “A reduction of
+imitation learning and structured prediction to no-regret
+online learning,” in AISTATS, 2011.
+[7] M. Kelly, C. Sidrane, K. Driggs-Campbell et al., “HG-
+DAgger: Interactive imitation learning with human ex-
+perts,” in ICRA, 2019.
+[8] H. Liu, S. Nasiriany, L. Zhang et al., “Robot learning
+on the job: Human-in-the-loop autonomy and learning
+during deployment,” in RSS, 2023.
+[9] X. Yuan, T. Mu, S. Tao et al., “Policy Decorator: Model-
+agnostic online refinement for large policy model,” in
+ICLR, 2025.
+[10] C. Xu, J. T. Springenberg, M. Equi et al., “RL Token:
+Bootstrapping online RL with vision-language-action
+models,” arXiv:2604.23073, 2026.
+[11] J. Liu, Z. Mai, S. He et al., “HiL-ResRL: A model-
+agnostic finetuning adapter via human-in-the-loop resid-
+ual reinforcement learning,” arXiv:2606.22860, 2026.
+[12] B.
+Zhou,
+J.
+Liu,
+J.
+Wang
+et
+al.,
+“CoRe-WAM:
+Correspondence-aligned temporal residuals for world ac-
+tion models,” arXiv:2609.27314, 2026.
+[13] P. Fang, H. Chen, and X. Cai, “Privileged foresight
+distillation: Zero-cost future correction for world action
+models,” arXiv:2604.25859, 2026.
+
+
+[PDF page 11]
+11
+[14] J. Zhao, H. Yang, Y. Hu et al., “Retrieve-then-steer:
+Online success memory for test-time adaptation of gen-
+erative VLAs,” arXiv:2605.10094, 2026.
+[15] A. Lee, J. Seo, Y. Jang et al., “Adapting vision-language-
+action models to unknown visual disruptions during
+execution,” arXiv:2610.07946, 2026.
+[16] S. Lee, Y. Baek, J. Won et al., “Taming VLAs under
+robot execution errors: Self-compensation and stress test-
+ing,” arXiv:2609.37334, 2026.
+[17] X. Xu, Y. Hou, C. Xin et al., “Compliant residual
+DAgger: Improving real-world contact-rich manipulation
+with human corrections,” in NeurIPS, 2025, extended
+version in Int. J. Robot. Res., 2026.
+[18] P. D. Haan, D. Jayaraman, and S. Levine, “Causal con-
+fusion in imitation learning,” in NeurIPS, 2019.
+[19] F. Codevilla, E. Santana, A. M. López et al., “Explor-
+ing the limitations of behavior cloning for autonomous
+driving,” in ICCV, 2019.
+[20] C. Wen, J. Lin, T. Darrell et al., “Fighting copycat
+agents in behavioral cloning from observation histories,”
+in NeurIPS, 2020.
+[21] EBiM
+Benchmark,
+“EBiM
+competition,”
+https://ebim-benchmark.github.io/competition.html,
+2026.
+[22] Z. Li, Y. Yang, S. Xie et al., “LeHome: A simula-
+tion environment for deformable object manipulation in
+household scenarios,” in ICRA, 2026.
+[23] H. Miyamoto, M. Kawato, T. Setoyama et al., “Feedback-
+error-learning neural network for trajectory control of a
+robotic manipulator,” Neural Netw., vol. 1, no. 3, pp. 251–
+265, 1988.
+[24] T. Silver, K. Allen, J. Tenenbaum et al., “Residual policy
+learning,” arXiv:1812.06298, 2018.
+[25] T. Johannink, S. Bahl, A. Nair et al., “Residual reinforce-
+ment learning for robot control,” in ICRA, 2019.
+[26] L. Ankile, A. Simeonov, I. Shenfeld et al., “From imi-
+tation to refinement: Residual RL for precise assembly,”
+in ICRA, 2025.
+[27] C. Chi, Z. Xu, S. Feng et al., “Diffusion Policy: Visuo-
+motor policy learning via action diffusion,” in RSS, 2023.
+[28] L. Ankile, Z. Jiang, R. Duan et al., “Residual off-policy
+RL for finetuning behavior cloning policies,” in ICRA,
+2026.
+[29] C. Liu, W. Tan, L. Zhu et al., “Self-correcting VLA:
+Online action refinement via sparse world imagination,”
+arXiv:2602.21633, 2026.
+[30] Z. Wang, R. Zhang, Y. Liu et al., “Q-VGM: Q-guided
+value-gradient matching for offline-to-online RL of flow-
+matching VLA policies,” arXiv:2606.08015, 2026.
+[31] K. Lei, H. Li, D. Yu et al., “Performant robotic manipula-
+tion with real-world reinforcement learning,” Sci. Robot.,
+vol. 11, no. 116, Art. no. eaed6267, 2026.
+[32] M. Pan, S. Feng, Q. Zhang et al., “SOP: A scalable online
+post-training system for vision-language-action models,”
+arXiv:2601.03044, 2026.
+[33] Physical Intelligence, A. Amin, R. Aniceto et al., “π∗
+0.6:
+a VLA that learns from experience,” in RSS, 2026.
+[34] C. Celemin, R. Pérez-Dattari, E. Chisari et al., “Inter-
+active imitation learning in robotics: A survey,” Found.
+Trends Robot., vol. 10, no. 1–2, pp. 1–197, 2022.
+[35] A. Mandlekar, D. Xu, R. Martín-Martín et al., “Human-
+in-the-loop imitation learning using remote teleopera-
+tion,” in CoRL, 2020.
+[36] J. Luo, P. Dong, Y. Zhai et al., “RLIF: Interactive
+imitation learning as reinforcement learning,” in ICLR,
+2024.
+[37] J. Luo, C. Xu, J. Wu et al., “Precise and dexterous robotic
+manipulation via human-in-the-loop reinforcement learn-
+ing,” Sci. Robot., vol. 10, no. 105, Art. no. eads5033,
+2025.
+[38] H. Deng, Y. Gao, Y. Lin et al., “UniIntervene: Agentic
+intervention for efficient real-world reinforcement learn-
+ing,” arXiv:2606.12372, 2026.
+[39] Z.
+Wang
+and
+Y.
+Wang,
+“Max-Q
+selective
+imita-
+tion
+for
+human-in-the-loop
+online
+robot
+learning,”
+arXiv:2608.15088, 2026.
+[40] Y. Zhao, H. Jin, L. Jiang et al., “Real-world re-
+inforcement learning from suboptimal interventions,”
+arXiv:2512.24288, 2025.
+[41] Y. Jiang, C. Wang, R. Zhang et al., “TRANSIC: Sim-to-
+real policy transfer by learning from online correction,”
+in CoRL, 2024.
+[42] E. Welte, Y. Shi, R. Wolf et al., “FlowCorrect: Efficient
+interactive correction of generative flow policies for
+robotic manipulation,” in IROS, 2026.
+[43] M. Murray, D. Chen, S. Bagaria et al., “FlowDAgger:
+Human-in-the-loop adaptation of generative robot poli-
+cies in latent space,” arXiv:2607.08877, 2026.
+[44] J. Spencer, S. Choudhury, A. Venkatraman et al., “Feed-
+back in imitation learning: The three regimes of covariate
+shift,” arXiv:2102.02872, 2021.
+[45] R. R. Sanchez, H. Nemlekar, S. Sagheb et al., “RECON:
+Reducing causal confusion with human-placed markers,”
+in IROS, 2025.
+[46] Y. Dai, R. R. Sanchez, R. Jeronimus et al., “CIVIL:
+Causal and intuitive visual imitation learning,” Auton.
+Robots, vol. 50, no. 4, Art. no. 41, 2026.
+[47] Y. Xing, X. Luo, J. Xie et al., “Shortcut learning in
+generalist robot policies: The role of dataset diversity and
+fragmentation,” in CoRL, 2025.
+[48] S. Fei, S. Wang, J. Shi et al., “LIBERO-Plus: In-depth
+robustness analysis of vision-language-action models,”
+arXiv:2510.13626, 2025.
+[49] Y. Zhang, Y. Wu, H. Duan et al., “CofactVLA: Decon-
+founding vision-language-action models via counterfac-
+tual intervention,” arXiv:2608.04396, 2026.
+[50] C. Wen, J. Lin, J. Qian et al., “Keyframe-focused visual
+imitation learning,” in ICML, 2021.
+[51] C.-C. Chuang, D. Yang, C. Wen et al., “Resolving
+copycat problems in visual imitation learning via residual
+action prediction,” in ECCV, 2022.
+[52] J. Park, Y. Seo, C. Liu et al., “Object-aware regularization
+for addressing causal confusion in imitation learning,” in
+NeurIPS, 2021.
+[53] T. Z. Zhao, V. Kumar, S. Levine et al., “Learning fine-
+grained bimanual manipulation with low-cost hardware,”
+
+
+[PDF page 12]
+12
+in RSS, 2023.
+[54] O. Siméoni, H. V. Vo, M. Seitzer et al., “DINOv3,”
+arXiv:2508.10104, 2025.
+[55] A. Jaegle, F. Gimeno, A. Brock et al., “Perceiver: General
+perception with iterative attention,” in ICML, 2021.
+[56] P. J. Huber, “Robust estimation of a location parameter,”
+Ann. Math. Statist., vol. 35, no. 1, pp. 73–101, 1964.
+[57] W. Zhang, K. Wang, Y. Ouyang et al., “An unexpected
+robot policy: Early evaluations of GPT-6 Astra on Ro-
+boDojo and beyond,” arXiv:2609.24170, 2026.
+[58] C. Li, R. Zhang, J. Wong et al., “BEHAVIOR-1K: A
+benchmark for embodied AI with 1,000 everyday activ-
+ities and realistic simulation,” in CoRL, 2022.
+[59] Physical Intelligence, K. Black, N. Brown et al., “π0.5:
+A vision-language-action model with open-world gener-
+alization,” arXiv:2504.16054, 2025.
+[60] M. J. Kim, Y. Gao, T.-Y. Lin et al., “Cosmos Policy:
+Fine-tuning video models for visuomotor control and
+planning,” in ICLR, 2026.

@@ -1,0 +1,2841 @@
+
+[PDF page 1]
+MOSAIC-VLA: Merged Visual Tokens Need Their Weight Back
+Jinghao Zhou1, Qichen Tan2,†, Xiaojie Zhang1, Ziyi Liu2, Jiajie Xu2, He Huang2, Xing Gao3, Min Zhang1, Zhijun Li1,†
+1
+Harbin Institute of Technology
+2
+Soochow University
+3
+Xiamen University
+†Corresponding authors qctan@suda.edu.cn (Qichen Tan)
+lizhijun_os@hit.edu.cn (Zhijun Li)
+ABSTRACT
+Visual token merging accelerates vision–language–action (VLA) policies but can reduce the attention allocated
+to retained visual information. A representative of multiple patches contributes only one attention key, reducing
+the region’s attention weight relative to unchanged nonvisual tokens. We identify this effect as readout dilution
+and isolate its impact on closed-loop control in 𝜋0.5 and OpenVLA-OFT. Reducing visual attention while
+retaining all tokens roughly halves LIBERO success. Conversely, adding the log member count to uniformly
+merged tokens’ attention logits raises 𝜋0.5 success from 12.0% to 67.5% at 16 tokens per camera, without
+changing the merged representations. An attention-mass decomposition separates a query-independent count
+deficit from a representation-dependent residual. Experiments further show that encoder-only correction
+cannot substitute for correction along the policy’s readout paths, where visual and nonvisual keys compete.
+These findings motivate MOSAIC-VLA, a training-free compressor that combines a parameter-free count
+bias across all visual readout paths with an adaptive spatial partition to reduce merging distortion. With
+75% fewer visual tokens, MOSAIC-VLA keeps average LIBERO success within 0.8 percentage points of the
+uncompressed policy in both families, with a 1.7–1.8× request-level speedup. Across two real-robot tasks
+with 100 trials per configuration in total, uniform merging succeeds once, count correction raises this to 30
+successes, and the full method reaches 85, compared with 81 for the uncompressed policy.
+Date:
+November 30, 2026
+Code:
+https://github.com/CosmicBulb/mosaic-vla (release pending)
+Data:
+https://huggingface.co/datasets/CosmicBulb/MOSAIC-VLA-evaluation (release pending)
+Project page: https://cosmicbulb.github.io/MOSAIC-VLA-project/
+Wrist tokens
+same frame
+Visual share
+action readout
+Robot trials
+50 per task
+(a)  Native
+256 tokens
+80.3 ms
+15.8%
+1.00× Native
+45/50
+cube 36/50
+block
+(b)  Uniform
+64 tokens
+59.5 ms
+6.0%
+0.38× Native
+1/50
+cube 0/50
+block
+(c)  + Count bias
+64 tokens
+58.5 ms
+13.7%
+0.87× Native
+30/50
+cube 0/50
+block
+(d)  + Adaptive tree
+64 tokens
+58.5 ms
+14.4%
+0.91× Native
+45/50
+cube 40/50
+block
+✓
+✓
+×
+×
+✓
+×
+✓
+✓
+Figure 1. Count correction and adaptive partition for visual token merging. Four configurations of a frozen 𝜋0.5
+policy on an R1 Lite arm, where (b)–(d) merge 256 visual tokens per camera into 64. Wrist tokens: one saved cube-task
+frame rendered by region RGB means (a schematic of feature pooling, dimmed by visual share relative to Native) with
+cube-task median request latency. Columns (b) and (c) take identical tokens pooled from 2 × 2 patch regions and differ
+only in the + log 4 bias, whereas (d) partitions regions adaptively and applies + log |𝐺|. Visual share: action-path visual
+attention share averaged across both tasks (200 replayed inputs per task, black tick marks Native). Robot trials: final
+frames from one paired block per task matching its most frequent outcome pattern, and closed-loop successes over 50
+paired blocks per task.
+1
+arXiv:2611.40787v1  [cs.RO]  30 Nov 2026
+
+
+[PDF page 2]
+1 Introduction
+Vision–language–action (VLA) policies now perform many manipulation tasks from camera images and a language
+instruction [2, 21, 22]. At each policy query, every camera view contributes hundreds of visual tokens, which dominate
+the policy’s input sequence. Processing these tokens limits how often the policy can incorporate new observations. We
+ask what a frozen VLA loses when these tokens are merged, and how much of that loss is avoidable without training.
+Existing VLA compressors focus on what visual content to preserve, either by pruning tokens with low attention
+or action relevance [28, 29, 32] or by merging visual tokens into fewer representatives [5, 23, 48]. At tight budgets,
+however, compression can sharply reduce closed-loop success. Preserving visual representations is only part of the
+problem, because merging also changes how visual tokens compete against nonvisual tokens in attention. Can this
+shift in cross-modal readout impair closed-loop control on its own?
+A merged token carries a pooled representation of several patches but contributes only one key to attention (Fig. 1).
+When 𝑠𝐺patches and their representative have the same attention logit, merging reduces the region’s unnormalized
+attention mass to 1/𝑠𝐺of its original value. With nonvisual logits unchanged, the visual attention share falls. We call
+this readout dilution and isolate it with two closed-loop interventions on LIBERO. Without removing any visual token,
+scaling the action path’s visual attention share to about one quarter of its native value, matching the measured mean
+relative share under uncorrected uniform merging at 16 tokens per camera, lowers 𝜋0.5 success from 99.0% to 53.0%
+(Fig. 3c). Conversely, holding uniformly merged tokens fixed at 16 tokens per camera and adding each token’s log
+member count to its attention logit raises 𝜋0.5 success from 12.0% to 67.5%. OpenVLA-OFT shows both effects as
+well. These interventions show that changing visual readout weights can alter closed-loop success with the input
+visual representations held fixed.
+An attention-mass decomposition explains this deficit. Its query-independent count term log 𝑠𝐺predicts the
+measured drop in visual log-odds across budgets, while the remaining residual depends on the representation. With
+adaptive tree-based merging inside 𝜋0.5’s vision encoder at 16 tokens per camera, applying the count bias only in
+vision-encoder layers, as encoder-side token merging does [3], achieves 31.5% success versus 30.5% uncorrected,
+whereas applying it on the policy’s readout paths, where visual and nonvisual keys compete, raises success to 74.5%.
+Size-weighted attention itself is known from vision transformers and multimodal models [3, 9]. For closed-loop VLA
+policies, we measure recovered control, pinpoint where action generation needs it, and note what it cannot recover:
+intra-region distinctions lost to averaging.
+Guided by this analysis, we propose MOSAIC-VLA, a training-free compressor for frozen VLAs that pairs readout
+count correction with a content-adaptive partition (Fig. 2). A readout count bias adds log 𝑠𝐺to every merged token’s
+attention logit wherever the policy weighs visual against nonvisual tokens. At an attention layer, this correction
+exactly preserves the output when each representative shares its members’ keys and values and the other tokens
+remain unchanged. It has no tunable parameter and transfers to other merging rules. A variance-reducing partition
+(Tree) divides each camera view along a binary spatial hierarchy to keep the representation residual small. Offline,
+a tolerance-constrained budget selects the fewest tokens per task suite whose development success stays within a
+prescribed tolerance of the uncompressed policy (Native).
+We evaluate MOSAIC-VLA on more than 80,000 LIBERO and LIBERO-Plus episodes with 𝜋0.5 and OpenVLA-
+OFT, and on two tasks with an R1 Lite robot. In simulation, count correction improves closed-loop success across 16,
+32, and 64 tokens per camera, while adaptive partitioning adds further gains at tighter budgets and under LIBERO-Plus
+perturbations. Real-robot trials further demonstrate their complementary roles: across 100 trials per configuration,
+with the compressed configurations at 64 tokens per camera, uniform merging succeeds once, adding the count bias
+raises this to 30, and combining it with adaptive partitioning reaches 85, compared with 81 for Native (Fig. 1). Our
+contributions are:
+• We identify readout dilution as a source of closed-loop degradation in compressed VLA policies. Controlled
+interventions establish its impact in two policy families, while an attention-mass decomposition explains the
+missing count term and experiments identify the readout paths requiring correction.
+• We propose MOSAIC-VLA, a training-free compressor that combines a parameter-free readout count bias with
+an adaptive spatial partition, together with a development-based rule for selecting deployment budgets.
+• We evaluate MOSAIC-VLA on LIBERO, LIBERO-Plus, and two real-robot tasks. Using 75% fewer visual
+tokens, it matches Native within 0.8 LIBERO success points while delivering a 1.7–1.8× request-level speedup.
+At equal budgets, Tree with count correction outperforms three public VLA pruners on OpenVLA-OFT.
+2 Related Work
+Efficient VLA Inference.
+Prior work allocates computation adaptively [19, 24, 25, 43], adapts the executed
+action chunk [26], reuses or speculates over visual representations [37, 44, 46], skips blocks of the action diffusion
+MOSAIC-VLA
+2
+
+
+[PDF page 3]
+agent
+wrist
+Frozen encoder
+1. Variance-reducing partition
+split priority P(G)
+region means (B = 64)
+N=256→B disjoint regions per view
+Region
+tokens
+(μG,posG,sG)
+⋮
+2. Readout count bias
+visual keys: +logsG
++0
+Action-query attention
+uncorrected
++logsG
+π0.5 readout
+(×10 flow steps)
+OpenVLA-OFT
+“pick up the black bowl between the plate and
+the ramekin and place it on the plate”
+robot
+state
+Δx
+Δy
+Δz
+Action chunk
+Native
+No bias
+MOSAIC-VLA
+3. Tolerance-constrained budget
+fewest tokens within δ of Native:
+Spatial
+T32
+Object
+U32
+Goal
+U64
+Long
+U64
+(B,rule)
+8
+4
+2
+1
+4
+8
+4
+2
+1
+4
+text
+state
+Prefix ×18
+Expert ×18
+LLM ×32
+closed-loop execution: apply action chunk, observe next frames
++
++
++
+Figure 2. MOSAIC-VLA in the control loop. Online: (1) The variance-reducing partition splits each camera grid by look-ahead
+priority 𝑃(𝐺) and pools region features into tokens (𝜇𝐺, pos𝐺, 𝑠𝐺) (recorded OpenVLA-OFT Tree partition at 𝐵= 64, pooling
+shown by region RGB means). (2) The readout count bias adds log 𝑠𝐺to attention logits for merged visual keys in every readout layer
+marked +, with zero bias on nonvisual keys (attention bars are schematic). Right: predicted translation commands (Δ𝑥, Δ𝑦, Δ𝑧) on
+the same OpenVLA-OFT request for Native, Tree without the bias (“No bias”), and Tree with the bias (“MOSAIC-VLA”). Offline:
+(3) The tolerance-constrained budget selects per-suite (𝐵, rule) on development data for tolerance 𝛿(𝜋0.5 choices at 𝛿= 5 points, T:
+Tree, U: Uniform).
+transformer [17], or quantizes the backbone and action head after training [51]. Other methods learn pruning,
+compression, or active visual attention [14, 18, 42]. MOSAIC-VLA requires no training and shortens the visual
+sequence per query with policy weights and action settings fixed.
+Visual Token Compression.
+Multimodal language models reduce visual tokens by attention ranking, context-based
+merging, and learned adaptive pruning [6, 45, 47], and vision transformers do so by reconstruction-based pooling and
+local-then-global merging [30, 31]. For VLA policies, ADP, SAFE-Pruner, and VLA-Pruner prune visual tokens using
+action dynamics, attention forecasts, or action relevance [28, 29, 32]. Other compressors study spatial coverage [4] or
+average visual neighborhoods [5, 23, 48]. These VLA compressors focus on selecting or pooling visual tokens. The
+cited VLA merging methods do not report count correction where visual and nonvisual keys compete.
+Size-Weighted Attention and Partitions.
+Token merging (ToMe) adds the logarithm of each representative’s size to
+its attention logit inside the vision transformer [3]. Later methods use saliency-weighted sizes in video transformers or
+weight attention by size in the vision encoder [8, 15, 39], and PACT applies proportional attention after merging in
+an early language-model layer [9]. The size term has also been modulated by positional distance [7], and message
+error has been bounded by a representation term plus an attention-mass mismatch [34]. Analyses of how multimodal
+models read vision locate visual heads, find many visual tokens dispensable, and amplify visual attention against
+hallucination [1, 11, 20, 38, 49, 50]. In VLAs, whole attention paths have been knocked out [36], and the action expert
+has been given several visual depths to read [10]. Hierarchical and mixed-resolution partitions adapt granularity to
+content [13, 16, 35]. MOSAIC-VLA applies count correction across the policy’s readout paths, including 𝜋0.5’s action
+expert at every flow step, and derives its partition objective from the residual left after count correction.
+3 Understanding Readout Dilution
+3.1 Problem Formulation
+A VLA policy 𝜋maps camera images, an instruction, and the robot state to an action chunk. Each camera yields
+𝑁= 256 projected visual tokens {𝑧𝑖} arranged on a 16 × 16 grid, which the policy reads together with its nonvisual
+tokens. A compressor 𝐶𝐵replaces each grid by 𝐵region representatives and keeps every nonvisual token. For region
+𝐺with 𝑠𝐺= |𝐺| members, it carries the mean feature, top-left original position, and member count:
+𝑟𝐺= (𝜇𝐺, pos𝐺, 𝑠𝐺),
+𝜇𝐺= 𝑠−1
+𝐺
+Í
+𝑖∈𝐺𝑧𝑖.
+(1)
+Measuring success 𝑆in closed loop, we seek the smallest budget whose success drops by at most 𝛿from Native:
+min
+𝐶𝐵𝐵
+s.t.
+𝑆(𝜋◦𝐶𝐵) ≥𝑆(𝜋) −𝛿.
+(2)
+MOSAIC-VLA addresses Eq. (2) with two online steps that keep 𝑆(𝜋◦𝐶𝐵) high at a given 𝐵and one offline rule
+that selects 𝐵(Fig. 2). We write Native for the uncompressed policy, Uniform for merging equal regions, Tree for
+MOSAIC-VLA
+3
+
+
+[PDF page 4]
+Same input (B=16): wrist readout & visual share
+Native
+31.0%
+Uniform
+5.6%
+Unif.+log|G|
+26.7%
+Tree+log|G|
+26.7%
+Visual
+Language
+Action
+0
+50
+100%
+Cross-modal query share (π0.5, B=64)
+Native
+Uniform
+Unif.+log|G|
+31.7%
+44%
+25%
+17.2%
+53%
+30%
+28.2%
+46%
+26%
+−3
+−2
+−1
+0
+Count prediction −logsG
+−3
+−2
+−1
+0
+Visual log-odds shift
+Count term
++logsG (80–89%)
+Residual JG−dG
+Slope 1.04 vs. −logsG
+Uniform
+(IQR)
+16
+32
+64
+128
+Budget B
+0
+0.5
+1.0
+Share / Native
+OFT
+π0.5
+0
+.25
+.5
+|Δ| left (B=64)
+Unif.+L
+Tree+L
+DP+L
+0.29
+0.19 (−36%)
+0.17 (−41%)
+.25
+.5
+.75
+1
+0
+20
+40
+60
+80
+100
+Success (%)
+B=16
+B=32
+B=48
+−51.5
+Pool
+gap
+OpenVLA-OFT
+.25 .5 .75
+1
+B=32
+B=64
+−46.0
+π0.5
+256 tok
+B merged
+Controlled visual share γ (× Native)
+(a) Cross-modal readout dilution
+(b) Mass decomposition & −logsG law
+(c) Closed-loop dose–response
+Figure 3. Readout dilution, attention-mass decomposition, and closed-loop response. (a) Top: wrist-camera readout density
+and total visual share on one LIBERO input at 𝐵= 16. Bottom: cross-modal attention distribution across 200 inputs in 𝜋0.5 at
+𝐵= 64, showing nonvisual tokens absorbing lost visual share until + log 𝑠𝐺is applied. (b) Left: median visual log-odds shift vs.
+−log 𝑠𝐺across 200 inputs per model (shaded band: 𝜋0.5 cell IQR), separating the count term from the residual 𝐽𝐺−𝑑𝐺. Right:
+mean visual share normalized by Native, and residual |Δ| reduction at 𝐵= 64 under Tree and fixed-tree DP. (c) Closed-loop success
+under oracle share control (𝛾× same-input Native, 200 conditions per point) for all 256 tokens (charcoal) and uniformly merged
+tokens at budget 𝐵(blue shades).
+our variance-reducing partition, and +log |𝐺| for adding the count bias log 𝑠𝐺(𝑠𝐺= |𝐺|). Uniform+log |𝐺| and
+Tree+log |𝐺| are the two MOSAIC-VLA configurations.
+3.2 Readout Dilution in Closed Loop
+We test three readout interventions on 200 paired LIBERO conditions, keeping visual-token construction fixed within
+each comparison (protocol in Sec. 5).
+All Tokens Kept, Diluted Readout. Keeping all 256 tokens per camera, we scale only the action path’s visual share (the
+attention that action queries place on visual keys) to 0.256 and 0.242 times same-input Native, matching the measured
+mean relative share of uncorrected Uniform at 𝐵= 16. Success drops from 96.0% to 44.5% in OpenVLA-OFT and
+from 99.0% to 53.0% in 𝜋0.5 (paired 95% success-change intervals: [−61.5, −41.5] and [−53.5, −38.0], Fig. 3c).
+Same Tokens, Controlled Share. Steering the visual share of OpenVLA-OFT’s 𝐵= 16 Uniform tokens to 𝛾times
+same-input Native moves success from 5.0% at 𝛾= 0.25 to 67.0% at 𝛾= 0.9 (Fig. 3c). Both share-control diagnostics
+require a same-input Native pass and serve only as diagnostics.
+Same Tokens, Count Bias. At 𝐵= 16, Uniform merging leaves OpenVLA-OFT and 𝜋0.5 at 6.5% and 12.0%. Adding
+each merged token’s log member count to its attention logit, with tokens and positions unchanged, raises success to
+47.0% and 67.5% (Table 2). A second execution seed reproduces the 𝜋0.5 gain (11.0% to 71.0%).
+3.3 Decomposing the Attention-Mass Deficit
+An identity for the attention mass of a merged region explains these results. For a query 𝑞in any attention layer that
+reads the visual tokens, let ℓ𝑖be its logits on the members of 𝐺, ¯ℓ𝐺their mean, and 𝑍𝐺= Í
+𝑖∈𝐺𝑒ℓ𝑖their unnormalized
+attention mass. Then
+log 𝑍𝐺= log 𝑠𝐺+ ¯ℓ𝐺+ 𝐽𝐺, 𝐽𝐺= log 1
+𝑠𝐺
+∑︁
+𝑖∈𝐺
+𝑒ℓ𝑖−¯ℓ𝐺,
+(3)
+with 𝐽𝐺≥0 by Jensen’s inequality. If the representative’s own logit is ˜ℓ𝐺= ¯ℓ𝐺+ 𝑑𝐺, merging changes the region’s
+log-mass by
+log 𝑍𝐺−˜ℓ𝐺= log 𝑠𝐺+ 𝐽𝐺−𝑑𝐺.
+(4)
+The identity holds on actual logits in every layer. Matching the region’s unmerged mass for query 𝑞requires the bias
+𝑏★
+𝐺(𝑞) = log 𝑠𝐺+ 𝐽𝐺(𝑞) −𝑑𝐺(𝑞). Once the partition is formed, log 𝑠𝐺is known independently of the query. Here
+𝐽𝐺(𝑞) is a nonnegative logit-dispersion term, while 𝑑𝐺(𝑞) is the signed offset of the representative’s logit from the
+member mean, and their difference 𝐽𝐺(𝑞) −𝑑𝐺(𝑞) is the representation-dependent residual. A query’s visual log-odds
+is the log ratio of its visual to nonvisual attention mass. For a fixed query whose nonvisual logits are unchanged,
+summing over regions gives the shift in visual log-odds,
+Δ = log
+∑︁
+𝐺
+𝑤𝐺𝑒−(log 𝑠𝐺+𝐽𝐺−𝑑𝐺), 𝑤𝐺=
+𝑍𝐺
+Í
+𝐻𝑍𝐻
+,
+(5)
+so for groups of size 𝑠with 𝐽𝐺= 𝑑𝐺= 0, visual log-odds shift by −log 𝑠. Across budgets, the count-only prediction
+tracks the visual log-odds shifts measured in full policy forward passes on 200 saved observations per model (Fig. 3a,b).
+MOSAIC-VLA
+4
+
+
+[PDF page 5]
+(i) Without the bias, visual log-odds fall with the count: in 𝜋0.5, the median shifts at 𝐵= 16, 32, 64, 128 (−2.88, −2.10,
+−1.44, −0.70) follow −log 𝑠𝐺with fitted slope 1.04. (ii) Adding the count bias removes 81–89% of this log-odds
+drop in 𝜋0.5 and 80–82% in OpenVLA-OFT across the tested budgets. (iii) At 𝐵= 64, Tree yields a smaller corrected
+shift magnitude than Uniform (−0.149 vs. −0.168 in OpenVLA-OFT), and in 𝜋0.5 Tree and fixed-tree DP reduce this
+shift magnitude by 36% and 41%.
+This decomposition motivates two complementary designs: restoring the attention count term and reducing
+within-region feature variation to mitigate representation-dependent distortion. MOSAIC-VLA implements them
+through readout count correction and adaptive spatial partitioning.
+4 MOSAIC-VLA
+4.1 Readout Count Bias
+Each representative receives the count bias on its attention logit, while every nonvisual key receives zero bias:
+ℓ𝑞𝐺= 𝑞⊤𝑘𝐺/
+√︁
+𝑑𝑘+ log 𝑠𝐺.
+(6)
+Proposition 1 (Exactness). For any fixed query with all visual keys visible, if within every merged region 𝐺the
+members and representative share one key and one value, and all nonvisual keys, values, and visibility are unchanged,
+Eq. (6) yields the same attention output and nonvisual attention weights as the uncompressed sequence.
+The biased representative reproduces both the region’s unnormalized mass 𝑠𝐺𝑒ℓ𝐺and its value-weighted contribution
+𝑠𝐺𝑒ℓ𝐺𝑣𝐺. The count bias is thus the query-independent part of 𝑏★
+𝐺, removing the count term log 𝑠𝐺and leaving the
+representation-dependent residual.
+The bias acts where the policy reads its visual tokens. We call an attention layer a readout layer when its queries
+weigh visual against nonvisual keys, where the key-count loss shifts attention away from vision. Inside the vision
+encoder all keys are visual, so a bias there only reweights visual regions among themselves without supplying the
+missing log 𝑠𝐺term in downstream readout layers. OpenVLA-OFT reads its visual tokens in all 32 language layers.
+𝜋0.5 reads them along two readout paths: the bidirectional prefix attention of its language model and its action expert’s
+attention over the cached prefix and action tokens at every flow step. The bias enters every readout layer as one
+additive mask over the key axis (log 𝑠𝐺on visual keys and 0 elsewhere), with policy weights untouched.
+4.2 Variance-Reducing Partition
+Proposition 2 (Residual bound).
+If 𝑘𝑖= 𝑊𝐾𝑧𝑖and 𝑘𝐺= 𝑊𝐾𝜇𝐺, then 𝑑𝐺= 0 and every query 𝑞obeys
+0 ≤𝐽𝐺(𝑞) ≤∥𝑊⊤
+𝐾𝑞∥2 max𝑖∈𝐺∥𝑧𝑖−𝜇𝐺∥2/√𝑑𝑘.
+To second order, the query average of 𝐽𝐺is a quadratic form in the deviations 𝑧𝑖−𝜇𝐺. When regions are read in
+proportion to their size and this form is isotropic, the mass-weighted 𝐽𝐺term is proportional to the total distortion
+Í
+𝐺𝐸(𝐺), with 𝐸(𝐺) = Í
+𝑖∈𝐺∥𝑧𝑖−𝜇𝐺∥2
+2. Each representative retains its top-left patch’s original position rather
+than taking a consecutive compressed position.
+We use total within-region distortion as a second-order proxy objective. Let T be the binary spatial hierarchy that
+recursively bisects each region along its longer side, and let a frontier F ⊂T cover every patch once:
+min
+F⊂T, | F|=𝐵
+Í
+𝐺∈F 𝐸(𝐺).
+(7)
+Splitting 𝐺into 𝐺𝐿, 𝐺𝑅cuts 𝐸by Ward’s gain [40],
+Δ𝐸(𝐺) =
+|𝐺𝐿||𝐺𝑅|
+|𝐺𝐿| + |𝐺𝑅| ∥𝜇𝐺𝐿−𝜇𝐺𝑅∥2
+2 ≥0,
+(8)
+and Tree ranks splits by look-ahead priority (𝑃= 0 at leaves)
+𝑃(𝐺) = Δ𝐸(𝐺) + max{𝑃(𝐺𝐿), 𝑃(𝐺𝑅)}.
+(9)
+Tree selects the top 𝐵−1 splits. Because 𝑃never increases from parent to child, breaking ties ancestor-first keeps
+the selected set closed under ancestors and always yields a valid frontier. Node statistics for all 2𝑁−1 nodes are
+computed bottom-up in 𝑂(𝑁𝐷) for 𝐷-dimensional features, and ranking takes 𝑂(𝑁log 𝑁). For power-of-two budgets
+𝐵, Uniform is the equal-depth frontier of T, and Tree retains Uniform whenever its candidate frontier does not lower
+total distortion, so Tree never exceeds Uniform’s objective. Fixed-tree dynamic programming solves Eq. (7) exactly
+and serves as a reference.
+Details are available in the Supplementary Material.
+MOSAIC-VLA
+5
+
+
+[PDF page 6]
+Table 1. Main results. (a) Full LIBERO benchmark at 𝐵= 64 (500 episodes per suite). Tok. is visual tokens per camera, and Rel.
+is average success normalized by Native. Shaded rows are MOSAIC-VLA, and Uniform has no bias. (b) OpenVLA-OFT vs. public
+VLA pruners under fixed per-query token budgets on 200 shared conditions (highest success in bold). Latency is mean replay
+request time.
+(a) Full benchmark at 𝐵= 64
+Method
+Tok.
+Spa.
+Obj.
+Goal
+Long
+Avg.
+Rel.
+ms
+Speedup
+TFLOPs
+OpenVLA-OFT
+Native
+256
+97.6
+97.6
+98.6
+95.2
+97.25
+100.0%
+85.99
+1.00×
+8.94
+Uniform
+64
+95.4
+97.8
+92.2
+82.8
+92.05
+94.7%
+48.07
+1.79×
+3.70
+Uniform+log |𝐺| (ours)
+64
+97.2
+99.0
+97.0
+93.4
+96.65
+99.4%
+46.93
+1.83×
+3.70
+Tree+log |𝐺| (ours)
+64
+97.4
+97.6
+96.8
+94.0
+96.45
+99.2%
+48.15
+1.79×
+3.70
+𝜋0.5
+Native
+256
+99.0
+98.4
+98.0
+92.0
+96.85
+100.0%
+79.97
+1.00×
+4.75
+Uniform
+64
+97.4
+97.0
+95.4
+89.4
+94.80
+97.9%
+47.23
+1.69×
+1.49
+Uniform+log |𝐺| (ours)
+64
+98.2
+97.0
+97.8
+93.0
+96.50
+99.6%
+47.41
+1.69×
+1.49
+Tree+log |𝐺| (ours)
+64
+98.4
+97.4
+98.6
+92.8
+96.80
+99.9%
+47.25
+1.69×
+1.49
+(b) Comparison with public VLA pruners, OpenVLA-OFT
+64 tokens in total, 𝐵= 32 per camera
+128 tokens in total, 𝐵= 64 per camera
+Method
+Success
+ms
+Speedup
+TFLOPs
+Success
+ms
+Speedup
+TFLOPs
+Native
+512 tokens: 98.0% at 85.99 ms, 8.94 TFLOPs
+ADP (ICLR’26)
+46.5
+45.98
+1.87×
+2.86
+64.5
+46.82
+1.84×
+3.72
+SAFE-Pruner (ECCV’26)
+94.0
+57.79
+1.49×
+4.12
+97.0
+59.17
+1.45×
+4.90
+VLA-Pruner (arXiv’25)
+93.5
+54.08
+1.59×
+3.59
+96.0
+56.59
+1.52×
+4.35
+Uniform+log |𝐺| (ours)
+87.0
+45.67
+1.88×
+2.85
+97.0
+46.93
+1.83×
+3.70
+Tree+log |𝐺| (ours)
+95.0
+46.44
+1.85×
+2.85
+97.5
+48.15
+1.79×
+3.70
+4.3 Tolerance-Constrained Budget
+The budget rule targets Eq. (2) on development data over a finite candidate set. Given a tolerance of 𝛿percentage
+points, it selects for each task suite the configuration with the fewest visual tokens among Uniform+log |𝐺| and
+Tree+log |𝐺| at 𝐵∈{16, 32, 64, 128} whose development success is at most 𝛿−1 points below Native’s (leaving a
+1-point guard band), falling back to Native if none qualifies. Ties go to lower latency and then to Uniform+log |𝐺|.
+The selected budget and partition rule stay fixed in deployment, while Tree’s regions still adapt to each input.
+SigLIP Encoder
+Vis × Vis only
+No text/act keys
+Readout 1: Prefix
+Vis vs. Lang+State
+18L (+logsG)
+Readout 2: Expert
+Act → Vis+Lang+Act
+18L×10τ (+logsG)
+Post-enc. Uniform (B=16)
+Prefix
+Expert
+–
+–
+–
+–
+In-enc. Tree (B=16)
+Enc.
+Read.
+–
+–
+–
+–
+None
+Prefix
+Expert
+Both
+Tree+Both
+Uniform (B=64)
+Adaptive
+Prefix
+Expert
+–
+–
+–
+–
+10 denoising flow steps per strip (τ=1→10)
+0
+40
+80
+Success (%)
+12.0
+32.5
+38.0
+67.5
+0
+50
+100
+30.5
+31.5
+74.5
+73.0
+1
+10
+1
+18
+Expert layer (1–18)
+0
+−log4
+−2
+Share
+err.
+Msg.
+RMSE
+Action
+RMSE
+0
+50
+100%
+Error vs. Uniform (%)
+No bias (100%)
+−78%
+−28%
+−38%
+Prefix only
+Unif.+log|G|
+Tree+log|G|
+(a) Readout paths vs. encoder (π0.5)
+(b) Expert log-odds shift (B=64)
+(c) Offline error (B=64)
+Figure 4. Dual readout paths and bias placement in 𝜋0.5. Filled dots mark where + log 𝑠𝐺enters. (a) Three attention stages in
+𝜋0.5 and closed-loop success at 𝐵= 16 (200 paired conditions per bar) under post-encoder Uniform merging and in-encoder Tree
+merging. (b) Layer-by-flow-step median expert visual log-odds shifts at 𝐵= 64 across 200 saved inputs (colorbar white tick marks
+−log 4). (c) Offline share error, visual-message RMSE, and action RMSE at 𝐵= 64 normalized by uncorrected Uniform.
+5 Experiments
+5.1 Setup
+OpenVLA-OFT runs suite-specific checkpoints on an RTX 5090 in bfloat16 with SDPA (eight actions per request).
+Unless noted in Supp. Sec. C.10, 𝜋0.5 runs the public LIBERO checkpoint [33] on an RTX 5080 (horizon 10, 5
+executed actions, 10 flow steps). Native reproduces the published averages (97.25% vs. 97.1% and 96.85% vs.
+MOSAIC-VLA
+6
+
+
+[PDF page 7]
+88
+94
+100
+Success (%)
+Native
+Tree +log|G|
+Uniform +log|G|
+64
+128 tok
+64
+128 tok
+50
+60
+70
+80
+86
+Request latency (ms)
+46
+64
+ADP
+SAFE-Pruner
+VLA-Pruner
+16
+32
+64
+128
+Tokens per camera B
+0
+25
+50
+75
+100
+Success (%)
+Native
+6.5
+47.0
+66.0
+Uniform
+Uniform +log|G|
+Tree +log|G|
+20
+40
+60
+Success (%)
+Layout
+Texture
+Camera
+Robot init
+Sensor noise
+Light
+Language
++10.6
++10.0
++10.0
++4.4
++3.8
++2.5
+−1.9
+Uniform +log|G|
+Tree +log|G|
+(a) Success vs. latency (OFT)
+(b) Success vs. budget (OFT)
+(c) LIBERO-Plus (π0.5, B=16)
+Figure 5. Success–latency trade-off and robustness. (a) OpenVLA-OFT success on 200 shared conditions vs. request latency at
+64 (open) and 128 (filled) total visual tokens (broken success axis). (b) OpenVLA-OFT success across per-camera budgets 𝐵on the
+same 200 conditions for Uniform, Uniform+log |𝐺|, and Tree+log |𝐺| (open black markers: public pruners). (c) 𝜋0.5 LIBERO-Plus
+success at 𝐵= 16 by perturbation category (160 conditions per point, labels give Tree+log |𝐺| minus Uniform+log |𝐺| in percentage
+points).
+96.85% [21, 33]) with weights and action protocols fixed. Baselines are three VLA pruners, ADP, SAFE-Pruner, and
+VLA-Pruner [28, 29, 32], evaluated from their public OpenVLA-OFT implementations under fixed per-query budgets
+of 64 and 128 total visual tokens without full-token fallback. LIBERO-Spatial, Object, Goal, and Long each contain
+ten tasks with 50 published initial states [27], and a condition is a task–initial-state pair. Full-benchmark experiments
+comprise 56,000 episodes across all 2,000 conditions with execution seed 7 and an additional 16,000 episodes at
+𝐵= 64 with execution seed 13, while 200-condition panels use initial states 0–4. Intervals resample whole tasks
+within suites with initial states and configurations paired, with 200-condition families and confidence levels in Supp.
+Sec. B.4. Within each model family, all configurations replay the same 40 recorded sequences twice, yielding 1,530
+measured requests per configuration for OpenVLA-OFT and 2,518 for 𝜋0.5. TFLOPs count partial dense-equivalent
+matrix, convolution, and attention ops.
+5.2 Main Results
+Readout correction keeps closed-loop success high with 75% fewer visual tokens. At 𝐵= 64 on the full benchmark
+(Table 1a), adding the count bias lifts Uniform from 92.05% to 96.65% in OpenVLA-OFT and from 94.80% to 96.50%
+in 𝜋0.5, while Tree+log |𝐺| reaches 96.45% and 96.80%. Both MOSAIC-VLA configurations keep average success
+within 0.80 percentage points of Native while serving requests 1.79–1.83× faster in OpenVLA-OFT and 1.69× faster
+in 𝜋0.5. On Uniform, the bias gains most on the long-horizon LIBERO-Long suite (+10.6 points in OpenVLA-OFT
+and +3.6 in 𝜋0.5), and execution seed 13 reproduces both the LIBERO-Long (+8.8 and +6.2) and overall Uniform
+gains (+3.85 and +2.80) across all 2,000 conditions. Uncorrected failures run to the step limit, whereas with the bias
+mean requests per episode stay within about 2.8% of Native. Multiplying mean requests per episode by replay latency
+estimates that Uniform+log |𝐺| cuts episode inference time by 45.6% in OpenVLA-OFT and 39.0% in 𝜋0.5 vs. Native.
+On 200 shared OpenVLA-OFT conditions at matched total budgets of 64 and 128 visual tokens (Table 1b),
+Tree+log |𝐺| achieves the highest observed success among the compared compressed configurations (95.0% and 97.5%).
+SAFE-Pruner and VLA-Pruner take 23–24% and 16–18% more request time than Tree+log |𝐺|. Uniform+log |𝐺| at
+64 total tokens also achieves higher success and lower mean request latency than both ADP settings (Fig. 5a). Across
+all four tested budgets, adding the count bias raises Uniform success (Fig. 5b).
+5.3 Component Analysis
+Table 2. Merging rules on 200 shared LIBERO conditions (success, %). U/T denote Uniform/Tree, ToMe is within-camera
+similarity merging, and +L adds + log 𝑠𝐺.
+Model
+𝐵
+U
+U+L
+ToMe
+ToMe+L
+T+L
+OFT
+16
+6.5
+47.0
+3.5
+13.5
+66.0
+OFT
+32
+67.0
+87.0
+43.0
+75.5
+95.0
+OFT
+64
+93.0
+97.0
+91.5
+99.0
+97.5
+𝜋0.5
+16
+12.0
+67.5
+3.0
+25.5
+77.0
+𝜋0.5
+32
+71.5
+86.0
+58.0
+72.5
+89.5
+𝜋0.5
+64
+94.0
+96.0
+91.5
+92.0
+95.5
+Placement of the Count Bias. In 𝜋0.5 under post-encoder Uniform merging at 𝐵= 16, correcting only the
+language-model prefix, where multimodal methods apply size-weighted attention [9], gives 32.5% success. Also
+correcting the action expert at every flow step reaches 67.5%, 35.0 and 29.5 percentage points above correcting the
+prefix or the expert alone (95% intervals [24.5, 45.0] and [19.0, 40.0], Fig. 4a). Without correction, the expert’s visual
+MOSAIC-VLA
+7
+
+
+[PDF page 8]
+Frozen LoRA π0.5 (1.37× faster)
+Uniform (0/50)
+Open jaws
+Unif.+log|G| (0/50)
+Pinches short
+Tree+log|G| (40/50)
+Centered grasp
+R1 Lite arm
+Front cam
+256→64
+Wrist cam
+256→64
+A
+B
+Box / basket
+45/50
+Native (256)
+1/50
+Uniform
+30/50
+Unif.+log|G|
+45/50
+Tree+log|G|
+Cube into basket A | B
+36/50
+Native (256)
+0/50
+Uniform
+0/50
+Unif.+log|G|
+40/50
+Tree+log|G|
+Block onto box
+A | B
+cube
+block
+−log4
+−1
+0 Log-odds shift
+cube
+block
+0.00
+0.05
+0.10
+Msg. RMSE
+−25%
+−7%
+−22%
+−12%
+cube
+block
+0.00
+0.06
+0.12
+Joint RMSE (rad)
+−33%
+−11%
+−35%
+−34%
+(a) R1 Lite setup
+(b) Paired blocks (B=64)
+(c) Block-grasp views & 400-input replay
+Figure 6. Real-robot setup, paired outcomes, and readout diagnostics. (a) Dual-camera R1 Lite setup with marked start
+positions A/B and target zone. (b) Closed-loop outcomes across 50 paired blocks per task (𝐵= 64 for compressed arms, 256 for
+Native). (c) Top: wrist-camera grasp views on the block task comparing Uniform, Uniform+log |𝐺|, and Tree+log |𝐺|. Bottom:
+offline replay of 200 saved inputs per task (50-trial means and 95% CIs, dots show per-trial means, and labels give stepwise
+percentage changes).
+log-odds shift by about the count prediction across layers and flow steps. Correcting the expert path removes most
+of this shift, whereas prefix-only correction does not (Fig. 4b). Correcting both readout paths lowers offline errors,
+with further reductions from Tree (Fig. 4c). When 𝜋0.5 merges inside its vision encoder with Tree at 𝐵= 16, biasing
+only the remaining encoder layers, as encoder-side merging does [3], leaves success near the uncorrected baseline
+(31.5% vs. 30.5%), whereas biasing only the readout paths reaches 74.5% (+44.0 percentage points, family-adjusted
+[31.0, 57.0], Fig. 4a). Rescaling the bias (𝛼log 𝑠𝐺) gives no gain in OpenVLA-OFT: at 𝐵= 32, 𝛼= 1 reaches 87.0%
+vs. 83.0% and 81.5% at 𝛼= 0.5 and 1.5.
+Transfer Across Merging Rules. For a similarity-based merging adapter matching projected features within each
+camera [3], the count bias raises OpenVLA-OFT success by 10.0, 32.5, and 7.5 percentage points at 𝐵= 16, 32, and
+64 and 𝜋0.5 success by 14.5 points at 𝐵= 32, with all four family-adjusted intervals above zero (Table 2). Merging
+ADP’s discarded patches into kept tokens with + log 𝑠𝐺also lifts ADP from 46.5%/64.5% to 55.5%/70.5%.
+Effect of the Partition.
+At matched token budgets with count correction applied, Tree+log |𝐺| exceeds
+Uniform+log |𝐺| by 19.0 and 8.0 percentage points in OpenVLA-OFT at 𝐵= 16 and 32 (98.75% intervals
+[9.5, 30.0] and [2.0, 15.0]) and beats biased similarity merging by 52.5 and 19.5 points, while at 𝐵= 64 the three
+rules lie within 2 points. In 𝜋0.5 at 𝐵= 32, Tree+log |𝐺| leads them by 3.5 and 17.0 points (Table 2). Rescaling
+Uniform’s bias at 𝐵= 16 stays below 50%, vs. 66.0% for Tree+log |𝐺|.
+Tolerance-Constrained Budget. With 𝛿= 5 percentage points on 800 held-out conditions per model, the rule uses
+48 visual tokens per camera in 𝜋0.5 and 40 in OpenVLA-OFT, 25% and 37.5% fewer than 𝐵= 64, at 2.38 and 3.38
+points below Native (choices in Fig. 2).
+5.4 Real Robot and Robustness
+Table 3. LIBERO-Plus robustness in 𝜋0.5 across 1,120 perturbation conditions per cell (success, %).
+𝐵
+Native
+Uniform
+Unif.+log |𝐺|
+Tree
+Tree+log |𝐺|
+16
+85.6
+3.4
+41.7
+6.9
+47.3
+32
+85.4
+44.1
+63.2
+56.2
+71.5
+64
+85.5
+75.4
+79.7
+78.0
+80.5
+Real Robot. We evaluate one LoRA-fine-tuned two-camera 𝜋0.5 policy on an R1 Lite arm across two tasks,
+placing a cube into a basket and a block onto a box (Fig. 6a). Each task comprises 50 paired blocks, 25 per marked
+start position, evaluating Native (256 tokens per camera) and three compressed configurations at 𝐵= 64 once per
+block. On the cube task, uniform merging succeeds in 1/50 trials, adding the count bias raises this to 30/50, and
+Tree+log |𝐺| reaches 45/50, matching Native’s 45/50. Within blocks, the two steps win their discordant pairs 29:0 and
+17:2 (Holm-adjusted exact McNemar 𝑝< 0.0001 and 𝑝= 0.002). On the block task, both Uniform configurations
+fail all 50 trials, lifting the block in only 1 of their 100 trials, whereas Tree+log |𝐺| succeeds in 40/50 versus 36/50
+for Native, winning all 40 discordant pairs against Uniform+log |𝐺| (𝑝< 0.0001, Fig. 6b,c). Offline replay of 200
+saved inputs per task through the deployed checkpoint traces the same progression from readout to action (Fig. 6c).
+Uniform merging shifts action-path visual log-odds by −1.41 and −1.45, close to −log 4 = −1.39. Adding the count
+bias reduces the remaining shift to −0.29 and −0.32 and cuts arm joint-command RMSE by about a third on both
+MOSAIC-VLA
+8
+
+
+[PDF page 9]
+tasks. Adding Tree further lowers visual-message RMSE by 7% and 12% and arm joint-command RMSE by 11% and
+34% on the cube and block tasks, while achieving a 1.37× request speedup on each task.
+Perturbations. On 1,120 LIBERO-Plus perturbation conditions [12] in 𝜋0.5 (Table 3), adding the count bias raises
+both partitions by 38–40 points at 𝐵= 16 and 15–19 points at 𝐵= 32. With the bias applied, Tree+log |𝐺| leads
+Uniform+log |𝐺| by 5.6 points at 𝐵= 16 (95% interval [2.4, 8.9]) and 8.3 points at 𝐵= 32, leading in six of seven
+categories and by 10.0–10.6 points under texture, camera, and layout shifts (Fig. 5c).
+Details are available in the Supplementary Material.
+6 Conclusion
+An attention-mass decomposition separates the count deficit of visual token merging from representation distortion.
+MOSAIC-VLA addresses these effects with readout count correction and a variance-reducing partition, without
+training. With 75% fewer visual tokens, it keeps average LIBERO success within 0.8 percentage points of Native in
+𝜋0.5 and OpenVLA-OFT while accelerating requests by 1.7–1.8×. Across two real-robot tasks with 100 trials per
+configuration, MOSAIC-VLA at 64 tokens per camera succeeds 85 times, compared with 1 for uniform merging and
+81 for Native. Token budgets here are fixed per task suite, making per-observation budget adaptation and broader
+multi-task manipulation natural directions for future work.
+References
+[1] Jing Bi, Junjia Guo, Yunlong Tang, Lianggong Bruce Wen, Zhang Liu, Bingjie Wang, and Chenliang Xu. Unveiling visual
+perception in language models: An attention head analysis approach. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages 4135–4144, 2025.
+[2] Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail, Michael Robert Equi, Chelsea
+Finn, Niccolo Fusai, Manuel Y. Galliker, Dibya Ghosh, Lachy Groom, Karol Hausman, Brian Ichter, Szymon Jakubczak, Tim
+Jones, Liyiming Ke, Devin LeBlanc, Sergey Levine, Adrian Li-Bell, Mohith Mothukuri, Suraj Nair, Karl Pertsch, Allen Z.
+Ren, Lucy Xiaoyang Shi, Laura Smith, Jost Tobias Springenberg, Kyle Stachowicz, James Tanner, Quan Vuong, Homer
+Walke, Anna Walling, Haohuan Wang, Lili Yu, and Ury Zhilinsky. 𝜋0.5: a vision-language-action model with open-world
+generalization. In Proceedings of The 9th Conference on Robot Learning, pages 17–40. PMLR, 2025.
+[3] Daniel Bolya, Cheng-Yang Fu, Xiaoliang Dai, Peizhao Zhang, Christoph Feichtenhofer, and Judy Hoffman. Token merging:
+Your ViT but faster. In International Conference on Learning Representations, 2023.
+[4] Jiayu Chen, Shuyong Gao, Jingkai Jia, Xiaosheng Bu, Jiyuan Fu, Lingyi Hong, Kaixun Jiang, Yipan Xu, and Wenqiang
+Zhang. Beyond token importance: Preserving spatial scaffolds for efficient vision-language-action inference. arXiv preprint
+arXiv:2609.36967, 2026.
+[5] Junzhou Chen, Jindong Wang, and Gang Zhou. Fast enough to act: Spatio-temporal visual token merging for low-latency
+robotic VLMs and VLAs. arXiv preprint arXiv:2606.29350, 2026.
+[6] Liang Chen, Haozhe Zhao, Tianyu Liu, Shuai Bai, Junyang Lin, Chang Zhou, and Baobao Chang. An image is worth 1/2
+tokens after layer 2: Plug-and-play inference acceleration for large vision-language models. In Computer Vision – ECCV
+2024, pages 19–35. Springer Nature Switzerland, 2024.
+[7] Hyeonwoo Cho, Donghyeon Baek, Yewon Kim, and Bumsub Ham. Improving visual token reduction via rectifying distortions
+for efficient multimodal LLM inference. In Proceedings of the 43rd International Conference on Machine Learning, pages
+19699–19716, 2026.
+[8] Joonmyung Choi, Sanghyeok Lee, Jaewon Chu, Minhyuk Choi, and Hyunwoo J. Kim. vid-TLDR: Training free token merging
+for light-weight video transformer. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 18771–18781, 2024.
+[9] Mohamed Dhouib, Davide Buscaldi, Sonia Vanier, and Aymen Shabou. PACT: Pruning and clustering-based token reduction
+for faster visual language models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 14582–14592, 2025.
+[10] Weichen Fan, Haiwen Diao, Penghao Wu, Siyuan Hu, Ziqi Huang, Tianqi Liu, Mingze Sun, Ziyi Wang, Zhongang Cai,
+Hanming Deng, Quan Wang, Lei Yang, Lewei Lu, Fangzhou Hong, Zhaoxi Chen, Dahua Lin, and Ziwei Liu. From pixels to
+actions – towards native vision-language-action policies. arXiv preprint arXiv:2611.06918, 2026.
+[11] Yingqi Fan, Junlong Tong, Anhao Zhao, and Xiaoyu Shen. What do visual tokens really encode? Uncovering sparsity and
+redundancy in multimodal large language models. In Proceedings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 11987–11997, 2026.
+[12] Senyu Fei, Siyin Wang, Junhao Shi, Zihao Dai, Jikun Cai, Pengfang Qian, Li Ji, Xinzhe He, Shiduo Zhang, Zhaoye Fei, Jinlan
+Fu, Jingjing Gong, and Xipeng Qiu. LIBERO-Plus: A progressive robustness benchmark for visual-language-action models.
+In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages 38574–38583,
+2026.
+MOSAIC-VLA
+9
+
+
+[PDF page 10]
+[13] Yuan Feng, Qize Yang, Ruizhe Chen, Sibo Song, Haolin He, Muzhi Zhu, Zihan Liu, Yunfei Chu, Xize Cheng, Yuxuan Wang,
+Jin Xu, and Xike Xie. VisionWeave: Weaving elastic visual representations as a native capability of MLLMs. arXiv preprint
+arXiv:2610.07987, 2026.
+[14] Juntao Gao, Feiyang Ye, Jing Zhang, and Wenjing Qian. Compressor-VLA: Instruction-guided visual token compression for
+efficient robotic manipulation. arXiv preprint arXiv:2511.18950, 2025.
+[15] Hsiang-Wei Huang, Wenhao Chai, Kuang-Ming Chen, Cheng-Yen Yang, and Jenq-Neng Hwang. ToSA: Token merging with
+spatial awareness. In IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS), pages 9654–9660, 2025.
+[16] Jeongseok Hyun, Sukjun Hwang, Su Ho Han, Taeoh Kim, Inwoong Lee, Dongyoon Wee, Joon-Young Lee, Seon Joo Kim,
+and Minho Shim. Multi-granular spatio-temporal token merging for training-free acceleration of video LLMs. In Proceedings
+of the IEEE/CVF International Conference on Computer Vision (ICCV), pages 23990–24000, 2025.
+[17] Kangye Ji, Yuan Meng, Jianbo Zhou, Ye Li, Chen Tang, and Zhi Wang. Test-time sparsity for extreme fast action diffusion. In
+Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages 9414–9423, 2026.
+[18] Titong Jiang, Xuefeng Jiang, Yuan Ma, Xin Wen, Bailin Li, Kun Zhan, Peng Jia, Yahui Liu, Sheng Sun, and Xianpeng Lang.
+The better you learn, the smarter you prune: Towards efficient vision-language-action models via differentiable token pruning.
+In IEEE International Conference on Robotics and Automation (ICRA), pages 20645–20652, 2026.
+[19] Wei Jiang and Wei Wang. Role-conditioned sub-token routing for efficient vision-language-action policies. arXiv preprint
+arXiv:2608.18410, 2026.
+[20] Omri Kaduri, Shai Bagon, and Tali Dekel. What’s in the image? A deep-dive into the vision of vision language models. In
+Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages 14549–14558, 2025.
+[21] Moo Jin Kim, Chelsea Finn, and Percy Liang. Fine-Tuning Vision-Language-Action Models: Optimizing Speed and Success.
+In Proceedings of Robotics: Science and Systems, Los Angeles, CA, USA, 2025.
+[22] Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti, Ted Xiao, Ashwin Balakrishna, Suraj Nair, Rafael Rafailov, Ethan P Foster,
+Pannag R Sanketi, Quan Vuong, Thomas Kollar, Benjamin Burchfiel, Russ Tedrake, Dorsa Sadigh, Sergey Levine, Percy
+Liang, and Chelsea Finn. OpenVLA: An open-source vision-language-action model. In Proceedings of The 8th Conference
+on Robot Learning, pages 2679–2713. PMLR, 2025.
+[23] Yuquan Li, Lianjie Ma, Han Ding, and Lijun Zhu. DepthCache: Depth-guided training-free visual token merging for
+vision-language-action model inference. arXiv preprint arXiv:2603.10469, 2026.
+[24] Ye Li, Yuan Meng, Zewen Sun, Kangye Ji, Chen Tang, Jiajun Fan, Xinzhu Ma, Shu-Tao Xia, Zhi Wang, and Wenwu Zhu.
+SP-VLA: A joint model scheduling and token pruning approach for VLA model acceleration. In International Conference on
+Learning Representations, 2026.
+[25] Zhuoyuan Li, Rui Zhao, Jin Wang, Hanwei Zhu, Cong Zhang, Giuseppe Valenzise, Weisi Lin, and Kin-Man Lam. Just
+noticeable difference modeling for token compression in vision-language-action models. arXiv preprint arXiv:2608.21247,
+2026.
+[26] Yuanchang Liang, Xiaobo Wang, Kai Wang, Shuo Wang, Xiaojiang Peng, Haoyu Chen, David Kim Huat Chua, and Prahlad
+Vadakkepat. Adaptive action chunking at inference-time for vision-language-action models. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition (CVPR), pages 20802–20811, 2026.
+[27] Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter Stone. LIBERO: Benchmarking knowledge
+transfer for lifelong robot learning. In Advances in Neural Information Processing Systems, pages 44776–44791. Curran
+Associates, Inc., 2023.
+[28] Ziyan Liu, Yeqiu Chen, Hongyi Cai, Tao Lin, Shuo Yang, Zheng Liu, and Bo Zhao. VLA-Pruner: Temporal-aware dual-level
+visual token pruning for efficient vision-language-action inference. arXiv preprint arXiv:2511.16449, 2025.
+[29] Shilin Ma, Chubin Zhang, Changyuan Wang, Yuji Wang, Yue Wu, Zixuan Wang, Jingqi Tian, Zheng Zhu, and Yansong Tang.
+SAFE-Pruner: Semantic attention-guided future-aware token pruning for efficient vision-language-action manipulation. In
+Computer Vision – ECCV 2026, pages 163–180. Springer, 2026.
+[30] Dmitrii Marin, Jen-Hao Rick Chang, Anurag Ranjan, Anish Prabhu, Mohammad Rastegari, and Oncel Tuzel. Token pooling
+in vision transformers for image classification. In Proceedings of the IEEE/CVF Winter Conference on Applications of
+Computer Vision (WACV), pages 12–21, 2023.
+[31] Narges Norouzi, Svetlana Orlova, Daan de Geus, and Gijs Dubbelman. ALGM: Adaptive local-then-global token merging for
+efficient semantic segmentation with plain vision transformers. In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 15773–15782, 2024.
+[32] Xiaohuan Pei, Yuxing Chen, Siyu Xu, Yunke Wang, Yuheng Shi, and Chang Xu. Action-aware dynamic pruning for efficient
+vision-language-action manipulation. In International Conference on Learning Representations, 2026.
+[33] Physical Intelligence. openpi. https://github.com/Physical-Intelligence/openpi, 2025. LIBERO results for the
+pi05_libero checkpoint in examples/libero/README.md.
+[34] Long Qian, Jiaqi Wei, Bingke Zhu, Yingying Chen, and Jinqiao Wang. Messages, not tokens: Grounded coresets for faithful
+VLM compression. arXiv preprint arXiv:2608.02134, 2026.
+MOSAIC-VLA
+10
+
+
+[PDF page 11]
+[35] Tomer Ronen, Omer Levy, and Avram Golbert. Vision transformers with mixed-resolution tokenization. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern Recognition Workshops (CVPRW), pages 4613–4622, 2023.
+[36] Haoyuan Shi, Xiancong Ren, Yingji Zhang, Qinfan Zhang, Jiayu Hu, Haozhe Shan, Han Dong, Jinpeng Lu, Yinda Chen,
+Yi Zhang, Yong Dai, and Xiaozhu Ju. VLA-Trace: Diagnosing vision-language-action models through representation and
+behavior tracing. arXiv preprint arXiv:2605.30117, 2026.
+[37] Hanzhen Wang, Jiaming Xu, Yushun Xiang, Jiayi Pan, Yongkang Zhou, Yong-Lu Li, and Guohao Dai. SpecPrune-VLA:
+Accelerating vision-language-action models via action-aware self-speculative pruning. In Proceedings of the 43rd International
+Conference on Machine Learning, pages 131532–131552. PMLR, 2026.
+[38] Yahong Wang, Juncheng Wu, Zhangkai Ni, Longzhen Yang, Yihang Liu, Chengmei Yang, Ying Wen, Lianghua He, Xianfeng
+Tang, Hui Liu, and Yuyin Zhou. When token pruning is worse than random: Understanding visual token information
+in VLLMs. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages
+31910–31919, 2026.
+[39] Zhenhailong Wang, Senthil Purushwalkam, Caiming Xiong, Silvio Savarese, Heng Ji, and Ran Xu. DyMU: Dynamic merging
+and virtual unmerging for efficient variable-length VLMs. In Advances in Neural Information Processing Systems, pages
+73020–73043. Curran Associates, Inc., 2025.
+[40] Joe H. Ward. Hierarchical grouping to optimize an objective function. Journal of the American Statistical Association, 58
+(301):236–244, 1963.
+[41] Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis. Efficient streaming language models with
+attention sinks. In International Conference on Learning Representations, 2024.
+[42] Lei Xiao, Jifeng Li, Juntao Gao, Feiyang Ye, Yan Jin, Jingjing Qian, Jing Zhang, Yong Wu, and Xiaoyuan Yu. AVA-VLA:
+Improving vision-language-action models with active visual attention. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages 13453–13463, 2026.
+[43] Jiuyi Xu, Chengyuan Qian, Zhengzhong Tu, Yang Sui, and Yangming Shi. FastVLA: Task-conditioned and temporally
+adaptive visual token compression for efficient vision-language-action models. arXiv preprint arXiv:2610.22146, 2026. To
+appear in WACV 2027.
+[44] Siyu Xu, Yunke Wang, Chenghao Xia, Dihao Zhu, Tao Huang, and Chang Xu. VLA-Cache: Efficient vision-language-action
+manipulation via adaptive token caching. In Advances in Neural Information Processing Systems, pages 164448–164473.
+Curran Associates, Inc., 2025.
+[45] Senqiao Yang, Yukang Chen, Zhuotao Tian, Chengyao Wang, Jingyao Li, Bei Yu, and Jiaya Jia. VisionZip: Longer is better
+but not necessary in vision language models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 19792–19802, 2025.
+[46] Yantai Yang, Yuhao Wang, Zichen Wen, Luo Zhongwei, Chang Zou, Zhipeng Zhang, Chuan Wen, and Linfeng Zhang.
+EfficientVLA: Training-free acceleration and compression for vision-language-action models. In Advances in Neural
+Information Processing Systems, pages 40891–40914. Curran Associates, Inc., 2025.
+[47] Xubing Ye, Yukang Gan, Yixiao Ge, Xiao-Ping Zhang, and Yansong Tang. ATP-LLaVA: Adaptive token pruning for large
+vision language models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR),
+pages 24972–24982, 2025.
+[48] Yifan Ye, Jiaqi Ma, Jun Cen, and Zhihe Lu. Token expand-merge: Training-free token compression for vision-language-action
+models. IEEE Robotics and Automation Letters, 11(8):9279–9286, 2026.
+[49] Hao Yin, Guangzong Si, and Zilei Wang. ClearSight: Visual signal enhancement for object hallucination mitigation in
+multimodal large language models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 14625–14634, 2025.
+[50] Hao Yin, Guangzong Si, and Zilei Wang. Lifting the veil on visual information flow in MLLMs: Unlocking pathways to
+faster inference. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages
+9382–9391, 2025.
+[51] Jingxuan Zhang, Yunta Hsieh, Zhongwei Wan, Haokun Lin, Xin Wang, Ziqi Wang, Yingtie Lei, and Mi Zhang. QuantVLA:
+Scale-calibrated post-training quantization for vision-language-action models. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages 39539–39549, 2026.
+MOSAIC-VLA
+11
+
+
+[PDF page 12]
+MOSAIC-VLA
+Supplementary Material
+This supplement has four parts: theory and algorithms (Part A), setup, timing, and statistics (Part B), mechanism,
+ablations, and additional results (Part C), and the real-robot evaluation (Part D). The accompanying video plays one
+paired block of each real-robot task with all four configurations side by side, and the paired LIBERO episode of Fig. 9.
+The list below locates the most frequently consulted material.
+Material
+Location
+Readout identity and residual bound, with proofs
+A.1
+Exact partition reference (fixed-tree DP)
+A.2
+Algorithms 1 and 2
+A.3
+Episode accounting and reproduction
+B.1
+Request latency of every configuration
+B.3
+Comparison families and baseline scope
+B.4
+Readout diagnostics on saved inputs
+C.1–C.5
+Bias placement and readout-route ablations
+C.6–C.7
+Second execution seed on the full benchmark
+C.8
+Full-benchmark success by suite
+C.9
+Three-budget similarity merging (Table 2)
+C.10
+Bias-scale sweep and pruner-merge extension
+C.11
+LIBERO-Plus confirmation and budget extensions
+C.13
+Real-robot protocol, outcomes, and raw counts
+D.1
+Real-robot readout diagnostics
+D.2
+Paired real-robot blocks and LIBERO episode
+video
+A Theory and Algorithms
+A.1 Readout Law
+Eq. (3) is an identity on the logits ℓ𝑖of one query: write 𝑥𝑖= ℓ𝑖−¯ℓ𝐺, so
+1
+𝑠𝐺
+Í
+𝑖𝑥𝑖= 0 and 𝐽𝐺= log 1
+𝑠𝐺
+Í
+𝑖𝑒𝑥𝑖. Jensen’s
+inequality gives 𝐽𝐺≥0. A second-order expansion with remainder, 𝑒𝑥≤1 + 𝑥+ 1
+2𝑥2𝑒𝑟𝐺for 𝑥≤𝑟𝐺= max𝑖𝑥𝑖,
+together with log(1 + 𝑦) ≤𝑦, gives
+0 ≤𝐽𝐺≤1
+2𝑒𝑟𝐺Var𝑖∈𝐺ℓ𝑖,
+(10)
+so 𝐽𝐺≈1
+2 Var𝑖∈𝐺ℓ𝑖for a small spread, and higher-order terms grow under strong compression. With keys 𝑘𝑖= 𝑊𝐾𝑧𝑖
+and the representative’s key 𝑊𝐾𝜇𝐺, the representative’s logit is the mean of its members’ logits, so 𝑑𝐺= 0, and
+Cauchy–Schwarz bounds the residual for every query: 0 ≤𝐽𝐺(𝑞) ≤∥𝑊⊤
+𝐾𝑞∥2 max𝑖∈𝐺∥𝑧𝑖−𝜇𝐺∥2/√𝑑𝑘. If keys are
+linear in features, ℓ𝑖= 𝑎⊤
+𝑞𝑧𝑖+ 𝑐𝑞with 𝑎𝑞= 𝑊⊤
+𝐾𝑞/√𝑑𝑘, then Var𝑖∈𝐺ℓ𝑖= 𝑎⊤
+𝑞Σ𝐺𝑎𝑞≤∥𝑎𝑞∥2𝐸(𝐺)/𝑠𝐺with Σ𝐺the
+within-region covariance. Averaging over queries gives
+E𝑞
+
+Var𝑖∈𝐺ℓ𝑖
+
+= 1
+𝑠𝐺
+∑︁
+𝑖∈𝐺
+(𝑧𝑖−𝜇𝐺)⊤𝑀(𝑧𝑖−𝜇𝐺)
+with 𝑀= E𝑞[𝑎𝑞𝑎⊤
+𝑞] = 𝑊⊤
+𝐾E[𝑞𝑞⊤]𝑊𝐾/𝑑𝑘, summed over heads. Isotropic queries give 𝑀∝𝑊⊤
+𝐾𝑊𝐾rather than the
+identity. Euclidean distortion is the case 𝑀= 𝑐𝐼, which needs no query statistics. For 𝑀= 𝑐𝐼, 𝑠𝐺E𝑞[𝐽𝐺] ≈𝑐
+2 𝐸(𝐺),
+so the total distortion Í
+𝐺𝐸(𝐺) that Tree and DP minimize equals, to second order, the mass-weighted heterogeneity
+of Eq. (5) when regions are read in proportion to their size.
+Eq. (5) follows from Eq. (4): 𝑒˜ℓ𝐺= 𝑍𝐺𝑒−(log 𝑠𝐺+𝐽𝐺−𝑑𝐺), and summing over regions compares the merged readout
+with the same query’s readout of the unmerged member keys. Writing 𝑥𝐺= 𝐽𝐺−𝑑𝐺, Jensen’s inequality gives
+−Í
+𝐺𝑤𝐺𝑥𝐺≤log Í
+𝐺𝑤𝐺𝑒−𝑥𝐺≤−min𝐺𝑥𝐺for the corrected readout. Across layers, upstream changes also move
+queries and nonvisual keys, and Fig. 3 measures the resulting shift end to end. The offset 𝑑𝐺= ˜ℓ𝐺−¯ℓ𝐺captures effects
+specific to the representative key, such as positional encoding and layer normalization. Merging also changes the value
+aggregation: to first order, the attention-weighted member mean differs from 𝜇𝐺by the within-group covariance of
+logits and values. Because 𝐽𝐺captures attention-mass dispersion while value aggregation also affects the output, we
+evaluate partitions by downstream action error and closed-loop success.
+MOSAIC-VLA
+12
+
+
+[PDF page 13]
+Algorithm 1: Hierarchical spatial budgeting for one view
+Input: Projected grid 𝑍, binary hierarchy T, budget 𝐵
+Output: Region means, original positions, and member counts
+Compute node means and split gains Δ𝐸bottom-up
+Compute priorities 𝑃using Eq. (9)
+Sort internal nodes by 𝑃, ancestors before descendants in ties
+Select the first 𝐵−1 splits and obtain frontier F
+Retain Uniform if the candidate does not reduce distortion
+Order regions by their original representative positions
+Pack (𝜇𝐺, pos(𝐺), |𝐺|) for each region
+A.2 Tree-Optimal Distortion Allocation
+The look-ahead priority of Eq. (9) is a greedy heuristic rather than an exact solver for fixed-budget distortion
+minimization. On a fixed binary hierarchy, the minimum within-region distortion for subtree 𝐺at budget 𝑏satisfies
+the dynamic program
+𝐹𝐺(1) = 𝐸(𝐺),
+(11)
+𝐹𝐺(𝑏) =
+min
+𝑏𝐿+𝑏𝑅=𝑏
+
+𝐹𝐺𝐿(𝑏𝐿) + 𝐹𝐺𝑅(𝑏𝑅)
+
+,
+(12)
+for feasible 𝑏≥2 with positive child budgets 𝑏𝐿, 𝑏𝑅, yielding the exact distortion-minimizing frontier within T.
+In 𝜋0.5, we evaluate fixed-tree DP in closed loop both with and without the count bias (Table 5), whereas the
+five-configuration OpenVLA-OFT benchmark evaluates Uniform and Tree. On CPU at 𝐵= 64 across two views, DP
+frontier selection from precomputed scalar node costs takes 0.76–0.80 ms, and full CPU execution including feature
+statistics and token packing takes 8.13 ms for DP versus 4.41 ms for Tree.
+A.3 Algorithms
+Algorithm 1 builds the Tree partition of one camera view, and Algorithm 2 runs MOSAIC-VLA for one request.
+Algorithm 2: MOSAIC-VLA for one request
+Input: Projected grid {𝑧𝑖} of each camera, with budget 𝐵and partition rule fixed per suite by the target rule
+Output: Action chunk
+foreach camera do
+if rule is Tree then
+compute node means 𝜇𝐺, sizes 𝑠𝐺, and gains Δ𝐸(𝐺) on T bottom-up
+take the 𝐵−1 splits with the largest 𝑃(𝐺), Eq. (9), ancestors first in ties, to form F
+fall back to the Uniform frontier if Í
+𝐺∈F 𝐸(𝐺) is not lower
+else
+take the Uniform frontier F and its region means
+emit (𝜇𝐺, pos(𝐺), 𝑠𝐺) for 𝐺∈F in source order, pos(𝐺) being the top-left source position
+run the frozen policy, all nonvisual tokens kept, with 𝑞⊤𝑘𝐺/√𝑑𝑘+ log 𝑠𝐺on every visual key in every readout path, Eq. (6)
+B Setup, Timing, and Statistics
+B.1 Reproducibility and Cost Accounting
+The OpenVLA-OFT primary and external comparisons comprise 24,000 episodes, and the 𝜋0.5 full-benchmark matrix
+comprises 32,000 episodes across 16 configurations. Execution seed 13 adds 10,000 OpenVLA-OFT and 6,000 𝜋0.5
+episodes at 𝐵= 64, and LIBERO-Plus adds 5,600 episodes at each of 𝐵= 16, 32, and 64 across the five configurations
+in Table 3 (1,120 paired conditions per configuration), totaling 88,800 closed-loop episodes before counting the
+200-condition diagnostic and ablation panels. Each success rate counts one episode per configuration, task, and initial
+state, including failures. Online MOSAIC-VLA has no tuned hyperparameters: development panels and offline budget
+selection use initial states 0–4 (200 conditions), while held-out budget evaluation uses disjoint initial states 5–24 (800
+conditions).
+We report three timing quantities: request latency (one end-to-end policy call including token compression,
+excluding one-time compilation), model time per episode (the sum of policy calls within an episode), and episode wall
+time (including simulator stepping). Sequence replay measures prepared inference on fixed recorded trajectories so all
+MOSAIC-VLA
+13
+
+
+[PDF page 14]
+compared configurations process identical inputs, while closed-loop timing records requests over the states visited
+during rollout. All compressed configurations keep Native’s action-execution horizon.
+Request-level speedups carry over to full episodes (Table 4). Without the count bias, failed rollouts run until the
+step limit, so Uniform issues 7.2% and 9.4% more requests per episode than Native in OpenVLA-OFT and 𝜋0.5 (on
+the 1,804 OpenVLA-OFT conditions solved by both Uniform and Uniform+log |𝐺|, request counts differ by only
+1.1%). Restoring the count bias keeps mean requests within 2.8% of Native and reduces estimated episode model time
+(mean requests times sequence-replay latency) by 45.6% and 39.0%. In 𝜋0.5, adding the bias lowers estimated episode
+model time from 1.67 s to 1.58 s because fewer steps outweigh the negligible mask overhead.
+Table 4. Requests and estimated model time per episode on the full benchmark at 𝐵= 64 (execution seed 7, 2,000 episodes per
+configuration). Model time multiplies mean requests per episode by sequence-replay latency (for OpenVLA-OFT, Table 8 covers
+Native and the corrected methods).
+Model
+Method
+Success (%) Requests vs. Native Model time (s)
+OpenVLA-OFT Native
+97.25
+19.75
+–
+1.70
+Uniform
+92.05
+21.18
++7.2%
+–
+Uniform+log |𝐺|
+96.65
+19.68
+−0.3%
+0.92
+Tree
+94.50
+20.30
++2.8%
+–
+Tree+log |𝐺|
+96.45
+19.79
++0.2%
+0.95
+𝜋0.5
+Native
+96.85
+32.40
+–
+2.59
+Uniform
+94.80
+35.46
++9.4%
+1.67
+Uniform+log |𝐺|
+96.50
+33.31
++2.8%
+1.58
+Tree
+95.25
+34.62
++6.8%
+1.64
+Tree+log |𝐺|
+96.80
+32.75
++1.1%
+1.55
+On 20 saved LIBERO-Spatial inputs (320 timed calls), replaying Uniform, zero-mask Uniform, and Uniform+log |𝐺|
+averages 46.69, 47.01, and 47.00 ms, and the corresponding Tree runs average 47.87, 48.43, and 48.49 ms, confirming
+that constructing and applying the additive bias adds negligible latency (expanded 𝜋0.5 readout diagnostics follow in
+Sec. C.1).
+Table 5. 𝜋0.5 partition rules at 𝐵= 64 on the full benchmark (2,000 episodes per cell), without (“None”) and with the count bias,
+alongside observed closed-loop mean request times.
+Success (%)
+ms/request
+Rule
+None
++log |𝐺|
+None
++log |𝐺|
+Uniform
+94.80
+96.50
+40.14
+40.04
+Tree
+95.25
+96.80
+40.17
+40.15
+Greedy
+96.00
+96.40
+40.32
+40.25
+DP
+95.30
+96.10
+40.25
+40.21
+B.2 OFT Partition and Overhead Diagnostics
+On 4,000 first-observation camera grids in OpenVLA-OFT (2,000 conditions per camera, Table 6), Tree reallocates an
+average of 10.90 and 7.14 refinement splits relative to the equal-depth Uniform grid, changing 30.49 and 20.42 region
+representatives in the main and wrist views and lowering within-region distortion on every view. Component timing
+inside the end-to-end request call shows that Uniform token packing takes 0.05–0.06 ms per request, Tree partitioning
+and packing take 1.25–1.35 ms, and count-bias mask construction takes about 0.12 ms (Table 7).
+Table 6. OpenVLA-OFT first-observation Tree partition statistics at 𝐵= 64 (2,000 conditions per view).
+Statistic
+Camera 0
+Camera 1
+Standard regions (%)
+52.36
+68.09
+Changed representatives
+30.49
+20.42
+Extra refinement tokens
+10.90
+7.14
+B.3 Sequence-Replay Request Timing
+Table 8 reports sequence-replay latency for OpenVLA-OFT and the public pruners, and Table 9 reports the
+corresponding measurements across all 17 𝜋0.5 configurations. At 64 total tokens, Uniform+log |𝐺| and Tree+log |𝐺|
+MOSAIC-VLA
+14
+
+
+[PDF page 15]
+Table 7. OpenVLA-OFT per-request compression overhead (ms), included in total request latency.
+Method
+Pack
+Correction mask
+Native
+0.000
+0.000
+Uniform
+0.061
+0.000
+Tree
+1.245
+0.000
+Uniform+log |𝐺|
+0.053
+0.116
+Tree+log |𝐺|
+1.349
+0.120
+serve OpenVLA-OFT requests 1.88× and 1.85× faster than Native, while in 𝜋0.5 adding the count bias changes mean
+request time by at most 0.18 ms at any budget. Replaying uncorrected OpenVLA-OFT Uniform at 𝐵= 64 on the same
+40 recorded sequences in an additional RTX 5090 timing run averages 48.07 ms per request (1.81× relative to its
+same-run 87.13 ms Native reference, and 1.79× relative to the 85.99 ms Native mean of Table 8 used across Table 1a).
+Table 8. Sequence-replay request latency for OpenVLA-OFT and public pruners on one RTX 5090 (1,530 requests per configuration:
+40 trajectories recorded from 128-token SAFE-Pruner rollouts, replayed twice with state progression after warmup, first requests
+included). Each method runs in its upstream implementation in separate load blocks. Speedup is Native mean over configuration
+mean, TFLOPs count covered dense-equivalent matrix, convolution, and attention operations (1012 per request), and Aux. counts
+auxiliary forwards (included in SAFE-Pruner’s p95 on sequence-initial requests).
+Method
+Total tokens
+Mean (ms)
+p95 (ms)
+Speedup
+TFLOPs
+Aux.
+Native
+512
+85.99
+87.85
+1.00×
+8.94
+0
+U+L B32
+64
+45.67
+47.63
+1.88×
+2.85
+0
+T+L B32
+64
+46.44
+48.50
+1.85×
+2.85
+0
+U+L B64
+128
+46.93
+48.87
+1.83×
+3.70
+0
+T+L B64
+128
+48.15
+50.20
+1.79×
+3.70
+0
+ADP
+64
+45.98
+47.30
+1.87×
+2.86
+0
+ADP
+128
+46.82
+48.54
+1.84×
+3.72
+0
+SAFE
+64
+57.79
+140.55
+1.49×
+4.12
+122
+SAFE
+128
+59.17
+142.05
+1.45×
+4.90
+122
+VLA-Pruner
+64
+54.08
+55.25
+1.59×
+3.59
+0
+VLA-Pruner
+128
+56.59
+58.15
+1.52×
+4.35
+0
+Table 9. Sequence-replay request latency of 𝜋0.5 on one RTX 5080 (ms, mean / p95) over 2,518 requests per configuration (40
+Native trajectories totaling 1,259 requests, replayed twice after warmup, first requests included). All 17 configurations share one
+compiled runtime and time full synchronized inference calls including action host transfer.
+𝐵
+Uniform
+Uniform+log |𝐺|
+Tree
+Tree+log |𝐺|
+Native
+79.97 / 81.35
+16
+42.33 / 43.98
+42.43 / 43.94
+42.42 / 43.77
+42.52 / 44.03
+32
+42.70 / 44.15
+42.67 / 43.98
+42.69 / 44.13
+42.75 / 44.09
+64
+47.23 / 48.64
+47.41 / 48.83
+47.29 / 48.58
+47.25 / 48.69
+128
+53.28 / 54.61
+53.39 / 54.71
+53.38 / 54.64
+53.44 / 54.82
+B.4 Comparison Families and Baseline Scope
+Prespecified Comparison Families.
+On the 200-condition development panels, confidence levels follow Bonferroni
+adjustment within each study’s comparison family: the correction-path study at 𝐵= 64 tests one primary contrast
+(95%) and four secondary contrasts (98.75%, while the 𝐵= 16 route contrasts report nominal 95% task-cluster
+bootstrap intervals), the four-budget OpenVLA-OFT partition study tests four primary contrasts (98.75%), the
+three-budget OpenVLA-OFT similarity-merging study tests three primary contrasts (98.33%) and six secondary
+contrasts (99.17%), the 𝐵= 32 𝜋0.5 merging study tests one primary contrast (95%) and three secondary contrasts
+(98.33%), and the 𝜋0.5 interaction contrasts form a separate family.
+Public Implementation Scope.
+Table 1b evaluates the author-released OpenVLA-OFT implementations of ADP,
+SAFE-Pruner, and VLA-Pruner under our execution-seed protocol at fixed per-query budgets of 64 and 128 total visual
+tokens, keeping each method’s token-selection rule while disabling full-token fallback so every request runs at the
+target budget. Because the public repositories of all three methods release OpenVLA-OFT code only (SAFE-Pruner’s
+MOSAIC-VLA
+15
+
+
+[PDF page 16]
+paper also reports 𝜋0.5 results [29], without a public 𝜋0.5 release), pruner comparisons use OpenVLA-OFT, where
+each repository’s unpruned reference matches Native within 0.8 percentage points.
+C Mechanism, Ablations, and Additional Results
+C.1 Saved-Input Readout Measurements
+We measure visual attention share error against same-input Native across all expert cells. Let 𝑝ℓℎ𝑓denote the mean
+visual attention probability over the first five action queries at expert layer ℓ∈{1, . . . , 18}, head ℎ∈{1, . . . , 8}, and
+flow step 𝑓∈{1, . . . , 10}, with ⟨·⟩ℓℎ𝑓averaging across all 18 × 8 × 10 cells:
+𝐷cell =
+
+|𝑝ℓℎ𝑓−𝑝Native
+ℓℎ𝑓|
+
+ℓℎ𝑓.
+For each cell (ℓ, ℎ, 𝑓), let ¯𝑚ℓℎ𝑓= 1
+5
+Í5
+𝑞=1
+Í
+𝑗∈V 𝑎ℓℎ𝑓,𝑞𝑗𝑣ℓℎ𝑓, 𝑗be the query-averaged visual message vector: visual-
+message RMSE averages the RMSE between compressed and Native ¯𝑚ℓℎ𝑓across cells, and translation-command
+RMSE compares the first five predicted (Δ𝑥, Δ𝑦, Δ𝑧) commands against same-input Native. Across all saved-input
+diagnostics, attention hooks leave predicted actions bitwise unchanged, and repeated instrumented passes agree exactly.
+C.1.1
+First-Observation Diagnostic: 200 Observations
+On 200 saved first observations from recorded Native episodes (all 40 tasks, initial states 0–4), Table 10 reports
+𝐷cell, visual-message RMSE, and translation-command RMSE for Native and six 𝐵= 64 compressed configurations
+in 𝜋0.5. Correcting the action expert reduces 𝐷cell from 0.1450 to 0.0434 under Uniform, while correcting both
+readout paths lowers message and action RMSE further, and Tree+log |𝐺| achieves the lowest errors among all six
+compressed configurations across all three metrics (0.0325, 0.1136, and 0.0343). On the same 200 observations at
+𝐵= 16, Table 11 compares translation-command RMSE in both 𝜋0.5 and OpenVLA-OFT when diluting readout on
+all 256 tokens (𝛾= 0.25) versus restoring Native share (𝛾= 1) on 16 Uniform tokens per camera.
+Table 10. Saved-input readout diagnostic in 𝜋0.5 at 𝐵= 64 across 200 first observations (40 tasks, initial states 0–4) relative to
+same-input Native. Prefix, expert, and both indicate where + log |𝐺| is applied.
+Configuration
+Share error
+Message RMSE
+Translation RMSE
+Native
+0.0000
+0.0000
+0.0000
+Uniform
+0.1450
+0.1583
+0.0555
+Uniform, both
+0.0456
+0.1313
+0.0428
+Uniform, prefix
+0.1514
+0.1549
+0.0491
+Uniform, expert
+0.0434
+0.1434
+0.0493
+Tree
+0.1206
+0.1460
+0.0449
+Tree, +log |𝐺|
+0.0325
+0.1136
+0.0343
+Table 11. Translation-command RMSE against same-input Native at 𝐵= 16 on 200 saved observations (𝜋0.5 / OpenVLA-OFT),
+crossing full (256) versus merged (16 Uniform) tokens with restored (𝛾= 1) versus diluted (𝛾= 0.25 on Native, or uncorrected
+merging) readout.
+Visual tokens
+Readout restored
+Readout diluted
+All 256 per camera
+0 (Native)
+0.073 / 0.109
+16 merged per camera
+0.076 / 0.109
+0.150 / 0.197
+C.1.2
+Intervention on Action-Expert Visual Share
+To test whether prefix correction still helps once the action expert’s visual share matches Native, a second 𝐵= 64
+experiment fixes the Uniform partition on the same 200 observations and steers every expert layer, head, flow step, and
+action query (1, . . . , 10) to its same-input Native visual share 𝜌. Given a rounded attention row 𝑎with 𝐴𝑉= Í
+𝑗∈V 𝑎𝑗
+and 𝐴𝑂= Í
+𝑗∉V 𝑎𝑗(when 𝐴𝑉, 𝐴𝑂> 0), we rescale in FP32 and cast back to BF16:
+e𝑎𝑗=
+(
+𝜌𝑎𝑗/𝐴𝑉,
+𝑗∈V,
+(1 −𝜌) 𝑎𝑗/𝐴𝑂,
+𝑗∉V,
+MOSAIC-VLA
+16
+
+
+[PDF page 17]
+matching the target normalized share 𝐴𝑉/(𝐴𝑉+ 𝐴𝑂) to a maximum observed error of 0.00141 while preserving
+masked zeros and within-group relative weights up to BF16 rounding. Crossing Native-share steering with prefix
+correction off or on, alongside self-share rescaling controls (which set 𝜌to each row’s own current normalized
+share, inducing at most 0.000354 action RMSE from BF16 recasting) and the unmodified paths, yields the eight
+configurations in Table 12.
+Using 10,000 task-cluster bootstrap draws within suites (seed 20261027), Table 13 evaluates the prespecified
+primary contrast (prefix correction on minus off under Native-share steering, 95% interval) and two secondary
+Native-share versus self-share contrasts (97.5% intervals). All three intervals lie wholly below zero, with prefix
+correction reducing command error in every suite even when the expert’s scalar visual share is already matched to
+Native, reflecting improved multimodal prefix representations.
+Table 12. Action-expert Native-share intervention on 200 first 𝜋0.5 observations with Uniform at 𝐵= 64 (errors relative to
+same-input Native, where Share error is raw 𝐷cell and the intervention targets normalized share 𝐴𝑉/(𝐴𝑉+ 𝐴𝑂)).
+Configuration
+Share error
+Message RMSE
+Translation RMSE
+Native
+0.0000
+0.0000
+0.0000
+Uniform
+0.1450
+0.1583
+0.0555
+Uniform, both
+0.0456
+0.1313
+0.0428
+Uniform, prefix
+0.1514
+0.1549
+0.0491
+No prefix, self share
+0.1450
+0.1583
+0.0555
+Prefix, self share
+0.1514
+0.1549
+0.0491
+No prefix, Native share
+0.0001
+0.1397
+0.0471
+Prefix, Native share
+0.0001
+0.1312
+0.0410
+Table 13. Prespecified translation-command RMSE contrasts for the Native-share intervention (Table 12). Row 1 is the primary
+contrast (95% interval), and rows 2–3 form the secondary family (97.5% intervals), where negative values denote lower error.
+Contrast
+Difference
+Confidence interval
+Prefix effect at Native share
+−0.0061
+[−0.0083, −0.0039] (95%)
+Native vs. self share, no prefix
+−0.0084
+[−0.0119, −0.0050] (97.5%)
+Native vs. self share, prefix
+−0.0081
+[−0.0119, −0.0044] (97.5%)
+C.2 Controlled-Share Cells
+Table 14 lists every controlled-share cell, including OpenVLA-OFT at 𝐵= 24, which Fig. 3c leaves out for legibility.
+Table 14. Success (%) with the action path’s visual share set to 𝛾times Native. Fixed Uniform+log |𝐺| tokens, 200 conditions
+per cell. At 𝐵= 24 and 48, Uniform uses balanced 6 × 4 and 8 × 6 grids of rectangles with their true member counts. At 𝛾= 0 the
+action path reads no visual token directly.
+𝛾
+Model
+𝐵
+0 0.25
+0.5 0.75
+0.9
+1
+OpenVLA-OFT 16
+–
+5.0 36.0 56.5 67.0 62.0
+OpenVLA-OFT 24
+– 16.0 55.5 77.5 84.0 85.0
+OpenVLA-OFT 32
+– 26.5 72.5 88.0 90.5 92.5
+OpenVLA-OFT 48
+– 29.5 82.0 95.5 96.5 97.0
+OpenVLA-OFT 64
+0.0
+–
+–
+–
+– 96.5
+OpenVLA-OFT 128 0.0
+–
+–
+–
+– 95.0
+𝜋0.5
+32
+– 19.5 74.0 87.0 88.5 83.5
+𝜋0.5
+64
+– 38.0 91.5 94.5 96.0 95.0
+C.3 Partitions, Corrected Readout, and Action Error
+We test prediction (iii) on the 200 saved 𝜋0.5 inputs (40 tasks, initial states 0–4) with Uniform, Tree, Greedy, and
+fixed-tree DP at 𝐵= 16, 32, and 64, all with the bias on both paths and with each input’s observation and flow noise
+held fixed (Table 15 and Fig. 7). The shift is the median visual log-odds change against Native over the action expert’s
+18 layers, 10 flow steps, eight heads, and first five action queries. Action error is the mean squared difference of the
+first five translation commands from Native’s. At 𝐵= 64, all three adaptive partitions leave a smaller corrected shift
+than Uniform, with fixed-tree DP achieving the smallest shift: Tree, Greedy, and DP shrink the shift magnitude by
+36%, 25%, and 41% and lower action error by 32%, 38%, and 52%. At 𝐵= 16 and 𝐵= 32, DP continues to reduce
+MOSAIC-VLA
+17
+
+
+[PDF page 18]
+action error by 18% and 16% relative to Uniform+log |𝐺|. Median nonvisual log-mass changes remain within 0.02
+nats across all configurations, confirming that the corrected log-odds shift is almost purely visual.
+Table 15. Partitions in 𝜋0.5 with the bias on both paths, 200 saved inputs. Σ𝐸is distortion relative to one region per camera,
+Share the action expert’s mean visual attention (Native 31.7%), Shift the corrected visual log-odds shift against Native, and Err. the
+translation error against Native. Δ columns give the change relative to Uniform at the same budget, with 95% task-cluster intervals.
+𝐵
+Rule
+Σ𝐸(rel.)
+Share (%)
+Shift
+Δ vs. U (%)
+Err. (10−3)
+Δ vs. U (%)
+16
+Uniform
+0.626
+28.2
+−0.334
+–
+8.70
+–
+Tree
+0.619
+27.9
+−0.337
++1 [−1, +3]
+7.13
+−18 [−29, −7]
+Greedy
+0.617
+27.7
+−0.350
++5 [+2, +8]
+7.48
+−14 [−27, 0]
+DP
+0.614
+27.6
+−0.358
++7 [+5, +10]
+7.15
+−18 [−33, −3]
+32
+Uniform
+0.516
+28.4
+−0.284
+–
+4.13
+–
+Tree
+0.495
+27.7
+−0.336
++18 [+16, +21]
+4.12
+−0.3 [−12, +10]
+Greedy
+0.484
+27.8
+−0.309
++9 [+6, +12]
+3.69
+−11 [−30, +11]
+DP
+0.478
+27.9
+−0.303
++7 [+3, +10]
+3.47
+−16 [−29, −2]
+64
+Uniform
+0.370
+28.2
+−0.289
+–
+2.43
+–
+Tree
+0.348
+29.4
+−0.186
+−36 [−38, −33]
+1.64
+−32 [−44, −19]
+Greedy
+0.341
+29.0
+−0.216
+−25 [−28, −23]
+1.51
+−38 [−51, −22]
+DP
+0.328
+29.5
+−0.171
+−41 [−43, −38]
+1.16
+−52 [−60, −42]
+0.60
+0.65
+Distortion ΣE (rel.)
+−0.6
+−0.4
+−0.2
+0.0
+Corrected log-odds shift
+(a) B = 16
+0.45
+0.50
+0.55
+Distortion ΣE (rel.)
+(b) B = 32
+0.30
+0.35
+0.40
+Distortion ΣE (rel.)
+(c) B = 64
+B = 16
+B = 32
+B = 64
+−60
+−40
+−20
+0
+Action error vs. Uniform (%)
+= Uniform
+(d) Action error
+Uniform
+Tree
+Greedy
+DP
+Figure 7. Distortion, corrected readout, and action error in 𝜋0.5. (a–c) Relative distortion against the corrected visual log-odds
+shift for four partitions with the bias, per saved input (small markers) and on average (large markers). (d) Translation error against
+Native relative to Uniform at the same budget, with 95% task-cluster intervals.
+C.4 Where the Action Expert Reads
+Fig. 8 places this attention on image patches for two saved inputs fixed before measurement, the first request of task 0
+from initial state 0 in LIBERO-Spatial and LIBERO-Long. Each patch shows the action expert’s attention probability
+averaged over the first five action queries, eight heads, 18 layers, and ten flow steps, and a merged token’s probability
+is spread evenly over its member patches for display. In Native, 77% and 79% of the visual attention falls on the wrist
+camera and about half on the bottom quarter of the wrist image, where the gripper fingers appear. Diluting Native to
+𝛾= 0.242 keeps this pattern at 0.24 of its weight. Uniform merging at 𝐵= 16 leaves 0.18 and 0.29 of Native’s visual
+share, and the bias restores 0.86 and 0.97, again concentrated on the gripper region.
+C.5 Where the Lost Visual Share Goes
+On 200 saved 𝜋0.5 observations at 𝐵= 64, Table 16 splits the action path’s attention over four key types: visual keys,
+the first language key, identified by its fixed position before measurement, the other language keys, and the action keys.
+Shares average over queries, heads, layers, and flow steps. In Native the first language key alone holds 34.9% of this
+attention, more than all visual keys together (31.7%), as expected of an attention sink [41]. Uncorrected Uniform
+lowers the visual share to 17.2%, while the first language key, the remaining language keys, and the action keys gain
+4.53, 4.64, and 5.31 percentage points, spreading the lost visual share across all nonvisual token groups. Adding the
+count bias restores the visual share to 28.2%.
+C.6 Correction-Path Evaluation Protocol
+To isolate the two readout paths of 𝜋0.5 in closed loop, we evaluate four Uniform merging routes (bias on neither
+path, prefix only, action expert only, or both) across the 200 paired development conditions (all 40 tasks, initial states
+MOSAIC-VLA
+18
+
+
+[PDF page 19]
+Spatial, agent
+×1.00
+Native
+×0.24
+Native, share ×0.242
+×0.18
+Uniform, B = 16
+×0.86
+Uniform +log|G|
+×0.86
+Tree +log|G|
+Spatial, wrist
+Long, agent
+×1.00
+×0.24
+×0.29
+×0.97
+×0.97
+Long, wrist
+Figure 8. Where 𝜋0.5’s action expert reads. Attention probability per image patch on two saved inputs (rows: suite and camera),
+on one color scale per input, for Native, Native diluted to 𝛾= 0.242, and Uniform merging at 𝐵= 16 without and with the bias, and
+Tree+log |𝐺|. Labels give each setting’s total visual share relative to Native on that input. A merged token’s probability is spread
+evenly over its member patches.
+Table 16. Action-path attention (%) of 𝜋0.5 by key type on 200 saved observations at 𝐵= 64, with the change under uncorrected
+Uniform and its 95% task-cluster interval.
+Key type
+Native
+Uniform
+Uniform+log |𝐺|
+Uniform −Native
+Visual keys
+31.7
+17.2
+28.2
+−14.47 [−14.62, −14.33]
+First language key
+34.9
+39.4
+35.8
+4.53 [4.38, 4.67]
+Other language keys
+8.8
+13.5
+10.3
+4.64 [4.50, 4.79]
+Action keys
+24.6
+29.9
+25.8
+5.31 [5.22, 5.39]
+0–4, 800 episodes per panel) on one RTX 5080 with fresh per-episode simulator processes, identical initial states and
+flow-noise schedules, ten predicted actions, five executed actions per request, ten flow steps, and 64 language slots,
+computing all paired contrasts within each study’s own rollouts. Paired differences average equally across tasks and
+suites using 10,000 task-cluster bootstrap draws within suites (seed 20261025). At 𝐵= 64, the four routes succeed in
+188, 188, 192, and 193 of 200 trials (94.0%, 94.0%, 96.0%, and 96.5%, Table 17): both-minus-expert-only is the
+primary contrast (95% interval), the remaining four comparisons form the secondary family (98.75% intervals), and
+among the 13 conditions where uncorrected merging and dual-path correction disagree, dual-path correction wins 9.
+Table 17. Prespecified correction-path contrasts in 𝜋0.5 at 𝐵= 64 (percentage points, 200 paired conditions). Row 1 is the
+primary contrast (95%) and rows 2–5 form the secondary family (98.75%), where Interaction is both −prefix-only −expert-only +
+none.
+Comparison
+Difference (pp)
+CI level
+Interval (pp)
+Both −expert-only
++0.5
+95%
+[−2.5, 4.5]
+Prefix-only −none
++0.0
+98.75%
+[−5.5, 4.5]
+Expert-only −none
++2.0
+98.75%
+[−3.5, 7.5]
+Both −prefix-only
++2.5
+98.75%
+[−1.0, 6.5]
+Interaction
++0.5
+98.75%
+[−5.0, 6.5]
+MOSAIC-VLA
+19
+
+
+[PDF page 20]
+Closed-Loop Routes at 𝐵= 16.
+Repeating the four routes at 𝐵= 16 on the same 200 conditions yields 12.0%,
+32.5%, 38.0%, and 67.5% success with the bias applied nowhere, on the prefix only, on the expert only, and on both
+paths (Table 18). Applying proportional attention only on the language prefix, analogous to single-backbone VLM
+merging [9], leaves the action expert diluted under strong compression (32.5% vs. 67.5% with both paths), whereas
+Table 13 confirms an independent prefix benefit under matched expert share and Table 17 shows the closed-loop gap
+narrowing at 𝐵= 64.
+Table 18. Closed-loop readout routes in 𝜋0.5 at 𝐵= 16 (paired differences in percentage points across 200 conditions, 95%
+task-cluster bootstrap intervals from 10,000 draws).
+Contrast
+Difference (pp)
+95% interval
+Prefix −none
++20.5
+[13.0, 28.0]
+Expert −none
++26.0
+[17.0, 35.0]
+Both −none
++55.5
+[45.0, 65.0]
+Both −prefix
++35.0
+[24.5, 45.0]
+Both −expert
++29.5
+[19.0, 40.0]
+Interaction
++9.0
+[−5.0, 22.5]
+C.7 Where the Bias Is Applied
+This ablation merges inside 𝜋0.5’s 27-layer SigLIP encoder, before layer 26, with the Tree partition at 𝐵= 16, so
+the last two encoder layers already see merged tokens. Four arms share the merge position, the groups, and 𝛼= 1,
+and form a 2 × 2 design over where log 𝑠𝐺enters: nowhere, in the remaining encoder layers only, on the prefix
+and action-expert readout paths only, or in both. Each arm runs the 200 development conditions (40 tasks, initial
+states 0–4) with execution seed 7 (Table 19). The three contrasts against no correction and the interaction form one
+comparison family with Bonferroni-adjusted task-cluster intervals (5,000 draws, seed 20261101).
+Correcting only inside the encoder leaves success at the uncorrected level (31.5% against 30.5%, +1.0 points,
+[−5.5, 7.5]). Correcting the readout paths gives 74.5%, +44.0 points ([31.0, 57.0]), and adding the encoder correction
+on top does not add to it (73.0%, +42.5 points, [29.5, 55.0], interaction −2.5 points, [−11.5, 6.0]). Size-weighted
+attention inside the encoder, as in encoder-side merging [3, 39], therefore does not substitute for restoring the count
+where the policy reads.
+Table 19. Correction placement in 𝜋0.5 at 𝐵= 16 with merging inside the vision encoder (2 × 2 over encoder and readout
+correction), 200 conditions per configuration. Success (%) with 95% task-cluster intervals.
+Configuration Bias in encoder Bias on readout
+Success (%)
+No correction
+no
+no
+30.5 [22.0, 39.5]
+Encoder only
+yes
+no
+31.5 [23.0, 40.5]
+Readout only
+no
+yes
+74.5 [65.0, 83.0]
+Both
+yes
+yes
+73.0 [63.0, 82.0]
+C.8 Second Execution Seed on the Full Benchmark
+The full 𝐵= 64 benchmark is repeated with execution seed 13 on the same 2,000 conditions per configuration (40
+tasks with 50 released initial states each), whereas the main results use seed 7. OpenVLA-OFT runs the simulator with
+environment seeds 0 and 13 for the two executions and 𝜋0.5 with 7 and 13, and checkpoints, preprocessing, merging,
+and the count bias are unchanged. Because the two executions share the same 2,000 conditions, Table 20 reports each
+execution alongside their mean.
+Seed 13 reproduces the seed-7 pattern. Uniform+log |𝐺| is 0.80 points below Native in OpenVLA-OFT and 0.25
+points above it in 𝜋0.5, against 0.60 and 0.35 points below with seed 7. The bias adds 3.85 and 2.80 points to Uniform
+(4.60 and 1.70 with seed 7), and 1.65 points to Tree in OpenVLA-OFT (1.95). Per condition, Uniform+log |𝐺|
+succeeds where Uniform fails in 119 and 94 conditions, and the reverse holds in 42 and 38. The gain is again largest
+on LIBERO-Long: 8.8 points in OpenVLA-OFT (82.6% to 91.4%) and 6.2 in 𝜋0.5 (88.6% to 94.8%), against 10.6 and
+3.6 with seed 7.
+C.9 Full-Benchmark Success by Suite
+Table 21 breaks the full-benchmark results down by suite. With the count bias, both partitions stay within 1.8 points
+of Native in every suite of both models, and the bias gains most on LIBERO-Long, where it lifts Uniform from 82.8%
+to 93.4% in OpenVLA-OFT and from 89.4% to 93.0% in 𝜋0.5.
+MOSAIC-VLA
+20
+
+
+[PDF page 21]
+Table 20. Full-benchmark success (%) at 𝐵= 64 under two execution seeds, 2,000 conditions per configuration and seed. Seed 7
+is Table 1a. In 𝜋0.5, the second seed covers Native, Uniform, and Uniform+log |𝐺|.
+Model
+Method
+Seed 7
+Seed 13
+Mean
+OpenVLA-OFT
+Native
+97.25
+96.90
+97.08
+Uniform
+92.05
+92.25
+92.15
+Uniform+log |𝐺|
+96.65
+96.10
+96.38
+Tree
+94.50
+94.70
+94.60
+Tree+log |𝐺|
+96.45
+96.35
+96.40
+𝜋0.5
+Native
+96.85
+96.50
+96.68
+Uniform
+94.80
+93.95
+94.38
+Uniform+log |𝐺|
+96.50
+96.75
+96.63
+Table 21. Full-benchmark success (%) at 𝐵= 64 by LIBERO suite for every partition with and without the count bias. Each suite
+has 500 episodes per configuration and the average 2,000. Rows within a model share conditions. Long is LIBERO-10.
+Configuration
+Spatial
+Object
+Goal
+Long
+Avg.
+OpenVLA-OFT
+Native
+97.6
+97.6
+98.6
+95.2
+97.25
+Uniform
+95.4
+97.8
+92.2
+82.8
+92.05
+Tree
+96.8
+96.6
+94.6
+90.0
+94.50
+Uniform+log |𝐺|
+97.2
+99.0
+97.0
+93.4
+96.65
+Tree+log |𝐺|
+97.4
+97.6
+96.8
+94.0
+96.45
+𝜋0.5
+Native
+99.0
+98.4
+98.0
+92.0
+96.85
+Uniform
+97.4
+97.0
+95.4
+89.4
+94.80
+Tree
+98.0
+97.4
+98.0
+87.6
+95.25
+Uniform+log |𝐺|
+98.2
+97.0
+97.8
+93.0
+96.50
+Tree+log |𝐺|
+98.4
+97.4
+98.6
+92.8
+96.80
+C.10 Three-Budget Similarity Merging
+We evaluate within-camera bipartite similarity merging (ToMe) with and without the count bias across 𝐵∈{16, 32, 64}
+in OpenVLA-OFT and 𝜋0.5 (Table 2). In OpenVLA-OFT, the six ToMe configurations run on the 200 shared
+development conditions (40 tasks, initial states 0–4, seed 7, eight executed actions per request) paired with
+the Uniform+log |𝐺| and Tree+log |𝐺| episodes of the four-budget study from identical initial simulation states,
+observations, and instructions (Table 23). Within each camera’s projected grid, the adapter performs size-weighted
+bipartite matching, assigns each merged region its minimum member position, preserves camera order and nonvisual
+positions, and optionally adds + log |𝐺| across all language layers.
+Table 22. Prespecified OpenVLA-OFT similarity-merging contrasts on 200 paired conditions (U/T/M denote Uniform/Tree/ToMe,
++L adds + log |𝐺|, and the last column counts discordant successes). Three primary comparisons use 98.33% intervals and six
+secondary comparisons use 99.17% intervals.
+𝐵
+Contrast
+Confidence
+Δ (pp)
+Adjusted interval (pp)
+Only first / second
+16
+M+L −U+L
+98.33%
+−33.5
+[−43.00, −24.00]
+2 / 69
+32
+M+L −U+L
+98.33%
+−11.5
+[−18.50, −4.50]
+7 / 30
+64
+M+L −U+L
+98.33%
++2.0
+[−1.00, 5.50]
+5 / 1
+16
+T+L −M+L
+99.17%
++52.5
+[41.50, 62.00]
+105 / 0
+16
+M+L −M
+99.17%
++10.0
+[3.00, 18.00]
+20 / 0
+32
+T+L −M+L
+99.17%
++19.5
+[9.50, 29.50]
+42 / 3
+32
+M+L −M
+99.17%
++32.5
+[20.50, 44.50]
+67 / 2
+64
+T+L −M+L
+99.17%
+−1.5
+[−4.00, 0.00]
+1 / 4
+64
+M+L −M
+99.17%
++7.5
+[1.83, 14.50]
+17 / 2
+Resampling ten whole tasks per suite over 10,000 bootstrap draws (seed 20261027), Table 22 reports the three
+primary contrasts (ToMe+log |𝐺| minus Uniform+log |𝐺| at each budget, 98.33% intervals) and six secondary contrasts
+comparing Tree+log |𝐺| against ToMe+log |𝐺| and ToMe+log |𝐺| against uncorrected ToMe (99.17% intervals).
+Adding + log |𝐺| improves ToMe at every budget, while Uniform+log |𝐺| and Tree+log |𝐺| lead ToMe+log |𝐺| by
+wide margins at 𝐵= 16 and 32, and at 𝐵= 64 ToMe+log |𝐺| (198/200) and Uniform+log |𝐺| (194/200) have an
+MOSAIC-VLA
+21
+
+
+[PDF page 22]
+interval spanning zero.
+Table 23. OpenVLA-OFT similarity-merging success (%) across 200 shared conditions (U/T denote Uniform/Tree, and +L adds
++ log |𝐺|).
+𝐵
+U+L
+T+L
+ToMe
+ToMe+L
+16
+47.0
+66.0
+3.5
+13.5
+32
+87.0
+95.0
+43.0
+75.5
+64
+97.0
+97.5
+91.5
+99.0
+𝜋0.5 across 𝐵∈{16, 32, 64}.
+In 𝜋0.5, all similarity-merging evaluations in Table 2 run on the same 200 shared
+conditions (40 tasks, initial states 0–4, seed 7, 𝐻= 10, 𝑛= 5, ten flow steps), with the + log |𝐺| configurations applying
+the count bias along both readout paths. At 𝐵= 16, ToMe succeeds in 6/200 trials (3.0%) and ToMe+log |𝐺| in
+51/200 (25.5%), a +22.5-point gain (95% task-cluster interval [15.5, 30.0], 48 vs. 3 discordant conditions). At 𝐵= 32,
+Table 24 gives the per-suite breakdown and Table 25 reports the prespecified contrasts. At 𝐵= 64, evaluating all five
+configurations together on one RTX 5090 (whereas full-benchmark rollouts and all 𝜋0.5 latency measurements use the
+RTX 5080 setup of Sec. 5) yields 188, 192, 183, 184, and 191 successes out of 200 for Uniform, Uniform+log |𝐺|,
+ToMe, ToMe+log |𝐺|, and Tree+log |𝐺| (94.0%, 96.0%, 91.5%, 92.0%, and 95.5%).
+Table 24. 𝜋0.5 similarity-merging panel at 𝐵= 32 across the 200 shared conditions (50 per suite).
+Configuration
+Spatial
+Object
+Goal
+Long
+All
+Uniform+log |𝐺|
+40/50
+49/50
+44/50
+39/50
+172/200
+Tree+log |𝐺|
+46/50
+48/50
+45/50
+40/50
+179/200
+ToMe
+29/50
+30/50
+42/50
+15/50
+116/200
+ToMe+log |𝐺|
+32/50
+42/50
+42/50
+29/50
+145/200
+Table 25. Prespecified 𝜋0.5 contrasts at 𝐵= 32 (percentage points, where U/T/M denote Uniform/Tree/ToMe and +L adds
++ log |𝐺|). Row 1 is primary (95%), and rows 2–4 form the secondary family (98.33%).
+Contrast
+Difference
+Interval
+T+L −M+L
++17.0
+[8.5, 25.0]
+T+L −U+L
++3.5
+[−3.5, 10.0]
+M+L −U+L
+−13.5
+[−24.0, −1.5]
+M+L −M
++14.5
+[4.5, 24.0]
+C.11 Bias-Scale Sweep and Pruner-Merge Extension
+On the 200 shared OpenVLA-OFT conditions, scaling the count bias by 𝛼(𝛼log 𝑠𝐺) confirms that the theoretical unit
+weight (𝛼= 1) needs no tuning: at 𝐵= 32, Uniform with 𝛼= 1 reaches 87.0% success versus 83.0% at 𝛼= 0.5 and
+81.5% at 𝛼= 1.5, and at 𝐵= 64 (𝛼= 1 at 97.0%) it lies within 0.5 percentage points of both 𝛼= 0.5 and 𝛼= 1.5.
+At 𝐵= 16, increasing Uniform’s scale to 𝛼= 1.25 or 𝛼= 1.5 remains below 50%, whereas unscaled Tree+log |𝐺|
+(𝛼= 1) reaches 66.0%, showing that rescaling a uniform grid’s bias cannot substitute for adaptive partitioning. On the
+same 200 OpenVLA-OFT conditions, keeping ADP’s token selection at 64 and 128 total tokens while merging each
+discarded patch into the most similar kept token of its camera and adding + log 𝑠𝐺raises ADP from 46.5% and 64.5%
+to 55.5% and 70.5%.
+C.12 Target Deployment
+Offline budget selection uses only initial states 0–4 (50 development episodes per suite) across Uniform+log |𝐺| and
+Tree+log |𝐺| at 𝐵∈{16, 32, 64, 128}, allowing at most ⌊(𝛿−1)/2⌋fewer successes than Native out of 50 (leaving
+a 1-point guard band for finite-sample estimation on 50 episodes). At 𝛿= 5 percentage points, the rule selects
+Tree+log |𝐺| 𝐵= 32, Uniform+log |𝐺| 𝐵= 32, Tree+log |𝐺| 𝐵= 32, and Uniform+log |𝐺| 𝐵= 64 across Spatial,
+Object, Goal, and Long in OpenVLA-OFT, and Tree+log |𝐺| 𝐵= 32, Uniform+log |𝐺| 𝐵= 32, Uniform+log |𝐺|
+𝐵= 64, and Uniform+log |𝐺| 𝐵= 64 in 𝜋0.5 (whereas restricting the candidate set to a single suite-wide budget
+selects Uniform+log |𝐺| 𝐵= 64 in both models).
+Held-out evaluation measures the selected configurations against Native on disjoint initial states 5–24 (800
+conditions per model, 200 per suite) from the published initial states. On these held-out conditions, the selected
+MOSAIC-VLA
+22
+
+
+[PDF page 23]
+configurations average 48 visual tokens per camera in 𝜋0.5 and 40 in OpenVLA-OFT, trailing Native by 2.38 and 3.38
+percentage points (2.375 and 3.375 unrounded).
+C.13 Independent LIBERO-Plus Confirmation
+Table 26. Prespecified LIBERO-Plus comparisons in 𝜋0.5 across 1,120 paired conditions at 𝐵= 16 (task-cluster intervals over the
+40 base tasks within four suites, with discordant success counts in the last column).
+Contrast
+Confidence
+Δ (pp)
+Interval (pp)
+Only first / second
+Tree+log |𝐺| −Uniform+log |𝐺|
+95%
++5.63
+[2.41, 8.93]
+163 / 100
+Tree+log |𝐺| −Native
+97.5%
+−38.30
+[−44.91, −32.05]
+17 / 446
+Uniform+log |𝐺| −Native
+97.5%
+−43.93
+[−51.34, −36.96]
+12 / 504
+Table 27. LIBERO-Plus success counts in 𝜋0.5 at 𝐵= 16 across all seven perturbation categories (160 paired conditions per
+category).
+Perturbation
+Conditions
+Native
+Uniform+log |𝐺|
+Tree+log |𝐺|
+Background Textures
+160
+151/160
+81/160
+97/160
+Camera Viewpoints
+160
+121/160
+41/160
+57/160
+Language Instructions
+160
+139/160
+72/160
+69/160
+Light Conditions
+160
+153/160
+97/160
+101/160
+Objects Layout
+160
+134/160
+82/160
+99/160
+Robot Initial States
+160
+117/160
+45/160
+52/160
+Sensor Noise
+160
+144/160
+49/160
+55/160
+Fixed Conditions and Pairing.
+From the seven perturbation categories of LIBERO-Plus [12] over the 40 LIBERO
+tasks, we fix four catalog variants per task and category prior to evaluation (excluding development variants and
+duplicate effective conditions), yielding 1,120 paired conditions. Across 𝐵∈{16, 32, 64}, all five configurations in
+Table 3 (Native, Uniform, Uniform+log |𝐺|, Tree, and Tree+log |𝐺|, 5,600 episodes per budget) run on the same
+1,120 conditions with environment seed 7, condition-indexed flow-noise schedules, ten flow steps, horizon ten, and
+five executed actions per request. Initial physical states and nonvisual inputs match identically across configurations,
+and rendered initial frames agree within at most one 8-bit level (offscreen renderer rounding).
+Prespecified Comparisons and Budget Sweep.
+Resampling ten whole base tasks per suite across 10,000 bootstrap
+draws (seed 20261026) at 𝐵= 16, Table 26 reports the primary contrast (Tree+log |𝐺| minus Uniform+log |𝐺|, 95%
+interval) and two secondary Native-reference contrasts (97.5% intervals). Tree+log |𝐺| reaches 47.32% (530/1,120)
+versus 41.70% (467/1,120) for Uniform+log |𝐺| (+5.63 percentage points, 95% interval [2.41, 8.93], 63 net successes
+on 163 vs. 100 discordant conditions, category breakdown in Table 27), while Native, Uniform, and Tree achieve
+85.63% (959/1,120), 3.39% (38/1,120), and 6.88% (77/1,120). At 𝐵= 32, Native achieves 85.36% (956/1,120),
+Uniform achieves 44.11% (494/1,120) and 63.21% (708/1,120) without and with the count bias, and Tree achieves
+56.16% (629/1,120) and 71.52% (801/1,120). At 𝐵= 64, Native achieves 85.54% (958/1,120), Uniform achieves
+75.45% (845/1,120) and 79.73% (893/1,120), and Tree achieves 78.04% (874/1,120) and 80.54% (902/1,120),
+completing Table 3.
+C.14 Paired LIBERO Episode
+Figure 9 traces one paired 𝜋0.5 rollout from start to finish: from the same initial state, adding the count bias places
+both objects in the basket, whereas uncorrected merging fails to release the first object and times out.
+C.15 Recorded Two-Camera Spatial Partitions
+Figure 10 illustrates the recorded Uniform and Tree partitions at 𝐵= 64 on the first archived RGB input (task 0, initial
+state 0 of LIBERO-Spatial) in OpenVLA-OFT. At the same budget of 64 tokens per view, Uniform assigns 4 patches
+to every region, whereas Tree adapts granularity between 1 and 8 patches around task-relevant objects and the gripper
+while leaving the underlying RGB input unchanged.
+D Real-Robot Evaluation
+MOSAIC-VLA
+23
+
+
+[PDF page 24]
+Uniform
+fails
+reaches for soup
+step 75
+still holding soup
+step 225
+still holding soup
+step 300
++log|G|
+succeeds
+reaches for soup
+reaches for sauce
+both placed
+0
+100
+200
+300
+400
+500
+Step
+closed
+holding
+open
+Gripper
+success
+step limit
+Figure 9. Same initial state, different readout. 𝜋0.5, Uniform at 𝐵= 64, LIBERO-Long task “put both the alphabet soup and the
+tomato sauce in the basket” (bottom: gripper opening). With the count bias the soup is released at step 167, whereas without it the
+soup is held until step 407 and the episode times out. Selected in task and initial-state order as the first LIBERO-Long condition of
+the correction-path panel (Sec. C.6) where uncorrected merging fails and dual-path correction succeeds (dual-path correction wins
+3 of 4 discordant conditions in LIBERO-Long, and 9 of 13 across all four suites).
+One saved observation, two ways to allocate the same token budget
+(a) Input RGB
+256 source tokens / view
+Main camera
+Wrist camera
+(b) Uniform
+64 equal-area regions / view
+(c) Tree
+64 variable-area regions / view
+512 → 128 visual tokens in total, unchanged visual encoder and action protocol
+Figure 10. Recorded RGB inputs and spatial partitions for both cameras. LIBERO-Spatial task 0, initial state 0, first request:
+pick up the black bowl between the plate and the ramekin and place it on the plate. Rows show the main and wrist cameras, column
+(a) shows the saved RGB input, and columns (b,c) overlay the recorded Uniform and Tree partitions under OpenVLA-OFT’s
+90%-area center crop.
+MOSAIC-VLA
+24
+
+
+[PDF page 25]
+D.1 Protocol and Outcomes
+Setup.
+One 𝜋0.5 checkpoint, LoRA-fine-tuned for one arm of a Galaxea R1 Lite robot and then frozen, serves both
+tasks. Native and the three compressed configurations share this checkpoint and one compiled runtime on an RTX 5090
+policy server. Each query takes the front and wrist RGB images (640 × 480), the seven-dimensional robot state (six
+arm joints and the gripper), and the language instruction, returning an action chunk of 50 seven-dimensional targets
+executed at 30 Hz. All compressed configurations retain 64 tokens per camera, with the two + log |𝐺| configurations
+applying the count bias along both readout paths of 𝜋0.5.
+Tasks.
+Cube into basket (“put the rubik’s cube into the brown basket”) executes 15 targets per query and terminates
+upon operator-recorded completion or 1,200 executed steps (40 s at 30 Hz), succeeding when the cube rests fully inside
+the basket with the gripper open. Block onto box (“put the orange block on top of the green box”) executes 25 targets
+per query up to 2,000 executed steps (about 67 s at 30 Hz), succeeding when the released block rests stably on top of
+the box for at least 2 s after the gripper clears.
+Blocks.
+For each task, 50 paired blocks place the object at marked start position A or B (25 blocks each) and evaluate
+Native (256 tokens per camera) and the three 𝐵= 64 configurations once per block under the shared checkpoint and
+success rule, with within-block order shuffled by a fixed seed on the block task.
+Outcomes.
+Final outcomes are verified from saved front and wrist frames against control and event logs under
+the single task rule: on the cube task, step-limit episodes count as successes if the cube was released inside the
+basket with the gripper open before the limit, and on the block task, the final saved frames verify stable placement.
+Table 28 reports both verified and operator-logged (Raw) counts, and every paired two-sided exact McNemar test
+(Holm-adjusted across the four comparisons per task) reaches the same 0.05-level significance decision under either
+count. On the block task, Uniform and Uniform+log |𝐺| lift the block in only 1 of 100 combined trials, compared
+with 43/50 for Tree+log |𝐺| and 37/50 for Native.
+Readout.
+Sec. D.2 replays saved real-robot observations through the deployed checkpoint to measure action-path
+visual readout and joint-command error (Fig. 6c).
+Latency.
+On the cube task, request latency is the median end-to-end server time (image decoding, preprocessing,
+token merging, and policy inference) across 16 saved observations replayed twice in interleaved order on the RTX 5090
+server (with model forward alone taking 76.9 ms for Native and 54.3 ms for Tree+log |𝐺|). On the block task, request
+latency is the mean server-side request time across all rollout requests of the 50 episodes (1,788 requests for Native
+and 1,836 for Tree+log |𝐺|, with model forward alone taking 77.0 and 54.6 ms).
+Table 28. Real-robot results. Successes over 50 paired blocks per task (25 at each start position A and B), operator-logged counts
+(Raw), request latency (cube: replay median, block: rollout mean), and within-block discordant pairs with Holm-adjusted exact
+McNemar 𝑝-values.
+Configuration
+Success
+A
+B
+Raw Request
+Cube into basket
+Native
+45/50
+24/25 21/25 41/50
+80.3 ms
+Uniform
+1/50
+1/25
+0/25
+1/50
+59.5 ms
+Uniform+log |𝐺|
+30/50
+11/25 19/25 28/50
+58.5 ms
+Tree+log |𝐺|
+45/50
+23/25 22/25 44/50
+58.5 ms
+Block onto box
+Native
+36/50
+18/25 18/25 34/50
+80.9 ms
+Uniform
+0/50
+0/25
+0/25
+0/50
+59.2 ms
+Uniform+log |𝐺|
+0/50
+0/25
+0/25
+0/50
+58.8 ms
+Tree+log |𝐺|
+40/50
+17/25 23/25 41/50
+59.1 ms
+Paired comparison
+Cube
+Block
+Uniform+log |𝐺| vs. Uniform
+29 : 0, < 0.0001
+0 : 0, 1.0
+Tree+log |𝐺| vs. Uniform+log |𝐺|
+17 : 2, 0.002
+40 : 0, < 0.0001
+Tree+log |𝐺| vs. Native
+4 : 4, 1.0
+10 : 6, 0.909
+Uniform+log |𝐺| vs. Native
+3 : 18, 0.003
+0 : 36, < 0.0001
+MOSAIC-VLA
+25
+
+
+[PDF page 26]
+Table 29. Readout diagnostics on saved real-robot inputs. Trial-weighted means across 200 replayed inputs per task at 𝐵= 64,
+reporting action-query visual attention share and differences from same-input Native (visual log-odds shift, share error (pp),
+visual-message RMSE, and joint-command RMSE).
+Configuration
+Visual share Log-odds shift Share error Message Joint (rad)
+Cube into basket
+Native
+15.5%
+–
+–
+–
+–
+Uniform
+6.0%
+−1.41
+9.6
+0.083
+0.057
+Uniform+log |𝐺|
+13.6%
+−0.29
+2.7
+0.062
+0.038
+Tree+log |𝐺|
+14.1%
+−0.18
+2.3
+0.058
+0.034
+Block onto box
+Native
+16.1%
+–
+–
+–
+–
+Uniform
+6.1%
+−1.45
+10.1
+0.088
+0.054
+Uniform+log |𝐺|
+13.9%
+−0.32
+3.1
+0.068
+0.035
+Tree+log |𝐺|
+14.7%
+−0.19
+2.3
+0.060
+0.023
+Keyframes.
+For each task, Fig. 1 displays the first paired block in run order matching the task’s modal outcome
+pattern across its 50 blocks (Native, Uniform+log |𝐺|, and Tree+log |𝐺| succeeding while Uniform fails in 25/50 cube
+blocks, and Native and Tree+log |𝐺| succeeding while both Uniform configurations fail in 30/50 block-task blocks,
+both starting at position A). The top row renders the wrist view nearest to 20 s of the cube-task Tree+log |𝐺| trial
+by region mean RGB color (16 × 16 Native patches, 2 × 2 Uniform groups, or the recorded Tree+log |𝐺| partition),
+dimmed in proportion to relative visual share. The middle row plots mean absolute and relative visual shares across
+the 200 replayed inputs per task (Sec. D.2), and the bottom row shows identically cropped final front-camera frames.
+D.2 Readout Diagnostics on the Real-Robot Policy
+Paired Inputs.
+We replay saved observations from both real-robot tasks (Sec. D.1) through the deployed frozen 𝜋0.5
+checkpoint. Each of the 50 Native trials per task contributes the four saved requests nearest to 12.5%, 37.5%, 62.5%,
+and 87.5% of its request span, yielding 200 inputs per task (100 per start position), all evaluated with identical images,
+arm states, instructions, and initial flow-noise seeds across Native, Uniform, Uniform+log |𝐺|, and Tree+log |𝐺| at
+𝐵= 64.
+Metrics.
+Across all 10 flow steps, 18 action-expert layers, and 8 heads, we average over the 50 action queries both the
+visual attention share and the 256-channel visual value contribution, comparing each compressed configuration against
+same-input Native via visual log-odds shift, absolute share error, visual-message RMSE, and six-joint arm command
+RMSE (over all 50 predicted targets, in radians) along each configuration’s own flow trajectory. Observations are
+averaged within trials first, weighting trials equally, with 95% intervals from 10,000 trial-level bootstrap draws
+stratified by start position.
+Checks.
+Attaching the eager attention observer leaves predicted actions bitwise identical on fixed check inputs, and
+eager Native differs from the compiled deployment runtime by only 0.0026 and 0.0019 rad in joint-command RMSE
+on the two tasks, an order of magnitude smaller than the compression errors in Table 29.
+Results.
+With four patches per region, the count term predicts a −log 4 = −1.39 visual log-odds shift under
+uncorrected Uniform, closely matching the measured −1.41 (cube) and −1.45 (block) shifts in Table 29. Adding the
+count bias reduces the shift to −0.29 and −0.32, cutting share error by 71.7% and 69.6% (95% intervals [71.3, 72.0]
+and [69.2, 69.9]), message error by 24.6% and 22.0%, and joint-command error by 32.5% and 34.6% ([27.4, 37.0]
+and [31.2, 37.9]). Replacing Uniform with Tree further narrows the shift to −0.18 and −0.19 and lowers message
+error by an additional 7.0% and 12.1% and joint-command error by 11.4% and 34.1% ([4.6, 17.6] and [29.7, 38.8]),
+with the largest gain on the block task where count correction alone succeeds in 0/50 trials.
+MOSAIC-VLA
+26

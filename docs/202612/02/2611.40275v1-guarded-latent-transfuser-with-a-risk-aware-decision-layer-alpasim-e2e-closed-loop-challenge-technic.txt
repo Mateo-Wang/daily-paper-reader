@@ -1,0 +1,1087 @@
+
+[PDF page 1]
+Guarded Latent TransFuser with a Risk-Aware
+Decision Layer: AlpaSim E2E Closed Loop Challenge
+Technical Report
+Jiahao Shu
+Zhiqing Hong
+Baoshen Guo†
+Carnegie Mellon University
+The Hong Kong University of Science
+Singapore-MIT Alliance for
+and Technology (Guangzhou)
+Research and Technology
+Abstract
+In this technical report, we present GuardLTF, a camera-only Guarded Latent
+TransFuser planner with a risk-aware decision layer, with which our team, Sym-
+Phi, took first place in the nuPlan track of the AlpaSim E2E Closed Loop Chal-
+lenge 2026. Through an analysis of closed-loop failures, we highlight two key
+considerations for this track: (i) imperfect camera-only perception, particularly
+of road boundaries; and (ii) the risk-sensitive nature of closed-loop planning,
+where a single at-fault collision or off-road exit results in a zero score for the
+entire scene. To address these challenges, we build GuardLTF on the frozen La-
+tent TransFuser (LTF) with two components: (i) a road-boundary-aware decoder,
+fine-tuned from LTF’s trajectory decoder to keep planned trajectories within the
+drivable area, with the mapped drivable area used as a training label only; and
+(ii) a risk-aware decision layer that uses lead-vehicle motion and free-space es-
+timates from a near-field camera detector to guide planning decisions. In paired
+closed-loop evaluation on a validation set of 3,625 scenes, GuardLTF reduces the
+incident scenes (off-road exit or at-fault collision) of the LTF planner from 103 to
+45 and raises the mean scene score from 0.936 to 0.957 (95 % confidence inter-
+val of the paired difference [+0.010, +0.028]). On the official test set, GuardLTF
+reaches a mean scene score of 0.9763 and drives 2.28 km per incident, compared
+with 0.9205 and 0.83 km for the unchanged LTF planner. Code is available at
+https://github.com/JiahaoShu/GuardLTF.
+1
+Introduction
+End-to-end planners map camera frames to a trajectory with a single network trained by imitation [3,
+7, 8]. The nuPlan track of the AlpaSim E2E Closed Loop Challenge [1] evaluates such a camera-
+only policy in closed loop, in a neural-rendering simulator, on 5 s scenes reconstructed from nuPlan
+drives [2]. Its score is risk-sensitive: an at-fault collision, an off-road exit or an exit from a corridor
+around the human trajectory sets the score of the scene to zero, and otherwise the score is the
+progress relative to the human driver. Failed scenes therefore weigh heavily in the score.
+Through an analysis of closed-loop failures (Appendix B), we identify two limitations of the Latent
+TransFuser (LTF) planner [3, 4]: (i) Camera-only perception is imperfect. The planner’s bird’s-eye-
+view (BEV) map does not accurately capture road boundaries. Most zero scores are off-road exits
+in which the planned path crosses the road edge by a few decimetres, at places where the BEV map
+still predicts road; a check on the predicted map therefore repairs only a minority of them. (ii) The
+planner is not sufficiently responsive to surrounding vehicles and environmental cues. For example,
+it continues driving where the human driver stops behind a vehicle, and when starting from rest it
+†Corresponding author: baoshen.guo@smart.mit.edu
+arXiv:2611.40275v1  [cs.RO]  30 Nov 2026
+
+
+[PDF page 2]
+often pulls away before the human driver does. We therefore design GuardLTF, which combines
+a road-boundary-aware decoder with a risk-aware decision layer around the frozen LTF backbone
+(Fig. 1). Our main contributions are as follows:
+• To address imperfect camera-only perception, we design a road-boundary-aware decoder, fine-
+tuned from the planner’s trajectory decoder with a hinge loss on the distance between the planned
+vehicle footprint and the drivable-area boundary. The mapped drivable area is used only as a
+training label, so no map is needed at run time.
+• To address the insufficient response to surrounding vehicles and environmental cues, we design
+a risk-aware decision layer. It applies gated switching between the two trajectory decoders,
+and adjusts the selected trajectory using lead-vehicle motion and the free-space estimate of a
+near-field camera detector.
+• In paired closed-loop evaluation on 3,625 validation scenes, GuardLTF more than halves the
+incident scenes of the LTF planner, and on the official test set it raises the mean scene score from
+0.9205 to 0.9763. We report an ablation of every component. Our team took first place in the
+nuPlan track of the challenge.
+Related work.
+TransFuser [3] fuses sensor features with transformers and predicts waypoints
+together with auxiliary BEV outputs; its camera-only variant LTF is the planner used here, and
+UniAD [7] and VAD [9] train perception, prediction and planning jointly. Policies trained by be-
+haviour cloning degrade when they drive on their own plans [10], and on nuPlan a rule-based planner
+remains competitive with learned ones in closed loop [11]. Planning safety has been addressed with
+collision and drivable-area losses in ChauffeurNet [14] and VAD [9], with learned trajectory scoring
+in Hydra-MDP [15] and GTRS [16], and with explicit safety layers around learned policies [17, 18].
+Our decoder follows the drivable-area losses, and its training adds the policy’s own rollouts in the
+spirit of DAgger [12]; in contrast to these methods, the planner stays frozen, and the decoder is
+applied selectively at run time by an explicit decision layer.
+2
+Method summary
+GuardLTF (Fig. 1) keeps the public LTF planner frozen and adds a second trajectory decoder and a
+decision layer. At each replan the frozen planner produces a 6.4 s trajectory, the nominal plan, and a
+BEV map with road and vehicle predictions. From the same backbone features, the boundary-aware
+decoder produces a second trajectory, the refined plan, which keeps a margin to the road edge. The
+decision layer selects one of the two plans, using the BEV map and, while the car stands, a near-field
+camera detector, and passes it to the controller.
+ego speed
+route
+camera frames
+LTF planner
+backbone
+frozen
+LTF
+LTF decoder
+Boundary-aware decoder
+planner alone
+with decoder
+road edge
+margin
+features
+Risk-aware decision layer
+Car moving
+Car standing
+BEV map
+decoder gate
+near-field
+detector
+no vehicle
+refined
+vehicle near
+nominal
+lead ahead
+stop
+free road
+creep
+lead departs
+go
+planner
+gate
+plan to the
+controller
+moving-safety module
+standstill module
+Frozen
+Fine-tuned
+Learning-free
+Figure 1: Overview of GuardLTF. The frozen LTF planner produces the nominal plan (grey) and a BEV map;
+the boundary-aware decoder produces the refined plan (blue) from the same features. While the car moves,
+the decoder gate selects one of the two plans and the moving-safety module may stop it behind a lead vehicle;
+while the car stands, the standstill module decides between holding, creeping and departing. The planner gate
+passes on the output of the modules that match the car’s state.
+2
+
+
+[PDF page 3]
+3
+Policy description
+Inputs and outputs.
+A scene consists of a hand-over, a replayed segment of the recorded drive,
+followed by 5 s under policy control with a replan every T = 0.5 s. At each replan the policy
+receives two front-camera frames 1 s apart, the ego speed and route points, and returns a trajectory
+that a controller tracks.
+Road-boundary-aware decoder.
+The boundary-aware decoder is initialised as a copy of the LTF
+trajectory decoder and fine-tuned while the backbone and all other weights stay frozen, so both
+decoders read the same backbone features. The loss is
+L = λs Lstate + λℓLlen + λh Lh + λa La,
+Lh =
+P
+k wk max(0, m −dk)
+P
+k wk
+,
+(1)
+where dk is the signed distance of the planned vehicle footprint to the drivable-area boundary at plan
+step k, m = 0.15 m is the margin and wk down-weights steps beyond 3 s. The hinge Lh follows the
+drivable-area losses of ChauffeurNet and VAD [9, 14]; La is a hinge of the same kind that keeps the
+planned footprint ma = 0.5 m away from other road users. The two distillation terms keep the end
+state (Lstate) and the arc length (Llen) of the plan close to those of the LTF decoder. The drivable
+area of the nuPlan maps enters only through dk during training. The decoder is trained on recorded
+nuPlan drives and on closed-loop rollouts of our own system: a decoder trained on recorded drives
+alone sees only states on the human trajectory, and the rollouts add the states that the policy itself
+reaches [12]. The ablation also uses a preliminary decoder, trained on recorded drives only and
+without La; where the two are compared, we call the decoder of GuardLTF the final decoder.
+Risk-aware decision layer.
+The decision layer consists of three modules; a planner gate passes on
+the output of those that match the car’s state, moving or standing (Fig. 1). A lead vehicle is a vehicle
+that the BEV map predicts in the lane ahead of the car.
+• Decoder gate. While the car moves, the gate selects the refined plan by default. It falls back to
+the nominal plan on the first replan of a scene, for a short time after the BEV map shows a vehicle
+close to the planned path (proximity gate), and at high speed (speed gate). The gate limits the
+collisions that a lateral shift next to another vehicle can cause.
+• Moving-safety module. The module checks the selected plan against the BEV map. If the car
+closes in on a lead vehicle with a short time to collision, or a road user is predicted inside the
+planned footprint, the plan is shortened so that the car stops ahead of it. A plan that leaves the
+predicted road is replaced by the closest plan that stays on it. Otherwise the module only re-
+times the plan: a braking cap limits the travel distance when the hand-over shows hard braking
+behind a slow lead, a launch for rolling starts lets a slowly rolling car that was accelerating at the
+hand-over continue to accelerate, and a pace gain of 3 % applies on a free, straight road.
+• Standstill module. A car that stands at the end of the hand-over is held; we call such a scene a
+held start. The car is released when the planner’s own plan accelerates and the lead vehicle has
+moved away, and behind a near lead it then follows the lead at a fixed time headway (release and
+launch). Where the BEV map shows no lead, or only a far one, the car creeps forward by at most
+Lc = 3.5 m as long as the near-field detector reports a free road for at least df = 8 m at every
+replan (free-space creep). Because Lc < df, the creep never reaches road that the detector has
+not confirmed.
+Four of these behaviours are simple checks on the planner’s own outputs and need neither the second
+decoder nor the detector: the hold of a standing car, its release once the lead vehicle has moved
+away, the stop behind a lead vehicle or a crossing road user, and the guard that keeps the plan on the
+predicted road. We call them the basic safeguards.
+The near-field detector is a SegFormer MiT-B0 encoder [19], initialised from a public checkpoint
+fine-tuned on Cityscapes [20], with a head of ordered outputs for the gap ahead of the bumper. It
+is trained on front-camera frames rendered in our closed-loop rollouts, with the actor boxes of the
+simulator as labels, and runs only while the car is held (Table 5).
+Variants.
+LTF denotes the public checkpoint without any change; every other configuration
+is a variant of GuardLTF and is named by what it contains.
+GuardLTF (safeguards) is the
+frozen LTF planner with only the basic safeguards of the decision layer and no second decoder.
+GuardLTF (+decoder), GuardLTF (+lead) and GuardLTF (+creep) add components to it in cumu-
+lative stages (Table 1), and GuardLTF is the full system. GuardLTF (lite) is a lighter version with
+3
+
+
+[PDF page 4]
+only the hold, the release and the road guard; it is the entry with which our team took first place
+(Table 2).
+4
+Results
+Evaluation protocol.
+Local results are paired closed-loop runs in the official simulator, controller
+and scorer [5], with one rollout per scene. We use 11,146 scenes of the official scene packages: 7,521
+development scenes and a validation set of 3,625 scenes from 21 recording sessions, which share no
+scene (Appendix A). The test set is the hidden set of 1,000 scenes behind the official leaderboard.
+An incident scene is a scene with an at-fault collision or an off-road exit. Confidence intervals
+are bootstrap intervals over recording sessions. Table 1 starts from the public LTF checkpoint and
+GuardLTF (safeguards) and adds the components in four cumulative stages; Table 6 has every step.
+Table 1: Ablation on the validation set (3,625 scenes). The stages below GuardLTF (safeguards) are cumula-
+tive. Incident scenes: scenes with an at-fault collision or an off-road exit. Distance: km driven per incident
+scene.
+Configuration
+Added components
+Incident
+scenes
+At-fault
+collisions
+Mean
+score
+Distance
+(km)
+LTF [4]
+public checkpoint, no change
+103
+11
+0.936
+0.79
+GuardLTF (safeguards)
+hold, release, lead stop, road guard
+90
+10
+0.924
+0.91
+GuardLTF (+decoder)
+preliminary decoder, gated
+57
+7
+0.933
+1.45
+GuardLTF (+lead)
+release and launch, braking cap, pace gain
+58
+7
+0.934
+1.43
+GuardLTF (+creep)
+free-space creep, launch for rolling starts
+58
+7
+0.953
+1.44
+GuardLTF
+final decoder
+45
+7
+0.957
+1.86
+Table 2: Results on the official test set (nuPlan track, 1,000 hidden scenes), from the final leaderboard of the
+challenge. Capability score: the ranking score of the leaderboard, fitted jointly over all entries. Distance: the
+leaderboard’s average distance between at-fault incidents. The entries of the organisers are evaluated on the
+same leaderboard. The public checkpoint is submitted without any change; its capability score is the median
+over five such entries.
+Configuration
+Capability
+score
+Mean scene
+score
+Distance per
+incident (km)
+Entries of the organisers
+DiffusionDrive [21], SimScale release [22]
+1147
+0.7777
+0.27
+GTRS-Dense [16], SimScale release [22]
+1080
+0.7624
+0.41
+LTF, best entry of the organisers [4]
+2478
+0.9437
+0.98
+Public checkpoint and our entries
+LTF, public checkpoint [4]
+2444
+0.9205
+0.83
+GuardLTF (lite)
+2573
+0.9693
+1.77
+GuardLTF (safeguards)
+2548
+0.9711
+1.96
+GuardLTF (+lead)
+2552
+0.9751
+3.55
+GuardLTF
+2535
+0.9763
+2.28
+Validation set.
+GuardLTF reduces the incident scenes of the LTF planner from 103 to 45 and
+raises the mean scene score from 0.936 to 0.957 (Table 1). The paired difference of the mean score
+is +0.0207 with a 95 % interval of [+0.0101, +0.0281], and the distance driven per incident scene
+rises from 0.79 km to 1.86 km. With the basic safeguards alone, GuardLTF (safeguards) has fewer
+incident scenes than LTF but less progress, since a held car falls behind a human driver who departs:
+the mean score falls from 0.936 to 0.924. Relative to GuardLTF (safeguards), the gain of GuardLTF
+is +0.0329 ([+0.0185, +0.0477]). The two components act on different quantities. The decoder
+removes incidents: the preliminary decoder takes the incident scenes from 90 to 57 and the final
+decoder to 45, and its effect is confined to the scenes in which it plans (Appendix C). The decision
+layer mainly recovers progress: the steps of GuardLTF (+creep) add 0.019 to the mean score without
+adding an incident scene. Table 3 evaluates each of its modules on the scenes of the kind it acts on;
+none of them adds an incident scene there (Appendices D and E). Fig. 2 shows examples of both
+components.
+4
+
+
+[PDF page 5]
+Table 3: Modules of the decision layer, each evaluated on scenes of the kind it acts on: mean scene score
+without and with the module. Gain and lose count the scenes whose score rises or falls. Held start: the car
+stands at the end of the hand-over. Rolling start: the car moves below 3 m/s.
+Module
+Scenes
+Without
+With
+Gain
+Lose
+Release and launch
+67 held starts behind a departing lead
+0.654
+0.731
+34
+0
+Free-space creep
+541 held starts
+0.539
+0.686
+232
+0
+Creep behind a far lead
+541 held starts
+0.686
+0.717
+50
+0
+Launch for rolling starts
+1,555 rolling starts
+0.948
+0.968
+68
+1
+Boundary-aware decoder
+without
+score 0.00
+with
+score 1.00
+Decision layer braking cap
+without
+score 0.00
+with
+score 1.00
+Decision layer release and launch
+without
+score 0.68
+with
+score 1.00
+Map view
+our car
+human driver's car
+other vehicle
+our plan
+lane line
+navigation route
+5 m
+leaves the road
+stays on the road
+hits the car ahead
+keeps the gap
+leaves late, 4.6 m driven
+leaves with the lead, 10.0 m
+Figure 2: Closed-loop examples. Each column shows one scene at the same time step without (top) and with
+(bottom) the named component. The boundary-aware decoder keeps the car on the road; the braking cap of
+the decision layer keeps the gap to a slowing lead vehicle, and the release lets a held car depart with its lead
+vehicle. In the map views the outline is the human driver’s position at that step.
+Test set.
+Table 2 gives the results of the final leaderboard for three entries of the organisers, the
+public LTF checkpoint and four variants of GuardLTF. The organisers’ entries with other planners,
+DiffusionDrive and GTRS-Dense, stay below 0.78 in the mean scene score, and their best LTF en-
+try reaches 0.9437. With the hold, the release and the road guard alone, GuardLTF (lite) raises the
+mean scene score of the planner from 0.9205 to 0.9693 and more than doubles its distance per inci-
+dent. GuardLTF has the highest mean scene score, 0.9763, and drives 2.28 km per incident, against
+0.83 km for LTF; the longest distance per incident, 3.55 km, is reached by GuardLTF (+lead). The
+challenge ranks the teams by a capability score that is fitted jointly over all entries, on scene scores
+averaged over three runs. Our team took first place in the nuPlan track [1] with GuardLTF (lite),
+whose capability score of 2573 is the highest of the track. The scores of the four variants, 2535 to
+2573, lie within one another’s 95 % intervals, which are about 300 points wide.
+5
+Resources and training
+Data. The decoder is trained on 271,408 frames of 1,038 nuPlan training logs [2], with the mapped
+drivable area as the label, and on 11,114 closed-loop rollouts of our own system; the preliminary
+decoder uses the frames only. The near-field detector is trained on 123,811 frames rendered in our
+rollouts of the challenge’s scene packages.
+Pretrained weights.
+We start from the public LTF checkpoint ltf-base-joint64-68M [4] and,
+for the detector, from a SegFormer-B0 fine-tuned on Cityscapes [19, 20]. All external data and
+weights are public; Table 7 lists them with their licences.
+Training cost.
+Training is cheap: the decoder takes 4,000 AdamW steps, under half a GPU-hour
+on one H100 GPU, and the detector about five GPU-minutes (Table 4). The larger cost is the data of
+the final decoder: collecting its closed-loop rollouts takes about 80 GPU-hours of simulation.
+5
+
+
+[PDF page 6]
+Table 4: Training settings of the boundary-aware decoder. GuardLTF uses the final decoder; the preliminary
+decoder appears only in the ablation. Both are trained with AdamW, a learning rate of 10−5 and a batch size of
+64.
+Final decoder
+Preliminary decoder
+Initial weights
+public LTF decoder
+public LTF decoder
+Training data
+271,408 frames of 1,038 nuPlan logs and
+11,114 closed-loop rollouts
+the same frames
+Distillation weights λs, λℓ
+90, 18
+90, 18
+Boundary hinge λh (margin)
+30 (0.15 m)
+100 (0.15 m)
+Road-user hinge λa (margin)
+30 (0.5 m)
+–
+Time weights wk
+1 up to 3 s, 0.5 from 3 to 4 s
+Training steps
+4,000
+4,000
+Weights used
+after 2,000 steps, interpolated with the public
+decoder (factor 0.75)
+after 4,000 steps
+GPU time
+under 0.5 h of training; about 80 h of
+simulation for the rollouts
+under 0.5 h of training
+6
+Runtime and reproducibility
+Serving.
+The decoder gate decides before the decoders run, so one decoder runs on most replans;
+the detector runs only while a car is held, in 4 % of the replans.
+Latency and memory.
+On an H100 GPU the 95th-percentile time per replan is typically 50 to
+64 ms, and 86 to 88 ms in held starts, where the detector runs, against the challenge’s target of
+100 ms. GPU memory peaks at 1.8 GiB with both decoders, below the 16 GiB limit.
+Reproducibility. Our closed-loop results are repeatable: a repeated run of 1,198 scenes reproduced
+every per-scene result. Our code is available at https://github.com/JiahaoShu/GuardLTF; its
+configuration file lists every parameter of the decision layer with its unit.
+7
+Conclusion, limitations and safety considerations
+We analysed the closed-loop failures of a public camera-only planner and found two patterns: shal-
+low off-road exits at road edges that the planner’s own map does not show, and stopping and starting
+that do not follow the human driver’s behaviour around a lead vehicle. GuardLTF addresses them
+with a boundary-aware decoder that trains the margin to the road edge into the plan and a risk-aware
+decision layer around the frozen planner. On a validation set of 3,625 scenes it reduces the incident
+scenes of the planner from 103 to 45 and raises the mean scene score from 0.936 to 0.957, and on
+the official test set it raises the mean scene score from 0.9205 to 0.9763 and the distance per inci-
+dent from 0.83 km to 2.28 km. Neither component modifies the planner; both need only a trajectory
+decoder and a BEV map.
+Limitations.
+The decision layer is a fixed set of hand-designed conditions: each encodes one
+situation that we observed, and their thresholds are tuned for this simulator and replan period, so
+the layer does not adapt to situations outside this set. Learning these decisions is the natural next
+step. A decision module trained on closed-loop outcomes could choose between the plans, stop
+the car and release it from the scene itself, and so adapt to new scenes without new rules; the
+rollouts of the present system provide training data for it, and the hand-designed conditions a strong
+baseline and explicit safety constraints. Off-road exits remain the dominant failure: they account for
+38 of the 45 incident scenes of GuardLTF on the validation set, and the most common remaining
+collision is a contact with a stationary vehicle at the edge of the planned path. The gain of the
+final decoder over the preliminary one is not uniform across scenes (Appendix C), and on the test
+set GuardLTF (+lead) reaches a longer distance per incident than GuardLTF. All results are for one
+planner and one simulator with scenes of 5 s.
+Safety considerations. Holding a standing car is conservative towards traffic ahead but can expose
+it to traffic from behind; the free-space creep halves the number of scenes in which the replayed
+following vehicle runs into the held car (Appendix D). Cyclists are not represented in the BEV map
+that the decision layer reads. If a module of the decision layer raises an internal error, the plan is
+6
+
+
+[PDF page 7]
+left unchanged. The system has been evaluated in simulation only, and the fixed conditions of the
+decision layer do not replace a safety case.
+References
+[1] NVIDIA Autonomous Vehicle Research Group, KE:SAI and HKU OpenDriveLab.
+AlpaSim
+E2E Closed Loop Challenge 2026:
+nuPlan track.
+https://huggingface.co/spaces/nvidia/
+AlpasimE2EClosedLoopChallenge2026, 2026.
+[2] H. Caesar, J. Kabzan, K. S. Tan, W. K. Fong, E. Wolff, A. Lang, L. Fletcher, O. Beijbom, S. Omari.
+nuPlan: A closed-loop ML-based planning benchmark for autonomous vehicles. CVPR Workshop on
+Autonomous Driving, 2021.
+[3] K. Chitta, A. Prakash, B. Jaeger, Z. Yu, K. Renz, A. Geiger. TransFuser: Imitation with transformer-based
+sensor fusion for autonomous driving. IEEE TPAMI, 2023.
+[4] KE:SAI (kesai-labs). py123d-garage: Latent TransFuser reference implementation and checkpoints for
+the AlpaSim challenge. https://github.com/kesai-labs/py123d_garage, 2026.
+[5] NVIDIA. AlpaSim: simulator, controller and scorer (e2e_challenge branch). https://github.com/
+NVlabs/alpasim, 2026.
+[6] D. Dauner, M. Hallgarten, T. Li, X. Weng, Z. Huang, Z. Yang, H. Li, I. Gilitschenski, B. Ivanovic,
+M. Pavone, A. Geiger, K. Chitta. NAVSIM: Data-driven non-reactive autonomous vehicle simulation and
+benchmarking. NeurIPS, 2024.
+[7] Y. Hu, J. Yang, L. Chen, K. Li, C. Sima, X. Zhu, S. Chai, S. Du, T. Lin, W. Wang, L. Lu, X. Jia, Q. Liu,
+J. Dai, Y. Qiao, H. Li. Planning-oriented autonomous driving. CVPR, 2023.
+[8] L. Chen, P. Wu, K. Chitta, B. Jaeger, A. Geiger, H. Li. End-to-end autonomous driving: Challenges and
+frontiers. IEEE TPAMI, 46(12):10164–10183, 2024.
+[9] B. Jiang, S. Chen, Q. Xu, B. Liao, J. Chen, H. Zhou, Q. Zhang, W. Liu, C. Huang, X. Wang. VAD:
+Vectorized scene representation for efficient autonomous driving. ICCV, 2023.
+[10] F. Codevilla, E. Santana, A. M. López, A. Gaidon. Exploring the limitations of behavior cloning for
+autonomous driving. ICCV, 2019.
+[11] D. Dauner, M. Hallgarten, A. Geiger, K. Chitta. Parting with misconceptions about learning-based vehicle
+motion planning. Conference on Robot Learning, PMLR 229:1268–1281, 2023.
+[12] S. Ross, G. Gordon, D. Bagnell. A reduction of imitation learning and structured prediction to no-regret
+online learning. AISTATS, 2011.
+[13] M. Wortsman, G. Ilharco, J. W. Kim, M. Li, S. Kornblith, R. Roelofs, R. Gontijo-Lopes, H. Hajishirzi,
+A. Farhadi, H. Namkoong, L. Schmidt. Robust fine-tuning of zero-shot models. IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, 2022.
+[14] M. Bansal, A. Krizhevsky, A. Ogale. ChauffeurNet: Learning to drive by imitating the best and synthe-
+sizing the worst. Robotics: Science and Systems, 2019.
+[15] Z. Li, K. Li, S. Wang, S. Lan, Z. Yu, Y. Ji, Z. Li, Z. Zhu, J. Kautz, Z. Wu, Y.-G. Jiang, J. M. Alvarez.
+Hydra-MDP: End-to-end multimodal planning with multi-target Hydra-distillation. arXiv:2406.06978,
+2024.
+[16] Z. Li, W. Yao, Z. Wang, X. Sun, J. Chen, N. Chang, M. Shen, Z. Wu, S. Lan, J. M. Alvarez. Generalized
+trajectory scoring for end-to-end multimodal planning. arXiv:2506.06664, 2025.
+[17] H. Shao, L. Wang, R. Chen, H. Li, Y. Liu. Safety-enhanced autonomous driving using interpretable sensor
+fusion transformer. Conference on Robot Learning, PMLR 205:726–737, 2022.
+[18] M. Alshiekh, R. Bloem, R. Ehlers, B. Könighofer, S. Niekum, U. Topcu. Safe reinforcement learning via
+shielding. AAAI, 2018.
+[19] E. Xie, W. Wang, Z. Yu, A. Anandkumar, J. M. Alvarez, P. Luo. SegFormer: Simple and efficient design
+for semantic segmentation with transformers. NeurIPS, 2021.
+[20] M. Cordts, M. Omran, S. Ramos, T. Rehfeld, M. Enzweiler, R. Benenson, U. Franke, S. Roth, B. Schiele.
+The Cityscapes dataset for semantic urban scene understanding. CVPR, 2016.
+7
+
+
+[PDF page 8]
+[21] B. Liao, S. Chen, H. Yin, B. Jiang, C. Wang, S. Yan, X. Zhang, X. Li, Y. Zhang, Q. Zhang, X. Wang.
+DiffusionDrive: Truncated diffusion model for end-to-end autonomous driving. CVPR, 2025.
+[22] H. Tian, T. Li, H. Liu, J. Yang, Y. Qiu, G. Li, J. Wang, Y. Gao, Z. Zhang, L. Wang, H. Ye, T. Tan, L. Chen,
+H. Li. SimScale: Learning to drive via real-world simulation at scale. CVPR, 2026.
+A
+Scene sets and protocol
+Scenes.
+All local results are closed-loop runs in the official simulator, controller and scorer [5] in
+the challenge’s nuPlan configuration, with one rollout per scene. We use 11,146 scenes from the
+official scene packages and divide them into 7,521 development scenes and a validation set of 3,625
+scenes from 21 recording sessions. The two parts share no scene. The preliminary decoder is trained
+on nuPlan training logs only, and the final decoder adds rollouts of development scenes. The gates
+of the preliminary decoder were set on the development scenes alone; the other components were
+selected with access to the validation set, which therefore serves for model selection and ablation.
+The test set is the hidden set of 1,000 scenes behind the official leaderboard of the challenge, which
+is evaluated by the organisers.
+Scoring.
+The score of a scene is zero after an at-fault collision, an off-road exit or an exit from
+the corridor of 4 m to either side of the human path, and min(progress/0.8, 1) otherwise, where
+progress is measured against the human driver. We call a scene with an at-fault collision or an
+off-road exit an incident scene; corridor exits are rare and are reported separately.
+Comparisons.
+We report the number of incident scenes, the at-fault collisions among them, the
+mean scene score and the distance driven per incident scene. Comparisons are paired, that is, two
+configurations are compared on the same scenes; the simulation is repeatable, and a repeated run
+of 1,198 scenes reproduced every per-scene result. Scenes of one recording session are not in-
+dependent, so confidence intervals are bootstrap intervals over whole recording sessions (10,000
+resamples).
+Configurations.
+Table 1 starts from the public LTF checkpoint without any change and from
+GuardLTF (safeguards), and adds the components in four cumulative stages. GuardLTF (+decoder)
+adds the preliminary decoder with its gates. GuardLTF (+lead) adds the release and launch, the
+braking cap and the pace gain. GuardLTF (+creep) adds the free-space creep and the launch for
+rolling starts. GuardLTF replaces it by the final decoder.
+B
+Diagnosis of the LTF planner
+The LTF planner fails in two ways in closed loop, and each component of GuardLTF answers one
+of them.
+Road edge.
+Off-road exits are the most frequent failure: on 1,198 development scenes, 23 of the
+29 zero scores of GuardLTF (safeguards) are exits in which the planned path itself leads the car over
+the road edge. The exits are shallow. Of 69 off-road exits that remain with the preliminary decoder,
+11 occur on the human driver’s own path at the first off-road step and 32 more within 0.7 m of it.
+The planner’s BEV map mostly does not show the edge that the plan crosses: a guard that moves
+plans away from cells predicted as off-road acts in only 27 of 113 exits of GuardLTF (safeguards).
+A check on the predicted map therefore repairs a minority of the exits, which motivates training the
+margin to the road edge into the plan itself (Appendix C).
+Stopping behind a vehicle.
+Half of the at-fault collisions that remain once the road-edge errors
+are reduced are front collisions in which the car drives past the point where the human driver stops
+behind a vehicle. In 5 of 12 such collisions the hand-over, which replays the human driver, already
+shows the braking; the braking cap uses this cue (Appendix E).
+Starting from rest.
+At a standstill, the two input frames carry little evidence of when to depart.
+The planner waits behind a stopped lead vehicle that its map shows, and it rarely misses one (in 8
+of 261 starts at rest with a vehicle within 10 m in the recording). Where no lead is visible, however,
+its plan departs before the human driver: on 443 scenes in Las Vegas the plan accelerates before
+the human driver departs in 180 of the 201 starts at rest, while with a vehicle within 10 m the
+planner never leaves before the human driver. Departing early is costly, because the corridor follows
+8
+
+
+[PDF page 9]
+the human trajectory. The recorded drives give no simple cue for the departure either: in 25,057
+standing moments of the public recordings the human driver stays for the next 5.5 s in 79–94 % of
+the cases at every gap to the vehicle ahead, and still in about half of the 1,426 moments with neither
+a red light on the route nor a vehicle within 15 m. We therefore do not try to predict departures. The
+decision layer instead bounds the cost of a wrong decision: it holds a standing car, releases it when
+the lead vehicle departs, and otherwise allows only a short creep on a road that is confirmed to be
+free (Appendix D). Holding alone costs progress: on the validation set GuardLTF (safeguards) has
+90 incident scenes against 103 for the planner alone, but a lower mean score, 0.924 against 0.936
+(Table 1), because a held car falls behind when the human driver departs. The release and the creep
+are designed to recover this progress.
+C
+Road-boundary-aware decoder
+The planner’s map does not show the road edge that its plans cross (Appendix B), so the margin is
+trained into the plan: the drivable-area boundary of the nuPlan maps is a training label for a second
+decoder and is not available to the policy at run time.
+Training.
+The loss is given in Eq. 1 (Section 3); we refer to its hinge term as the road-boundary
+loss. Table 4 lists the training settings. Like the preliminary decoder, the final decoder starts from
+the public weights; it adds 11,114 closed-loop rollouts, 171 of them with an off-road exit, and the
+hinge to other road users, with a weight of 30 for both hinges. The rollouts were collected in two
+iterations: 6,333 with GuardLTF (safeguards) and 4,781 with a decoder trained on the first set. We
+use the weights after 2,000 steps, interpolated with the weights of the public decoder with a factor
+of 0.75 [13].
+Weight of the hinge.
+For a decoder trained on recorded drives only, on nine simulated off-road
+exits from log files excluded from training, hinge weights of 0, 1 and 10 remove none, a weight of
+30 removes six, and weights of 60 and 100 remove eight. The drift of plans that need no correction
+grows with the weight, from 0.04 m to 0.21 m at the 95th percentile. The preliminary decoder uses
+λh = 100, which performed best in closed loop on the development scenes; with rollouts in the
+training data a weight of 30 suffices, and the final decoder uses it.
+never
+(4,073 scenes)
+99.8 % of scenes
+unchanged
+(a)
+Lateral shift of the drive
+1–4
+(830 scenes)
+median +0.01 m
+Replans by the boundary-aware decoder
+−0.5
+0
+0.5
+1
+Change of the largest lateral distance
+from the human path (m)
+5–9
+(2,618 scenes)
+median +0.11 m
+never
+1–4
+5–9
+Replans by the
+boundary-aware decoder
+0
+20
+40
+60
+80
+100
+32
+13
+101
+32
+8
+42
+(b) Off-road exits
+never
+1–4
+5–9
+Replans by the
+boundary-aware decoder
+0
+2
+4
+6
+8
+10
+10
+6
+4
+9
+6
+3
+(c) At-fault collisions
+GuardLTF (safeguards)
++ Boundary-aware decoder
+Figure 3: Effect of the preliminary boundary-aware decoder on the 7,521 development scenes, grouped by how
+many of the ten replans of a scene the decoder plans. (a) Change of the largest lateral distance from the human
+path. (b) Off-road exits. (c) At-fault collisions.
+Where the decoder acts.
+Under its gates the preliminary decoder plans about one third of the
+replans. Fig. 3 groups the development scenes by the number of replans that the decoder plans. In
+the 4,073 scenes in which it never plans, 99.8 % of the results are unchanged. In the 2,618 scenes in
+which it plans at least five of the ten replans, the off-road exits fall from 101 to 42, with a median
+lateral shift of 0.11 m. A shift of about a decimetre thus removes more than half of the exits, in line
+9
+
+
+[PDF page 10]
+with the diagnosis of Appendix B. Over all development scenes, off-road exits fall from 146 to 82
+and at-fault collisions from 20 to 18; Fig. 4 shows three of the exits that the decoder removes.
+Gates.
+The gates limit the collisions that a lateral shift can cause. The preliminary decoder, whose
+loss has no term for other road users, has a third gate besides the two of Section 3: a lead vehicle
+at the start of a scene hands the whole scene to the nominal plan (lead gate). Without any gate, an
+earlier decoder trained with a hinge weight of 30 raises the at-fault collisions on 1,198 development
+scenes from 5 to 9. On 4,188 development scenes the preliminary decoder has 19 at-fault collisions
+with the proximity gate alone and 11 with all gates, against 10 for GuardLTF (safeguards).
+Final decoder.
+On the validation set, training on closed-loop rollouts with the road-user hinge
+reduces the incident scenes from 58 to 48, and removing the lead gate, which this hinge makes
+possible, gives 45, with 7 at-fault collisions as before; the decoder then plans 44 % of the replans
+instead of 39 %. Without the road-user hinge it reaches 52 instead of 48 incident scenes. The paired
+gain of GuardLTF over GuardLTF (+creep) in the mean score is +0.0041 ([+0.0017, +0.0067]).
+The gain is not uniform: on 1,214 development scenes whose log files are excluded from the training
+of both decoders, the final decoder has 16 incident scenes against 12, with one at-fault collision
+fewer.
+Targeted checks.
+GuardLTF (+decoder) also contains six small refinements of the gates and of the
+stop behind a lead vehicle, each derived from individual incidents. They remove 10 incident scenes
+on the scenes they were derived from and none of the 25 incident scenes of 1,791 further scenes, so
+they add little to the gain of the decoder and its gates.
+Pittsburgh
+GuardLTF (safeguards)
+score 0.00
++ Free-space creep
+score 1.00
+Pittsburgh
+GuardLTF (safeguards)
+score 0.00
++ Free-space creep
+score 1.00
+Singapore
+GuardLTF (safeguards)
+score 0.00
++ Free-space creep
+score 1.00
+Map view
+our car
+human driver's car
+our plan
+lane line
+navigation route
+5 m
+leaves the road
+stays on the road
+leaves the road
+stays on the road
+leaves the road
+stays on the road
+Figure 4: Three off-road exits of GuardLTF (safeguards) that the preliminary decoder removes, at 4.5 s. Top:
+GuardLTF (safeguards); bottom: + Free-space creep, a configuration with the decoder. Arrows mark the same
+road edge in both frames. The decoder plans 5, 9 and 9 of the ten replans (left to right).
+D
+Standstill module
+The standstill module decides when a standing car may move (Section 3); Appendix B shows why
+the planner cannot. A held car is released when the planner’s own plan accelerates and the lead
+vehicle has moved away; the free-space creep applies where the BEV map shows no lead, or only a
+far one. The subsections below discuss the modules of Table 3.
+D.1
+Release and launch
+With the release of GuardLTF (safeguards), a held car departs late or not at all behind a departing
+lead. Releasing once the lead has receded by 0.5 m and then following it raises the mean score of 67
+such scenes from 0.654 to 0.731; half of the scenes gain and none loses (Fig. 5). The bumper gap
+after a release stays at or above 3.1 m. A threshold of 0.2 m scores higher on these scenes (0.762);
+we use the more conservative 0.5 m.
+10
+
+
+[PDF page 11]
+Boston
++ Targeted checks
+score 0.66
++ Release and launch
+score 1.00
+Las Vegas
++ Targeted checks
+score 0.66
++ Release and launch
+score 1.00
+Pittsburgh
++ Targeted checks
+score 0.75
++ Release and launch
+score 1.00
+Map view
+our car
+human driver's car
+other vehicle
+our plan
+lane line
+navigation route
+5 m
+leaves late, 4.6 m driven
+leaves with the lead, 7.3 m
+leaves late, 5.5 m driven
+leaves with the lead, 9.0 m
+leaves late, 7.3 m driven
+leaves with the lead, 9.8 m
+Figure 5: Release and launch in three scenes, at 5.0 s. Top: with the release of GuardLTF (safeguards) the car
+departs late and has driven 4.6 to 7.3 m. Bottom: released at a recession of the lead of 0.5 m, it has driven 7.3
+to 9.8 m and is closer to the human driver’s position (outline in the map view).
+D.2
+Free-space creep: moving off on a free road
+Held starts without a lead in the BEV map are the largest remaining loss of progress, since the car
+is held for the whole scene while the human driver departs. The creep raises the mean score of the
+541 held starts from 0.539 to 0.686 (Fig. 6). The detector grants the creep in 239 of the 244 held
+starts without a lead, and offline it reports a free road in 3 of 1,334 test frames with a vehicle within
+5 m (0.22 %, Table 5). On the 132 held starts that lie on the detector’s test log files, the mean score
+rises from 0.690 to 0.780. Extending the creep to starts with a lead at 12.5 m or more, together with
+a longer window for the release, adds a further 0.031. The creep also halves the number of scenes in
+which the replayed following vehicle runs into the held car, from 76 to 39.
+Near-field detector.
+Table 5 summarises the detector of Section 3. Its data are split by log file, and
+the operating point was fixed before the first closed-loop run.
+Table 5: The near-field detector. Frames are rendered in our closed-loop rollouts and labelled with the actor
+boxes of the simulator.
+Quantity
+Value
+Network
+SegFormer MiT-B0 encoder [19] with a head of eight ordered
+outputs: gap ahead of the bumper of at least 2, 3, 4, 5, 6, 8, 10 or
+15 m
+Input
+crop of the front-camera frame, 448 by 256 pixels
+Data
+123,811 frames of 11,261 rollouts on 136 log files; split by log
+file into 49,250 training, 41,022 validation and 33,539 test frames
+Operating point
+the road counts as free when the logit of “gap of at least 8 m”
+exceeds 3.5
+Standstill test frames with a vehicle within 5 m,
+reported free
+3 of 1,334 (0.22 %)
+Standstill test frames without a vehicle within
+10 m, reported free
+82 % of 863
+Area under the curve of the output on standstill test
+frames
+0.997
+E
+Moving-safety module: braking cap and pace
+The moving-safety module checks the plan that the decoder gate selects (Section 3); this appendix
+gives the results of its three re-timing steps.
+Braking cap and pace gain.
+The braking cap targets the front collisions of Appendix B: it limits
+the travel distance when the hand-over shows hard braking behind a slow lead. Over the local scenes
+it removes three at-fault collisions and costs the full score in one scene (Fig. 7). The pace gain of
+11
+
+
+[PDF page 12]
+Boston
++ Braking cap and pace
+score 0.37
++ Free-space creep
+score 1.00
+Pittsburgh
++ Braking cap and pace
+score 0.30
++ Free-space creep
+score 1.00
+Las Vegas
++ Braking cap and pace
+score 0.12
++ Free-space creep
+score 0.38
+Map view
+our car
+human driver's car
+our plan
+lane line
+navigation route
+5 m
+held after 1 m
+creeps 3.5 m
+held after 1 m
+creeps 3.5 m
+held after 1 m
+creeps 3.5 m
+Figure 6: Free-space creep in three held starts without a lead in the BEV map, at 5.0 s. Where the human driver
+covers 5.8 or 5.9 m, the creep of 3.5 m earns the full score; where the human driver covers 14.6 m, it earns 0.38.
+3 % applies on a free, straight road; it brings eight development scenes to the full score and adds one
+off-road exit on the validation set.
+Launch for rolling starts.
+In scenes that start below 3 m/s with the human driver accelerating,
+the planner often crawls or stops. The launch raises the mean score of 1,555 such scenes from
+0.948 to 0.968 (Table 3). It is restricted to straight plans without a vehicle within 15 m; without this
+restriction the mean score is 0.971 at the cost of one additional incident scene.
+Van stopped ahead
+GuardLTF (safeguards)
+score 0.00
++ Free-space creep
+score 1.00
+Passing in a turn
+GuardLTF (safeguards)
+score 0.00
++ Free-space creep
+score 1.00
+Map view
+our car
+human driver's car
+other vehicle
+our plan
+lane line
+navigation route
+5 m
+runs into the van
+stops behind it
+side contact
+passes clear
+Figure 7: Two further at-fault collisions of GuardLTF (safeguards) that GuardLTF (+creep) avoids (the braking
+cap is shown in Fig. 2). Left: the car stops behind a stopped van. Right: a side contact with the vehicle on the
+right while passing in a turn; this contact returns with the final decoder.
+F
+Closed-loop results in full
+Table 6 lists the individual steps behind the stages of Table 1. + Targeted checks is the preliminary
+decoder with its gates and the six targeted checks. The steps of the standstill module and the launch
+for rolling starts change only scenes that start at rest or at low speed, and the rows of these steps are
+obtained by rerunning the scenes that the step can change. The rows of LTF, GuardLTF (safeguards)
+and GuardLTF are full runs of the validation set. For GuardLTF, the full run agrees with the result
+obtained by rerunning in 3,619 of the 3,625 scenes; in the other six scenes the progress differs and
+no incident is added or removed. From LTF to GuardLTF the score rises in 411 scenes and falls in
+176. Fig. 8 shows incidents that remain.
+12
+
+
+[PDF page 13]
+Table 6: Results on the validation set (3,625 scenes) for every step. The steps below GuardLTF (safeguards)
+are cumulative; the qualitative figures use the same labels. The last column gives the stage of Table 1 that ends
+with the step. Distance: km driven per incident scene.
+Step
+Incident
+scenes
+At-fault
+collisions
+Mean
+score
+Distance
+(km)
+Stage
+LTF, public checkpoint
+103
+11
+0.936
+0.79
+LTF
+GuardLTF (safeguards)
+90
+10
+0.924
+0.91
+GuardLTF (safeguards)
++ Targeted checks
+57
+7
+0.933
+1.45
+GuardLTF (+decoder)
++ Release and launch
+57
+7
+0.934
+1.45
++ Braking cap and pace
+58
+7
+0.934
+1.43
+GuardLTF (+lead)
++ Free-space creep
+58
+7
+0.945
+1.43
++ Launch for rolling starts
+58
+7
+0.950
+1.44
++ Creep behind a far lead
+58
+7
+0.953
+1.44
+GuardLTF (+creep)
++ Final decoder
+48
+8
+0.955
+1.74
++ Lead gate off
+45
+7
+0.957
+1.86
+GuardLTF
+Singapore, 5.0 s
+full score
+Boston, 5.0 s
+collision
+Las Vegas, 4.5 s
+score 0.88
+Las Vegas, 4.0 s
+collision
+Pittsburgh, 4.0 s
+off-road
+Pittsburgh, 4.5 s
+full score
+Map view
+our car
+human driver's car
+other vehicle
+our plan
+lane line
+navigation route
+5 m
+leaves the road
+at-fault collision
+leaves the road
+collision 1 s later
+leaves the road
+at-fault collision
+Figure 8: Incidents of GuardLTF (+creep): off-road exits (top) and at-fault collisions (bottom), each at the step
+of the event. The label on the right gives the outcome of GuardLTF (safeguards) in the same scene; in three
+of the six scenes GuardLTF (safeguards) has no incident. GuardLTF no longer has the Las Vegas exit and the
+Pittsburgh collision.
+G
+Public resources
+Table 7 lists the public resources used. All external data and weights are public; the final decoder
+and the detector additionally use our own closed-loop rollouts of the public scenes.
+Table 7: Public resources and their licences. HF: Hugging Face.
+Resource
+Use
+Source; licence
+nuPlan dataset
+training data; scenes
+HF kesai-labs/nuplan [2]; CC BY-NC-SA 4.0 and
+nuPlan Terms of Use
+NAVSIM navtest split
+scene lists of part of the
+development scenes
+[6]; Apache-2.0
+AlpaSim nuPlan scenes
+local scenes; frames and
+labels of the detector
+HF OpenDriveLab/AlpasimChallenge2026_
+nuplan_track; CC BY-NC-SA 4.0
+py123d-garage
+policy code; LTF
+checkpoint
+[4]; Apache-2.0 (code), CC BY-NC-SA 4.0 (checkpoint)
+SegFormer-B0, Cityscapes
+initial weights of the
+detector’s encoder
+HF nvidia/segformer-b0-finetuned-cityscapes-
+1024-1024 [19, 20]; NVIDIA Source Code License
+(non-commercial)
+AlpaSim
+simulator, controller, scorer
+[5]; Apache-2.0
+13

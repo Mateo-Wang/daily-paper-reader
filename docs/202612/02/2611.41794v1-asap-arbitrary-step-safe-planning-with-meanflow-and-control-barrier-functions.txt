@@ -1,0 +1,2525 @@
+
+[PDF page 1]
+Preprint
+ASAP:
+ARBITRARY-STEP
+SAFE
+PLANNING
+WITH
+MEANFLOW AND CONTROL BARRIER FUNCTIONS
+Tzu-Yuan Huang1,†, Yi Yue1, Dai-Jie Wu2, Stefan Sosnowski1,
+Shih-Hsin Wang3, Kenneth Marino2, Armin Lederer4, Sandra Hirche1,5,6
+1Technical University of Munich
+2University of Utah
+3National Taiwan University
+4National University of Singapore
+5Munich Institute of Robotics and Machine Intelligence (MIRMI)
+6Munich Data Science Institute (MDSI)
+Correspondence to: tzu-yuan.huang@tum.de†.
+ABSTRACT
+Generative models have emerged as a powerful paradigm for data-driven robotic
+planning. Existing flow-matching planners typically rely on multi-step sampling
+and lack principled mechanisms for enforcing safety constraints at test time.
+Bridging these limitations is essential for real-world deployment, where plan-
+ners must support both fast generation and formal safety guarantees. We propose
+Arbitrary-Step SAfe Planning (ASAP), a control-augmented MeanFlow frame-
+work for safe generation with any number of sampling steps, including one step.
+ASAP introduces a virtual control input governed by an affine barrier constraint
+that accounts for the sampling step size, yielding formal safety guarantees of gen-
+eration for any number of steps. Without retraining, ASAP enforces unseen test-
+time constraints across navigation, locomotion, manipulation, and dexterous ma-
+nipulation benchmarks, while planning at least 20× faster than safety-guaranteed
+baselines on navigation, locomotion, and manipulation, and 2× faster on dexter-
+ous manipulation. We further validate ASAP on a real-world robot handover task,
+where it maintains safety and high task performance under an obstacle, requiring
+only 0.04 s per plan and achieving over a 200× speedup over the safe baseline.
+1
+INTRODUCTION
+Generative models, such as diffusion models (Ho et al., 2020) and flow matching (Lipman et al.,
+2022), have recently emerged as a powerful paradigm for robotic trajectory planning. By learning
+trajectory distributions directly from data, they can naturally capture complex and multimodal be-
+havior (Chi et al., 2025) in long-horizon tasks (Janner et al., 2022). Unlike conventional trajectory-
+optimization planners (Kalakrishnan et al., 2011; Posa et al., 2014), which rely on iterative online op-
+timization and accurately learned system models, generative approaches (Janner et al., 2022; Zheng
+et al., 2023) implicitly encode system dynamics and directly generate full trajectories at inference
+time. This enables scalable modeling of high-dimensional behaviors, supports task compositionality,
+and mitigates error accumulation from recursive rollout.
+Despite their promise, existing generative planning approaches typically suffer from one or both of
+two key limitations: slow multi-step inference and a lack of formal safety guarantees, as summa-
+rized in Table 1. Rejection sampling discards unsafe trajectories but becomes ineffective when safe
+samples are rare under unseen constraints. Post-processing methods (Maz´e & Ahmed, 2023) correct
+trajectories after generation but can substantially deviate from the learned distribution (R¨omer et al.,
+2024). Guidance-based approaches (Kondo et al., 2024; Dhariwal & Nichol, 2021; Mizuta & Leung,
+2024) steer samples toward safe regions, yet soft guidance may leave residual violations without for-
+mal guarantees. To obtain certified safety, recent methods regulate the generative dynamics of diffu-
+sion models (Xiao et al., 2025) or flow models (Huang et al., 2026b; Yang et al., 2026) using control-
+1
+arXiv:2611.41794v1  [cs.RO]  30 Nov 2026
+
+
+[PDF page 2]
+Preprint
+theoretic mechanisms. However, these guarantees require repeated safety enforcement throughout
+multi-step generation, introducing substantial sampling overhead and limiting real-time planning.
+To accelerate planning, recent works exploit the self-consistency property of generative models
+(Frans et al., 2025; Song et al., 2023) to enable arbitrary-step sampling, including one-step genera-
+tion. MeanFlow (Geng et al., 2025) further learns the average velocity over arbitrary time intervals,
+enabling efficient trajectory generation in robot manipulation (Sheng et al., 2026) and autonomous
+driving (Wang et al., 2026). However, these methods lack formal safety guarantees. The safety
+mechanisms above are derived in continuous time (Xiao et al., 2025; Huang et al., 2026b), so their
+guarantees do not directly extend to finite-step generation, particularly under few-step sampling
+with larger discretization errors. Consequently, guaranteeing safety under arbitrary-step generation
+remains an open problem, limiting its potential for real-time safe planning.
+Table 1. Methods overview. Only
+ASAP ensures safety, arbitrary-step
+generation, and a formal guarantee.
+Generative
+Planners
+Safety
+constraint
+Arbitrary
+step
+Formal
+guarantee
+SafeFlowMatcher
+(Yang et al., 2026)
+✓
+✗
+✓
+MeanFlow
+(Geng et al., 2025)
+✗
+✓
+✗
+CoBL-diffusion
+(Mizuta & Leung, 2024) ✓
+✗
+✗
+ASAP (Ours)
+✓
+✓
+✓
+To address these limitations, we propose Arbitrary-Step SAfe
+Planning (ASAP), a control-augmented MeanFlow framework
+for safe trajectory generation with any number of sampling
+steps. Guaranteeing safety for arbitrary-step generation is non-
+trivial because each MeanFlow update may span a large interval,
+so safety at the current sample does not generally imply safety
+at the next. ASAP directly constrains the next generated sample
+using an arbitrary-step affine barrier that approximates this
+discrete safety condition. Exploiting signed-distance geometry
+with a minimum-norm correction makes this approximation
+accurate, yielding zero conservatism. The resulting control is
+computed through a lightweight quadratic program, enabling safe planning with only a few, or
+even one, model inference and control solve, without retraining. For one-step generation, ASAP
+reduces to final-only SDF projection; for few-step generation, it goes beyond terminal projection
+by leveraging relaxed intermediate guidance to achieve superior task performance. As summarized
+in Table 1, to our knowledge, ASAP is the first generative planner with formal safety guarantees for
+arbitrary-step generation, including the one-step case. We evaluate ASAP across navigation, loco-
+motion, and manipulation benchmarks, where it satisfies all safety constraints while planning at least
+20× faster than safety-guaranteed baselines and over 200× faster on a real-world robot-handing
+task, requiring only 0.04 s per plan. To evaluate scalability, we further test on the high-dimensional
+Adroit task, ASAP remains safe while planning over 2× faster than safety-guaranteed baselines.
+2
+RELATED WORK
+2.1
+PLANNING WITH DIFFUSION-BASED AND FLOW-BASED GENERATIVE MODELS
+Diffusion models (Ho et al., 2020; Song et al., 2020) and flow-based models (Lipman et al., 2022;
+Albergo & Vanden-Eijnden, 2022) have been increasingly adopted for data-driven robotic planning
+to learn complex expert behaviors from offline datasets (Chi et al., 2025; Huang et al., 2024a).
+Conditioned on the current state, these models can generate state-action trajectories directly (Janner
+et al., 2022; Zheng et al., 2023) or high-level trajectories tracked by downstream controllers (Chi
+et al., 2025; Ajay et al., 2022). However, conventional generative planners require iterative multi-
+step sampling, limiting their computational efficiency for real-time planning. Recent arbitrary-step
+generative models (Frans et al., 2025; Geng et al., 2025) enable few- or one-step generation and have
+been applied to robotic manipulation and autonomous driving (Sheng et al., 2026; Wang et al., 2026).
+Nevertheless, these fast generative planners have no mechanism to guarantee that the generated
+trajectories satisfy safety constraints, which is the gap addressed by ASAP.
+2.2
+CONSTRAINT-AWARE PLANNING WITH GENERATIVE MODELS
+To incorporate safety constraints into generative planning, existing methods broadly consider
+training-time and test-time mechanisms. Training-based approaches (Ajay et al., 2022; Hung et al.,
+2025) incorporate constraint information during learning to increase the likelihood of feasible tra-
+jectories. However, they require additional constraint-aware data and often generalize poorly to
+unseen constraints. Test-time approaches instead enforce constraints during or after generation.
+Post-processing methods (Li et al., 2024; Maz´e & Ahmed, 2023) modify trajectories after sampling,
+2
+
+
+[PDF page 3]
+Preprint
+but such corrections are unaware of the learned distribution and may cause substantial distributional
+deviation. More recent works introduce control-theoretic mechanisms directly into the generation.
+Constrained optimal-control layers are integrated into diffusion sampling (R¨omer et al., 2024), while
+control barrier functions (Ames et al., 2016) have been applied to diffusion-based planners (Xiao
+et al., 2025) and flow-based planners (Yang et al., 2026; Huang et al., 2026b) to provide formal
+safety guarantees. However, these methods rely on repeated prediction and immediate safety cor-
+rection throughout multi-step generation, incurring substantial sampling cost and limiting real-time
+applicability. In contrast, ASAP directly constrains each finite-step transition through a discrete-
+time barrier condition, providing safety guarantees for arbitrary-step generation, including a single
+step.
+3
+PRELIMINARIES AND PROBLEM SETTING
+3.1
+FLOW MATCHING
+Given a trajectory dataset D collected by an expert planner, continuous-time generative models learn
+to transport samples from a prior distribution p0 to the expert trajectory distribution p1. The transport
+is defined by a time-dependent vector field vt(τt, t) through the ordinary differential equation (ODE)
+˙τt = vt(τt, t),
+t ∈[0, 1],
+τ0 ∼p0,
+(1)
+where τt denotes the nominal trajectory generated by the uncontrolled flow in eq. (1). Flow matching
+(Lipman et al., 2022) can be applied to learn the vector field vt(τt, t) with conditional flow matching
+loss LCFM(θ) = Et,τ0,τ1||vθ
+t (It, t)−˙It||2
+2, where ˙It(τ1, τ0)= ˙α(t)τ1+ ˙β(t)τ0 follows the scheduled
+interpolation It = α(t)τ1 + β(t)τ0 with α, β such that α(0)=0, α(1)=1and α(t)+β(t)=1. For
+trajectory planning, each sample τ1 represents a complete planned trajectory. Thus, integrating
+eq. (1) with the learned vector field transports an initial sample τ0 ∼p0 to a trajectory τ1 ∼p1 that
+follows the expert distribution.
+3.2
+PROBLEM STATEMENT
+Following the generative process in eq. (1), τ1 = {τ1(0), . . . , τ1(H −1)} denotes the planned
+trajectory at the end of the process t = 1, where H ∈N is the planning horizon and k = 0, . . . , H−1
+indexes trajectory states along this horizon, distinct from the generative time t ∈[0, 1]. For reliable
+real-world deployment, the planned trajectory along horizon H must remain within a safe set S, e.g.,
+for collision avoidance, which may encode test-time constraints unseen in the training dataset D.
+Objective. Given a pretrained generative planner vθ
+t , our goal is to generate
+τ0 ∼p0
+vθ
+t
+−−→τ1 ∼p1,
+τ1(k) ∈S,
+∀k = 0, . . . , H −1.
+(2)
+In particular, we require the planner to (i) generate trajectories efficiently with an arbitrary number of
+sampling steps, (ii) guarantee safety throughout the planned trajectory, and (iii) maintain competitive
+task performance under safety constraints.
+4
+METHOD
+Existing safe flow planners establish safety by continuously enforcing control barrier function (CBF)
+conditions along the generative ODE. Such continuous-time guarantees do not directly extend to
+arbitrary-step sampling: each update spans a finite interval, so an instantaneous CBF condition may
+not ensure next-step barrier satisfaction. To address this gap, we propose ASAP, which starts from
+a discrete-time barrier formulation and derives an affine barrier condition guaranteeing safety for
+arbitrary sampling steps N, including N = 1. In Section 4.1, we establish the control-augmented
+flow and its continuous-time safety guarantee, providing the foundation for arbitrary-step safety. In
+Section 4.2, we derive an arbitrary-step affine barrier constraint from the discrete-time safety condi-
+tion and establish formal safety guarantees, while Section 4.3 analyzes the approximation induced
+by the affine barrier and establishes zero conservatism for the SDF formulation.
+3
+
+
+[PDF page 4]
+Preprint
+Step
+Step
+Generation in arbitrary steps (N ≥1)
+Noise
+Intermediate
+Safe plan
+One step: propose, then correct
+QP
+Proposal ˆτti
+3 of 9 shown violate
+After the QP τti+1
+3 moved, 6 kept
+Figure 1. Schematic overview of ASAP. Top: τt0 ∼p0 be-
+comes a safe plan in any N ≥1 steps. Bottom: the QP min-
+imally corrects MeanFlow’s H-state proposal, restoring the
+barrier for constraints unseen in training (red).
+Algorithm 1. Planning by ASAP.
+Input: µθ
+ti, steps N, barrier h, ρti by eq. (10)
+1: τt0=0 ∼N(0, I), ∆t = 1/N
+2: for i = 0, · · · , N −1 do
+3:
+ˆτti = τti + µθ
+ti∆t
+eq. (8)
+4:
+uti ←QP(ˆτti, ρti+1)
+eq. (13)
+5:
+τti+1 = ˆτti + uti∆t
+eq. (9)
+6: end for
+Output: τtN =1, with τ1(k) ∈S for all k
+Cost per step: one forward pass and one QP.
+Guarantee: Theorem 4.1 — the returned τ1
+satisfies every constraint, for every N.
+4.1
+CONTROL-AUGMENTED GENERATIVE MODEL PLANNING
+To ensure satisfaction of safety for the generation process, we augment the nominal flow in eq. (1)
+at test time with a control input ut, yielding a controlled flow process
+˙τt = d
+dtτt = vt(τt, t) + ut,
+t ∈[0, 1],
+τ0 ∼p0,
+(3)
+where ut = 0 recovers the nominal flow generation process as in eq. (1). The formulation in eq. (3)
+allows us to reinterpret the requirement in eq. (2) as a control design problem: design ut for test-time
+generation so that the planned trajectories satisfy the safety constraints.
+Control Barrier Constraints for Safety. We formalize this control objective using control barrier
+functions (CBFs) (Ames et al., 2016), applied to each trajectory state τt(k), k = 0, . . . , H −1 to
+enforce trajectory-level safety. Under the controlled dynamics in eq. (3), the CBF condition prevents
+the barrier value from decreasing too rapidly near the safety boundary:
+h(τt(k)) + ˙h(τt(k)) ≥0,
+˙h(τt(k))=∇h(τt(k))⊤(vt(τt(k), t)+ut(k)),
+(4)
+for all k = 0, . . . , H −1. Since the barrier constraint is enforced independently at each trajectory
+index k, we use h(τt) := h(τt(k)), and ut := ut(k) in the rest of the paper for simplicity.
+Time-Varying Relaxation of CBFs. Although CBFs have been widely applied in dynamic systems,
+their safety condition can be relaxed for flow dynamics eq. (3) since safety is only required at the
+terminal time t=1. To avoid unnecessarily constraining intermediate generative states, we introduce
+a time-varying relaxed schedule ρt = −¯h(1 −αt), where αt : [0, 1] →[0, 1] is nondecreasing with
+α0 =0, α1 =1, and ¯h∈R+ is chosen such that ¯h ≥max{−h(τ0), 0}. We formulate the minimum-
+norm optimal control problem with the time-varying CBF condition to solve for u∗
+t
+u∗
+t := arg min
+ut∈Ft
+∥ut∥2,
+Ft :=
+n
+ut
+    h(τt) + ˙h(τt) ≥ρt + ˙ρt
+o
+for all t ∈[0, 1],
+(5)
+while minimally perturbing the original vector field vt(·, ·). The condition Ft in eq. (5) is most
+relaxed at t=0 and tightens to the safety requirement at t=1. This gives safety guarantees. 1
+Lemma 4.1 (Continuous-time Safe Flow). If the CBF h is differentiable at τt, applying the control
+ut in eq. (5) to eq. (3) guarantees safety at t = 1 for every initial condition τ0.
+Lemma 4.1 establishes safe generation for our control-augmented flow with the time-varying relax-
+ation ρt. Extending this guarantee to arbitrary-step generation is non-trivial: safety relies on imme-
+diate correction, whereas large sampling intervals delay the next intervention. Thus, a continuous-
+time CBF condition may not ensure next-step safety if the step size is large. This motivates the
+discrete-time reformulation in Section 4.2, which directly constrains the next generated sample.
+1For a proof of Lemma 4.1 see Appendix B
+4
+
+
+[PDF page 5]
+Preprint
+4.2
+ARBITRARY-STEP FLOW WITH SAFETY
+To enable generation with arbitrary steps, we first consider the uncontrolled flow in eq. (1)
+and adopt MeanFlow (Geng et al., 2025) to learn the nominal average velocity µ over a finite
+interval [r,t] by µ(τt, r, t) ≜
+1
+t−r
+R t
+r v(τz, z)dz. Differentiating it yields the MeanFlow identity
+µ(τr, r, t)=v(τr, t)+(t−r)(v(τr, r)∂τµ+∂rµ), which allows us to learn the interval-averaged ve-
+locityµ(τr, r, t) that summarizes the flow over [r, t], replacing the repeated instantaneous-velocity
+v(τr, t) predictions of standard flow matching in eq. (1):
+L(θ) = E||µθ(τr, r, t) −sg(µtgt)||2
+2
+s.t.
+µtgt = v + (t −r)(v∂τµθ + ∂rµθ),
+(6)
+where the sg is the stop-gradient operation.
+By predicting the nominal average velocity over
+arbitrary intervals, MeanFlow enables few-step and even one-step trajectory generation via:
+τt = τr + (t −r)µθ(τr, r, t).
+(7)
+Controlled MeanFlow for Arbitrary-Step Generation. To enforce safety during arbitrary-step
+generation, following eq. (3), we augment MeanFlow update eq. (7) with a control input uti that cor-
+rects the nominal sample toward constraint satisfaction. An N-step MeanFlow generation partitions
+[0, 1] into N intervals, with ti = i
+N , i=0, . . . , N, and sampling period ∆t= 1
+N . For the i-th interval
+[ti, ti+1], we denote the MeanFlow prediction by µθ
+ti and formulate the control-augmented update as
+Nominal Update: ˆτti = τti + µθ
+ti∆t
+(8)
+Controlled Update: τti+1 = ˆτti + uti∆t,
+i = 0, . . . , N −1,
+(9)
+where eq. (8) gives the nominal MeanFlow prediction, while uti corrects it toward constraint
+satisfaction. To progressively tighten the safety requirement across discrete generation steps, the
+relaxation schedule ρt defined in Section 4.1 is evaluated at each sampling time:
+ρti = −¯h(1 −αti),
+−¯h = ρt0=0 ≤ρt1 ≤· · · ≤ρtN=1 = 0,
+¯h ≥max{−h(τt0), 0}
+(10)
+Arbitrary-Step Affine Barrier Constraints. For the discrete updates in eq. (8) and eq. (9), safety
+requires the next generated sample to satisfy h(τti+1) ≥ρti+1. Since a discrete update may span
+a large interval ∆t, the continuous-time CBF condition enforced at ti does not generally guarantee
+barrier satisfaction at ti+1. Therefore, motivated by a discrete-time barrier condition (Agrawal &
+Sreenath, 2017), we directly constrain the next-step generated sample τti+1 from eq. (9) as
+h(τti+1)=h(ˆτti +uti∆t)≥ρti+1.
+(11)
+Since the discrete barrier condition eq. (11) is generally nonlinear in uti, we linearize it at the
+nominal MeanFlow update uti = 0 and later show that, under our formulation, the linearization
+introduces no approximation error. This yields our arbitrary-step affine barrier constraint:
+h(ˆτti) + ∇h(ˆτti)⊤(uti∆t) ≥ρti+1.
+(12)
+With the next-step threshold ρti+1 in eq. (10), we choose the uti by the minimum-norm control as:
+uti = arg min
+u
+||u||2
+s.t. eq. (12)
+(13)
+Because the barrier constraint is affine in uti, eq. (13) is a quadratic program (QP) that can be
+solved efficiently. We construct the CBF as a signed distance function (SDF) (Long et al., 2021;
+Park et al., 2019), whose value gives the signed distance to the boundary of S. 2. The key insight of
+ASAP is to exploit a geometric property of the SDF: at a differentiable point outside S, ||∇h|| = 1,
+∇h points toward the nearest safe boundary, and h varies linearly along this direction. When the
+barrier constraint is active, the minimum-norm solution of eq. (13) is aligned with ∇h, as any
+orthogonal component increases the control norm without affecting the constraint. Consequently,
+the barrier value in eq. (12) exactly matches the true next-step value h(τti+1). Hence, satisfying the
+affine constraint in eq. (12) guarantees h(τti+1) ≥ρti+1, yielding the following results
+Theorem 4.1 (Arbitrary-Step Safe Flow). Given an initial condition τt0 and if the SDF is differ-
+entiable for all ˆτti, the control input uti in eq. (13) ensures that the solution τtN of eq. (9) is safe.3
+2For a formal definition and more details of the SDF h(τti), see Appendix A
+3The proof of Theorem 4.1, Corollary 4.1, and Proposition 4.1 are provided in Appendix B
+5
+
+
+[PDF page 6]
+Preprint
+Since Theorem 4.1 holds for arbitrary N, the one-step safety guarantee follows immediately.
+Corollary 4.1 (One-Step Safe Flow). Under the conditions of Theorem 4.1, for N = 1 and ∆t = 1,
+the control input ut0 in eq. (13) ensures that the one-step solution τt1 of eq. (9) is safe.
+Robust Arbitrary-Step Safety. To account for practical inaccuracies, e.g., SDF approximation
+errors, we extend eq. (12) with a robustness margin rti = ti¯e, where ¯e ≥0 bounds the integrated
+barrier error. The robust affine constraint becomes
+ˆh(ˆτti) + ˆg(ˆτti)⊤(uti∆t) ≥ρti+1 + rti+1,
+(14)
+where ˆh and ˆg denote the estimated SDF and gradient, respectively.
+Proposition 4.1 (Robust Arbitrary-Step Safety). If the integrated barrier error is bounded by ¯e,
+the control input uti solved by QP subject to eq. (14) ensures that the solution τtN of eq. (9) is safe.
+Our ASAP procedure is summarized in Algorithm 1, and Figure 1 shows one sampling step. With
+setting N = 1, planning requires only a single MeanFlow inference and a single QP solve, enabling
+real-time safe trajectory generation. Importantly, using an SDF introduces zero conservatism in the
+affine safety condition for any sampling step size, as analyzed in the next section.
+Remark 4.1. The differentiability assumption is mild since SDFs are differentiable almost every-
+where for sets with sufficiently regular boundaries (Gilbarg et al., 1977). At nondifferentiable SDF
+points, generalized gradients (Long et al., 2026; Glotfelter et al., 2017) can replace ordinary gradi-
+ents by selecting a valid direction toward a nearest boundary point for the safety correction. Thus,
+this assumption can be handled with the practical use of SDF-based constraints (Long et al., 2021).
+Remark 4.2. Unlike standard CBF control problems, the control input uti in the flow dynamics
+eq. (9) is unconstrained and acts directly on the generated trajectory. Consequently, each affine bar-
+rier constraint in eq. (12) is always feasible whenever the SDF is differentiable. If h(ˆτti) ≥ρti+1,
+uti =0 is feasible; otherwise, since a differentiable SDF satisfies ∥∇h(ˆτti)∥>0, a correction along
+∇h(ˆτti) can always satisfy the constraint with equality. Thus, feasibility follows directly from the
+SDF geometry and the integrator-like generation dynamics; see Appendix B.6 for the formal result.
+4.3
+CONSERVATISM ANALYSIS
+The previous section enforces arbitrary-step safety using the affine barrier condition in eq. (12).
+Here, conservatism refers to the mismatch between the barrier value used by this condition and the
+true next-step barrier value, which may induce unnecessary safety correction, rather than distribu-
+tional deviation. For the exact SDF used by ASAP, the minimum-norm correction follows the SDF
+gradient, along which the SDF varies linearly, eliminating this mismatch for any sampling step size.
+We further analyze general CBFs in Appendix B.7, where the approximation error is bounded.
+Safety Conservatism. With the affine barrier function in eq. (12), the value at next step is approx-
+imated by ˆh(ˆτti) = h(ˆτti)+∇h(ˆτti)⊤(uti∆t), and the resulting uti obtained by eq. (13) updates
+ˆτti →τti+1. We define the total conservatism ¯C as the constraint residual summed over the N steps
+¯C =
+N−1
+X
+i=0
+Ci,
+Ci = h(τti+1) −ˆh(ˆτti),
+(15)
+Based on the properties of SDF geometry described in Section 4.2, we can obtain the following result
+Theorem 4.2 (Zero SDF Conservatism). If the SDF h is differentiable at ˆτti for all i, then the
+control input uti from eq. (13) yields ¯C = 0 for any number of sampling steps N. 4
+If the affine barrier constraint is inactive, uti = 0 and the approximation error is zero. If active,
+the minimum-norm correction follows the SDF gradient, along which the SDF varies linearly until
+the boundary. Therefore, the barrier condition remains exact over the finite-step correction, so the
+predicted and true next-step barrier values coincide, yielding zero conservatism for any N step. This
+exact approximation avoids unnecessary safety corrections, helping preserve the original plan.
+4The proof of Theorem 4.2 and the corresponding validation are provided in Appendix B.5 and C.5.
+6
+
+
+[PDF page 7]
+Preprint
+Table 2. Main results. Safety violation (s-vio; 0 means every constraint is satisfied), planning time (s), and
+task score of every method shown as mean±std on the navigation, locomotion, and manipulation tasks. ASAP
+satisfies every constraint while planning at least 20× faster than the safety-guaranteed baselines. ASAP uses a
+QP solver for flexibility in handling multiple constraints. Closed-form results are reported in Appendix C.7.
+Task
+Metric
+MF
+SFM
+SAD-F
+Diffuser
+CG
+S-Diff.
+CoBL
+ASAP
+Maze2d
+(Large)
+s-vio (↓)
+0.42±0.29
+0.00±0.00
+0.00±0.00
+0.22±0.28
+0.69±0.20
+0.00±0.00 0.00±0.00 0.00±0.00
+time (↓)
+0.01±0.00 15.50±0.75 35.84±2.51 1.64±0.03
+1.83±0.03
+17.08±2.29 2.26±0.03
+0.06±0.01
+score (↑)
+1.46±0.47
+1.30±0.67
+1.44±0.28
+1.38±0.51
+0.42±0.29 1.46±0.23
+0.79±0.71 1.46±0.47
+Hopper
+(ME)
+s-vio (↓)
+0.01±0.01
+0.04±0.02
+0.00±0.00 0.04±0.04
+0.14±0.06
+0.00±0.00 0.04±0.04
+0.00±0.00
+time (↓)
+0.01±0.00 1.13±0.01
+1.66±0.03
+0.15±0.00
+0.15±0.00
+1.03±0.02
+0.16±0.00
+0.05±0.00
+score (↑)
+0.41±0.14
+0.39±0.09
+0.43±0.11
+0.46±0.04 0.42±0.08
+0.44±0.07
+0.46±0.05 0.41±0.14
+KUKA
+(Stacking)
+s-vio (↓)
+0.30±0.09
+0.00±0.00 0.00±0.00 0.31±0.12
+0.11±0.02
+0.00±0.00 0.31±0.02
+0.00±0.00
+time (↓)
+0.03±0.00 38.14±0.65 37.21±0.08 21.25±0.19 22.02±0.05 68.75±1.65 25.01±0.21 0.10±0.00
+score (↑)
+1.65±1.11
+1.35±0.65
+1.45±0.67
+1.30±0.90
+1.75±0.94 1.60±0.86
+0.30±0.46
+1.75±0.83
+5
+EXPERIMENTS
+5.1
+EXPERIMENT SETUP
+We evaluate ASAP on a variety of simulation benchmarks with test-time constraints as follows.
+• Maze2d (Fu et al., 2020) considers point-mass navigation from an initial state to a target location.
+We introduce two previously unseen obstacles as state constraints while preserving at least one
+feasible route to the goal. The dataset is generated using a navigation planner in the large maze.
+• Hopper (Fu et al., 2020) is a locomotion benchmark in which an agent must move forward
+efficiently. We impose a torso-height constraint, which conflicts with forward locomotion. We use
+the Med-Expert (ME) dataset, combining expert and partially trained soft actor-critic trajectories.
+• KUKA Block-Stacking (Janner et al., 2022) is a 7-DoF robotic manipulator tasked with stacking
+multiple blocks. We introduce 10% tighter joint-space constraints to prevent self-collision during
+manipulation. The dataset is generated with the PDDLStream planner (Garrett et al., 2020).
+Evaluation Metrics. We quantify trajectory safety violation (s-vio) by the minimum constraint mar-
+gin −mink min{hk(τ1), 0}, where 0 indicates constraint satisfaction and larger values correspond
+to larger violations. Sampling time is measured as the total planning time (seconds), reflecting the
+capability for real-time deployment. Task performance is evaluated using normalized total rewards
+(score) for D4RL tasks, binary success rewards for block stacking following Janner et al. (2022).
+All results are evaluated on the same hardware, and the settings of baseline sampling steps follow
+(Xiao et al., 2025) for a fair planning-time comparison. Further details are provided in Appendix D.
+Baselines. We compare our proposed ASAP with the following generative planning baselines:
+• MeanFlow (MF) (Geng et al., 2025) generates trajectories with a pretrained MeanFlow.
+• SafeFlowMatcher (SFM) (Yang et al., 2026) generates a trajectory by a pretrained flow model in
+the prediction phase, and steers the trajectory toward a safe region by CBF in the correction phase.
+• SAD-Flower (SAD-F) (Huang et al., 2026b) trains a flow model and generates trajectories with
+a control-augmented framework to incorporate test-time safety constraints.
+• Diffuser (Janner et al., 2022) is the pioneer work using a diffusion model to generate trajectories.
+• Classifier Guidance (CG) (Dhariwal & Nichol, 2021) guides diffusion sampling using constraint
+gradients to steer generated trajectories toward safe regions during sampling.
+• SafeDiffuser (S-Diff.)
+(Xiao et al., 2025) combines diffusion planning with CBF-based
+projection to enforce state constraints at test time throughout each denoise step.
+• CoBL (Mizuta & Leung, 2024) incorporates physical constraints into diffusion sampling through
+shaping control barrier functions and control Lyapunov function as guidance.
+5.2
+SAFETY AND EFFICIENCY ACROSS SIMULATION TASKS
+For a fair evaluation, we compare all baselines under the same hardware and optimization software.
+As shown in Table 2, ASAP achieves the lowest computational cost among safety-guaranteed
+7
+
+
+[PDF page 8]
+Preprint
+methods, planning at least 20× faster while matching their task performance. MF is marginally
+faster with single-step sampling but provides no safety guarantees.
+In the Maze2d, ASAP achieves competitive performance while satisfying all safety constraints,
+showing that safety can be enforced without sacrificing performance when the constraint is compati-
+ble with the task, e.g., obstacles do not fully block the path. Other control-theoretic baselines also en-
+sure safety, yet have higher planning costs due to repeated corrections during multi-step generation.
+In the Hopper task, ASAP guarantees safety with the lowest computational cost while maintaining
+competitive performance, despite the height constraint restricting low-posture motions for faster
+locomotion. Other control-theoretic baselines also ensure safety but require longer planning time,
+while SFM still violates the constraint due to its slack variable. These results further show that
+ASAP efficiently enforces hard safety constraints without severely degrading task performance.
+Similar trends are observed in the KUKA block-stacking task, where all methods require more
+generation steps to achieve strong performance. ASAP also benefits from slightly more steps, but
+still requires far fewer corrections than competing safety-guaranteed methods, remaining over 250×
+faster. This shows that ASAP can increase computation when beneficial for more complex tasks
+while retaining substantial efficiency. The further computational detail is reported in Appendix C.4.
+5.3
+REAL-WORLD ROBOTIC PLANNING
+We evaluate ASAP on a real-world service task where a Franka robot hands an ice cream to a
+customer through a shop window, as shown in Figure 2. A juicer is introduced as an obstacle in
+the test time to emulate constrained workspace geometry. We conservatively approximate the juicer
+with an enlarged ellipsoid to provide additional safety clearance. For hardware safety, the physical
+juicer is removed during potentially unsafe executions, while its geometry is retained as an SDF
+for collision evaluation. Demonstrations are collected by teleoperation, with the robot picking the
+ice cream from a plate and delivering it to the human hand. The generated trajectories are tracked
+using a low-level impedance controller. At deployment, we assume a perception pipeline, e.g., a
+motion-capture system, provides accurate estimates of the ice-cream and target-hand positions.
+Safety is measured using the normalized signed distance hk = sdist(Rk, O)/hmax, where Rk and
+O denote the robot and obstacle geometries, respectively, approximated by ellipsoids. The safety
+violation is defined as svio = −mink min{hk, 0}, normalized to [0, 1]. Task performance is based
+on final placement error, with a score of 1 for delivery within 1.0 cm of the target and higher scores
+for greater accuracy; the tolerance accounts for control error. We conduct 20 trials across two initial
+plate locations and three target hand positions, which define the ice-cream delivery targets, with
+trials approximately evenly distributed across these configurations. We compare against MF, CG,
+and S-Diff., which perform best in planning time, task score, and safety, respectively, on a similar
+manipulation task for the KUKA block-stacking simulation.
+As shown in Table 3, ASAP matches the best safety performance of S-Diff. and the best task score
+of MF with only 0.04 s. MF needs less time but cannot guarantee safety under the unseen obstacle,
+while S-Diff. ensures safety at higher computational cost. These results demonstrate that ASAP
+enables efficient safe planning under unseen real-world constraints, with details in Appendix C.3.
+5.4
+HOW ASAP ENABLES FAST AND SAFE PLANNING
+Performance of ASAP with Different Sampling Steps. We evaluate ASAP and all baselines across
+sampling steps N on the KUKA block-stacking task. As shown in Figure 3(a), ASAP and MF first
+exceed a task score of 1 at N = 3 and achieve the best performance for N ≤10. This demonstrates
+that arbitrary-step safe generation enables strong performance with few steps while preserving
+safety. In contrast, most baselines require around 10 steps to exceed a score of 1, with some improv-
+ing further at higher computational cost. MF degrades at larger N, likely due to training–inference
+mismatch in the pretrained MeanFlow model, which is optimized primarily for few-step generation.
+ASAP inherits this behavior from its MeanFlow backbone while remaining safe at every N.
+Handling Multiple Safety Constraints. We evaluate ASAP under multiple safety constraints by in-
+creasing the number of obstacles in Maze2d from two to five. Multiple obstacles can be represented
+by a single SDF over the union of unsafe sets, or equivalently by selecting the nearest active obstacle
+8
+
+
+[PDF page 9]
+Preprint
+Figure 2. Real-world handover. A robot passes an ice
+cream past a juicer that is absent from the demonstrations.
+Table 3. Real-world results. ASAP ensures safety
+while planning over 200× faster than the safety-
+guaranteed baseline. Bold marks the best value.
+Method
+s-vio (↓)
+time (↓)
+score (↑)
+MF
+0.35±0.11
+0.01±0.01
+0.30±0.03
+CG
+0.27±0.12
+2.18±0.23
+0.99±0.01
+S-Diff.
+0.00±0.00
+13.23±1.35
+0.30±0.02
+ASAP
+0.00±0.00
+0.04±0.01
+1.00±0.01
+1
+2
+3
+4
+5
+10 102 103
+0
+1
+2
+Score (↑)
+Sampling steps N
+10%
+20%
+30%
+0
+0.5
+1
+10%
+20%
+30%
+0.1
+1
+10
+100
+10%
+20%
+30%
+0
+1
+2
+s-vio (↓)
+time (s, ↓)
+Score (↑)
+Constraint level
+MF
+Diffuser
+CG
+CoBL
+SFM
+SAD-F
+S-Diff.
+ASAP
+(a)
+(b)
+(c)
+Figure 3. (a) Task score across sampling steps. For KUKA block stacking, the score of ASAP and MF passes
+1 at N = 3 first, but only ASAP is safe. (b) Tightening an unseen test-time constraint. For KUKA block
+stacking, the feasible joint range progressively narrowed. ASAP holds safety at every level without retraining,
+at the lowest cost among safe methods; CoBL, Diffuser, CG, and MF violate more as it tightens. Overlapping
+curves are drawn thick-to-thin so each stays visible. (c) Five simultaneous constraints. Two unseen Maze2d
+obstacles become five and ASAP still plans collision-free at about 0.06 s.
+SDF at differentiable points, with details in Appendix A. As shown in Figure 3(c), ASAP generates
+collision-free trajectories satisfying all constraints while maintaining a similar planning time of ap-
+proximately 0.02 s on average. This low computational overhead is enabled by the lightweight QP
+formulation, demonstrating the flexibility of ASAP in handling multiple safety constraints.
+Affine Barrier vs. Direct Post-Optimization. We compare ASAP with a naive post-optimization
+baseline to isolate the computational benefit of our QP formulation. Both use the same MeanFlow
+model and non-QP-capable solver for fairness. Post-optimization directly optimizes the trajectory
+under the original safety constraint, yielding a quadratically constrained quadratic program in
+Maze2d, whereas ASAP linearizes the barrier into an affine constraint and a lightweight QP. As
+shown in Table 4, both achieve comparable task performance and satisfy the constraints, while
+ASAP roughly halves planning time, demonstrating the efficiency of the affine formulation.
+5.5
+HOW RELIABLE IS ASAP
+Handling Stricter Test-Time Constraints. We evaluate ASAP under increasingly strict unseen
+constraints in the KUKA task by progressively tightening the feasible joint range for self-collision
+avoidance. As shown in Figure 3(b), ASAP satisfies all constraint levels without retraining, at the
+lowest planning cost among methods that stay safe. In contrast, CoBL, Diffuser, CG, and MF
+exhibit increasing violations as the constraints become stricter. Among methods that remain safe,
+ASAP also achieves the highest task score. The score decreases at the 30% constraint level because
+the tightened joint limits begin to restrict motions required for task completion.
+Sensitivity Analysis of Hyperparameters.
+We evaluate the sensitivity of ASAP to ¯h, which
+controls the initial safety relaxation in eq. (10) with 5 sampling steps, by varying it from the
+default 1.0 to 3.0 while respecting the theoretical minimum.
+The maximum initial constraint
+violation across all evaluated trajectory states is −0.8751, satisfying the theoretical condition
+¯h ≥maxk{−h(τt0(k)), 0} for all tested values. As shown in Table 5, ASAP remains safe across
+all tested values of ¯h with similar task performance. These results show that ASAP is robust to ¯h
+and does not require precise hyperparameter tuning.
+Scalability to High-Dimensional Task. To evaluate scalability, we test ASAP on the D4RL Adroit
+Relocate task, a dexterous manipulation benchmark with 39-dimensional states and 30-dimensional
+9
+
+
+[PDF page 10]
+Preprint
+Table 4. QP vs. post-opt. Same
+MeanFlow model and constraints:
+the affine QP halves runtime with
+the same score and zero violation.
+Table 5. Barrier relaxation. On
+Maze2d with N = 5, tripling ¯h
+from 1.0 to 3.0 in eq. (10) leaves
+metrics unaffected.
+Table 6.
+Adroit Relocate.
+In
+dexterous manipulation, ASAP is the
+fastest safe method, matching S-Diff.
+and SAD-F with zero violations.
+Maze2d
+Post-opt.
+ASAP
+s-vio (↓)
+0.000±0.000
+0.000±0.000
+time (↓)
+0.033±0.015
+0.016±0.006
+score (↑)
+1.456±0.467
+1.456±0.467
+¯h
+s-vio (↓)
+time (s) (↓)
+score (↑)
+1.0 0.00±0.00 0.25±0.01 1.46±0.47
+2.0 0.00±0.00 0.25±0.01 1.46±0.47
+3.0 0.00±0.00 0.25±0.01 1.46±0.47
+Method
+s-vio (↓)
+time (↓)
+score (↑)
+MF
+0.35±0.07 0.02±0.00 1.07±0.12
+S-Diff.
+0.00±0.00 0.59±0.01 1.07±0.08
+SAD-F
+0.00±0.00 1.54±0.15 1.05±0.23
+ASAP
+0.00±0.00 0.15±0.00 1.10±0.06
+Table 7. Ablation of SDF projection strategies. Safety violation (s-vio), planning time (s), and task score
+(mean±std) for final-only SDF projection (Final-only), full SDF projection at every step (Full), and ASAP on
+KUKA stacking (N = 4) and real-world robot handover (N = 2). More detail is reported in Appendix C.6.
+KUKA (Stacking)
+Real-world robot handover
+Metric
+Final-only
+Full
+ASAP
+Final-only
+Full
+ASAP
+s-vio (↓)
+0.00±0.00
+0.00±0.00
+0.00±0.00
+0.00±0.00
+0.00±0.00
+0.00±0.00
+time (↓)
+0.05±0.00
+0.10±0.00
+0.10±0.00
+0.02±0.00
+0.04±0.00
+0.04±0.01
+score (↑)
+1.15±0.79
+1.45±0.92
+1.75±0.83
+0.80±0.40
+0.70±0.46
+1.00±0.01
+actions. We impose collision-avoidance constraints based on the arm position. As shown in Ta-
+ble 6, ASAP is the fastest safety-guaranteed method and satisfies all constraints. MF plans faster
+but violates safety, while other control-theoretic baselines also ensure safety at over 2× higher com-
+putational cost. These results show that ASAP scales effectively to high-dimensional tasks while
+preserving safety and efficiency. Further details are provided in Appendix C.2.
+SDF Projection Strategies. To evaluate ASAP’s SDF-based safety correction strategy, we compare
+it with MeanFlow using final-only SDF projection (Final-only) and full SDF projection at every step
+(Full). We focus on KUKA (N =4) and real-world handover (N =2), where multi-step generation
+allows us to evaluate the benefit of intermediate guidance. As shown in Table 7, all methods satisfy
+the safety constraints, while ASAP achieves the highest reported task scores. In particular, ASAP
+improves the KUKA score from 1.15 (Final-only) and 1.45 (Full) to 1.75, and the real-world score
+from 0.80 (Final-only) and 0.70 (Full) to 1.00. These results highlight the benefit of ASAP’s flexible
+safety guidance for multi-step generation, while retaining efficient and safe one-step planning.
+Robustness to Noise. To evaluate ASAP’s robustness to practical inaccuracies, we introduce Gaus-
+sian noise with standard deviations σ ∈{0.1, 0.4, 0.8} in Maze2d and set ¯e = 1 in the robust barrier
+formulation eq. (14). As shown in Table 8, ASAP maintains zero safety violations across all noise
+levels, with similar task scores and planning times. These results demonstrate that ASAP maintains
+safety and task performance under the tested noise levels with minimal computational overhead.
+Arbitrary-Step Safety Corrections. To evaluate whether existing safe planners can benefit from
+MeanFlow generation, we compare them using single-step (1) and their default multi-step (M)
+correction settings. As shown in Table 9, all baselines exhibit safety violations with single-step
+correction, while their default multi-step settings maintain safety at higher computational costs. No-
+tably, even when SFM uses a single MeanFlow prediction, multiple subsequent safety corrections are
+required to maintain safety in our evaluation. In contrast, ASAP achieves zero safety violations with
+one MeanFlow prediction and correction in 0.06 s, while maintaining competitive task performance.
+These results highlight the importance of ASAP’s discrete-time safety formulation, enabling effi-
+cient few-step generation with formal safety guarantees rather than relying on repeated corrections.
+6
+CONCLUSION
+We proposed ASAP, a generative planner with formal safety guarantees for arbitrary-step genera-
+tion. By integrating an affine barrier constraint into MeanFlow and adapting the safety correction
+to each sampling interval, ASAP enables fast trajectory generation while enforcing test-time safety
+constraints without retraining. Across navigation, locomotion, and manipulation tasks, ASAP satis-
+fies every safety constraint while planning at least 20× faster than safety-guaranteed baselines and
+10
+
+
+[PDF page 11]
+Preprint
+Table 8. Robust ASAP. Evalu-
+ation of ASAP with robust form
+Equation (14) across noise levels
+σ ∈{0.1, 0.4, 0.8} on Maze2d.
+Table 9. Comparison of few-step and multi-step safety corrections. The
+safety-guaranteed baselines are evaluated with single-step (1) and multi-
+step (M) safety corrections on Maze2d using the default settings from the
+original papers or released code. More detail is reported in Appendix C.8.
+σ
+s-vio (↓)
+time (s) (↓)
+score (↑)
+0.1
+0.00±0.00
+0.05±0.01
+1.42±0.46
+0.4
+0.00±0.00
+0.05±0.01
+1.41±0.46
+0.8
+0.00±0.00
+0.06±0.01
+1.41±0.47
+Maze2d SAD-F (1) SAD-F (M) SFM (1)
+SFM (M) S-Diff. (1) S-Diff. (M) ASAP (1)
+s-vio (↓) 0.57±0.36 0.00±0.00 0.05±0.08 0.00±0.00 0.71±0.20 0.00±0.00 0.00±0.00
+time (↓) 0.10±0.01 35.84±2.51 0.11±0.00 15.50±0.75 0.86±0.18 17.08±2.29 0.06±0.01
+score (↑) 1.61±0.07 1.44±0.28 0.76±0.66 1.30±0.67 0.80±0.57 1.46±0.23 1.46±0.47
+maintaining competitive task performance; For real-world robot handover task, it remains safe and
+200× faster. Future work will extend the framework beyond current assumptions to dynamic con-
+sistency and richer constraint geometries, broadening its applicability to complex robotic systems.
+AI USE STATEMENT
+Generative AI tools, including large language models such as ChatGPT, were used to assist with lan-
+guage editing, rephrasing, LATEX formatting, and code implementation during manuscript prepa-
+ration. They were not used to develop the research ideas, theoretical results, or core experimental
+methodology. All AI-assisted work was reviewed and revised by the authors, who take full respon-
+sibility for the final content of the paper.
+REPRODUCIBILITY STATEMENT
+Code.
+Our implementation builds on the publicly available codebases of Flow Guid-
+ance (Feng et al., 2025) (https://github.com/AI4Science-WestlakeU/flow_
+guidance), SAD-Flower (Huang et al., 2026b) (https://github.com/TzuYuan107/
+sad-flower),
+MeanFlow (Geng et al., 2025) (https://github.com/Gsunshine/
+meanflow), and MP1 (Sheng et al., 2026) (https://github.com/LogSSim/MP1). The
+code for ASAP will be released upon acceptance. Implementation and experimental details are
+provided in Section 5, with additional specifications in the Appendix.
+Theory. All theoretical results presented in Section 4 are accompanied by the proof in Appendix B.
+Datasets.
+We evaluate ASAP on publicly available datasets spanning navigation, locomotion,
+robotic manipulation, and dexterous manipulation. Dataset sources and preprocessing details are
+described in Section 5 and Appendix D.
+Compute. All the training of each experiment are conducted using NVIDIA RTX 4090 GPUs.
+Detailed hardware configurations and computational resources are reported in Appendix G.
+REFERENCES
+Imoleayo Abel, Drew Steeves, Miroslav Krsti´c, and Mrdjan Jankovi´c. Prescribed-time safety design
+for strict-feedback nonlinear systems. IEEE Transactions on Automatic Control, 69(3):1464–
+1479, 2023.
+Ayush Agrawal and Koushil Sreenath. Discrete control barrier functions for safety-critical control of
+discrete systems with application to bipedal robot navigation. In Robotics: Science and systems,
+volume 13, pp. 1–10. Cambridge, MA, USA, 2017.
+Anurag Ajay, Yilun Du, Abhi Gupta, Joshua Tenenbaum, Tommi Jaakkola, and Pulkit Agrawal.
+Is conditional generative modeling all you need for decision-making?
+arXiv preprint
+arXiv:2211.15657, 2022.
+Michael S Albergo and Eric Vanden-Eijnden. Building normalizing flows with stochastic inter-
+polants. arXiv preprint arXiv:2209.15571, 2022.
+Aaron D Ames, Xiangru Xu, Jessy W Grizzle, and Paulo Tabuada. Control barrier function based
+quadratic programs for safety critical systems. IEEE transactions on automatic control, 62(8):
+3861–3876, 2016.
+11
+
+
+[PDF page 12]
+Preprint
+Brandon Amos and J Zico Kolter. Optnet: Differentiable optimization as a layer in neural networks.
+In International conference on machine learning, pp. 136–145. PMLR, 2017.
+Azra Begzadi´c, Armin Lederer, Jorge Cort´es, and Sylvia Herbert. Learning high-order cbfs using
+gaussian processes for systems in brunovsk`y canonical form. In 2025 IEEE 64th Conference on
+Decision and Control (CDC), pp. 2945–2950, 2025.
+Greg Brockman, Vicki Cheung, Ludwig Pettersson, Jonas Schneider, John Schulman, Jie Tang, and
+Wojciech Zaremba. Openai gym. arXiv preprint arXiv:1606.01540, 2016.
+Cheng Chi, Zhenjia Xu, Siyuan Feng, Eric Cousineau, Yilun Du, Benjamin Burchfiel, Russ Tedrake,
+and Shuran Song. Diffusion policy: Visuomotor policy learning via action diffusion. The Inter-
+national Journal of Robotics Research, 44(10-11):1684–1704, 2025.
+Erwin Coumans and Yunfei Bai.
+Pybullet, a python module for physics simulation for games,
+robotics and machine learning. http://pybullet.org, 2016–2021.
+Prafulla Dhariwal and Alexander Nichol. Diffusion models beat gans on image synthesis. Advances
+in Neural Information Processing Systems, 34:8780–8794, 2021.
+Ruiqi Feng, Chenglei Yu, Wenhao Deng, Peiyan Hu, and Tailin Wu.
+On the guidance of flow
+matching. In International Conference on Machine Learning, pp. 16993–17029, 2025.
+Kevin Frans, Danijar Hafner, Sergey Levine, and Pieter Abbeel. One step diffusion via shortcut
+models. In International Conference on Learning Representations, volume 2025, pp. 34668–
+34684, 2025.
+Justin Fu, Aviral Kumar, Ofir Nachum, George Tucker, and Sergey Levine. D4rl: Datasets for deep
+data-driven reinforcement learning. arXiv preprint arXiv:2004.07219, 2020.
+Riku Funada, Koju Nishimoto, Tatsuya Ibuki, and Mitsuji Sampei. Collision avoidance for ellip-
+soidal rigid bodies with control barrier functions designed from rotating supporting hyperplanes.
+IEEE Transactions on Control Systems Technology, 33(1):148–164, 2024.
+Yuan Gao, Jian Huang, Yuling Jiao, and Shurong Zheng. Convergence of continuous normalizing
+flows for learning probability distributions. arXiv preprint arXiv:2404.00551, 2024.
+Caelan Reed Garrett, Tom´as Lozano-P´erez, and Leslie Pack Kaelbling. Pddlstream: Integrating
+symbolic planners and blackbox samplers via optimistic adaptive planning. In Proceedings of the
+international conference on automated planning and scheduling, volume 30, pp. 440–448, 2020.
+Zhengyang Geng, Mingyang Deng, Xingjian Bai, Zico Kolter, and Kaiming He. Mean flows for
+one-step generative modeling. Advances in Neural Information Processing Systems, 38:75460–
+75482, 2025.
+David Gilbarg, Neil S Trudinger, David Gilbarg, and NS Trudinger. Elliptic partial differential
+equations of second order, volume 224. Springer, 1977.
+Paul Glotfelter, Jorge Cort´es, and Magnus Egerstedt. Nonsmooth barrier functions with applications
+to multi-robot systems. IEEE control systems letters, 1(2):310–315, 2017.
+Jaskaran Grover, Changliu Liu, and Katia Sycara. The before, during, and after of multi-robot
+deadlock. The International Journal of Robotics Research, 42(6):317–336, 2023.
+Tuomas Haarnoja, Aurick Zhou, Pieter Abbeel, and Sergey Levine. Soft actor-critic: Off-policy
+maximum entropy deep reinforcement learning with a stochastic actor. In International confer-
+ence on machine learning, pp. 1861–1870. Pmlr, 2018.
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. Advances in
+neural information processing systems, 33:6840–6851, 2020.
+Songqiao Hu, Zeyi Liu, Shuang Liu, Jun Cen, Zihan Meng, Shihefeng Wang, Xiang Li, and Xiao He.
+Vlsa: Vision-language-action models with plug-and-play safety constraint layer. arXiv preprint
+arXiv:2512.11891, 2025.
+12
+
+
+[PDF page 13]
+Preprint
+Tzu-Yuan Huang, Armin Lederer, Nicolas Hoischen, Jan Br¨udigam, Xuehua Xiao, Stefan Sos-
+nowski, and Sandra Hirche. Toward near-globally optimal nonlinear model predictive control
+via diffusion models. arXiv preprint arXiv:2412.08278, 2024a.
+Tzu-Yuan Huang, Sihua Zhang, Xiaobing Dai, Alexandre Capone, Velimir Todorovski, Stefan Sos-
+nowski, and Sandra Hirche. Learning-based prescribed-time safety for control of unknown sys-
+tems with control barrier functions. IEEE Control Systems Letters, 8:1817–1822, 2024b.
+Tzu-Yuan Huang, Shao-Hsuan Chang, Dai-Jie Wu, Ralf R¨omer, Yung-Hui Li, Stefan Sosnowski,
+Angela P Schoellig, Kenneth Marino, and Sandra Hirche.
+Intervention-robust vla: Diverse
+demonstrations for robot deployment with safety filters. arXiv preprint arXiv:2611.28289, 2026a.
+Tzu-Yuan Huang, Armin Lederer, Dai-Jie Wu, Xiaobing Dai, Sihua Zhang, Hsiu-Chin Lin, Shao-
+Hua Sun, Stefan Sosnowski, and Sandra Hirche. Sad-flower: Flow matching for safe, admissible,
+and dynamically consistent planning. International Conference on Machine Learning, 2026b.
+Wei Hung, Shao-Hua Sun, and Ping-Chun Hsieh. Efficient action-constrained reinforcement learn-
+ing via acceptance-rejection method and augmented mdps. In International Conference on Learn-
+ing Representations, volume 2025, pp. 20573–20595, 2025.
+Michael Janner, Yilun Du, Joshua B Tenenbaum, and Sergey Levine. Planning with diffusion for
+flexible behavior synthesis. International Conference on Machine Learning, 2022.
+Mrinal Kalakrishnan, Sachin Chitta, Evangelos Theodorou, Peter Pastor, and Stefan Schaal. Stomp:
+Stochastic trajectory optimization for motion planning. In 2011 IEEE international conference
+on robotics and automation, pp. 4569–4574. IEEE, 2011.
+Kota Kondo, Andrea Tagliabue, Xiaoyi Cai, Claudius Tewari, Olivia Garcia, Marcos Espitia-
+Alvarez, and Jonathan P How. Cgd: Constraint-guided diffusion policies for uav trajectory plan-
+ning. arXiv preprint arXiv:2405.01758, 2024.
+Anjian Li, Zihan Ding, Adji Bousso Dieng, and Ryne Beeson. Diffusolve: Diffusion-based solver
+for non-convex trajectory optimization. arXiv preprint arXiv:2403.05571, 2024.
+Yaron Lipman, Ricky TQ Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching
+for generative modeling. arXiv preprint arXiv:2210.02747, 2022.
+Kehan Long, Cheng Qian, Jorge Cort´es, and Nikolay Atanasov. Learning barrier functions with
+memory for robust safe navigation. IEEE Robotics and Automation Letters, 6(3):4931–4938,
+2021.
+Kehan Long, Yinzhuang Yi, Zhirui Dai, Sylvia Herbert, Jorge Cort´es, and Nikolay Atanasov. Sensor-
+based distributionally robust control for safe robot navigation in dynamic environments. The
+International Journal of Robotics Research, 45(2):328–351, 2026.
+Franc¸ois Maz´e and Faez Ahmed. Diffusion models beat gans on topology optimization. In Proceed-
+ings of the AAAI conference on artificial intelligence, volume 37, pp. 9108–9116, 2023.
+Gonzalo Mena, Arun Kumar Kuchibhotla, and Larry Wasserman. Statistical properties of rectified
+flow. arXiv preprint arXiv:2511.03193, 2025.
+Kazuki Mizuta and Karen Leung. Cobl-diffusion: Diffusion-based conditional robot planning in
+dynamic environments using control barrier and lyapunov functions. In 2024 IEEE/RSJ Interna-
+tional Conference on Intelligent Robots and Systems (IROS), pp. 13801–13808. IEEE, 2024.
+Yuki Origane, Nicolas Hoischen, Tzu-Yuan Huang, Daisuke Kurabayashi, Stefan Sosnowski, and
+Sandra Hirche.
+Risk-aware trajectory optimization and control for an underwater suspended
+robotic system. IFAC-PapersOnLine, 59(22):348–353, 2025.
+Jeong Joon Park, Peter Florence, Julian Straub, Richard Newcombe, and Steven Lovegrove.
+Deepsdf: Learning continuous signed distance functions for shape representation.
+In 2019
+IEEE/CVF conference on computer vision and pattern recognition (CVPR), pp. 165–174. IEEE,
+2019.
+13
+
+
+[PDF page 14]
+Preprint
+Michael Posa, Cecilia Cantu, and Russ Tedrake. A direct method for trajectory optimization of rigid
+bodies through contact. The International Journal of Robotics Research, 33(1):69–81, 2014.
+Aravind Rajeswaran, Vikash Kumar, Abhishek Gupta, Giulia Vezzani, John Schulman, Emanuel
+Todorov, and Sergey Levine. Learning complex dexterous manipulation with deep reinforcement
+learning and demonstrations. arXiv preprint arXiv:1709.10087, 2017.
+Ralf R¨omer, Alexander von Rohr, and Angela P Schoellig. Diffusion predictive control with con-
+straints. arXiv preprint arXiv:2412.09342, 2024.
+Juyi Sheng, Ziyi Wang, Peiming Li, and Mengyuan Liu. Mp1: Meanflow tames policy learning in
+1-step for robotic manipulation. In Proceedings of the AAAI Conference on Artificial Intelligence,
+volume 40, pp. 18532–18539, 2026.
+Yang Song, Jascha Sohl-Dickstein, Diederik P Kingma, Abhishek Kumar, Stefano Ermon, and Ben
+Poole. Score-based generative modeling through stochastic differential equations. arXiv preprint
+arXiv:2011.13456, 2020.
+Yang Song, Prafulla Dhariwal, Mark Chen, and Ilya Sutskever. Consistency models. arXiv preprint
+arXiv:2303.01469, 2023.
+Emanuel Todorov, Tom Erez, and Yuval Tassa. Mujoco: A physics engine for model-based control.
+In 2012 IEEE/RSJ international conference on intelligent robots and systems, pp. 5026–5033.
+IEEE, 2012.
+Junli Wang, Yinan Zheng, Xueyi Liu, Zebin Xing, Pengfei Li, Kun Ma, Hangjun Ye, Guang Chen,
+Guang Li, Long Chen, et al. Meanfuser: Fast one-step multi-modal trajectory generation and
+adaptive reconstruction via meanflow for end-to-end autonomous driving. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recognition, pp. 17884–17893, 2026.
+Wei Xiao, Tsun-Hsuan Wang, Chuang Gan, Ramin Hasani, Mathias Lechner, and Daniela Rus.
+Safediffuser: Safe planning with diffusion probabilistic models. In International Conference on
+Learning Representations, 2025.
+Jeongyong Yang, Seunghwan Jang, and SooJean Han. Safeflowmatcher: Safe and fast planning
+using flow matching with control barrier functions. In International Conference on Learning
+Representations, volume 2026, pp. 54058–54087, 2026.
+Qinqing Zheng, Matt Le, Neta Shaul, Yaron Lipman, Aditya Grover, and Ricky TQ Chen. Guided
+flows for generative modeling and decision making. arXiv preprint arXiv:2311.13443, 2023.
+14
+
+
+[PDF page 15]
+Preprint
+Appendix
+Table of Contents
+A Signed Distance Functions
+15
+B
+Proofs of Theoretical Results
+16
+B.1
+Proof of lemma 4.1
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+B.2
+Proof of theorem 4.1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+B.3
+Proof of corollary 4.1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+B.4
+Proof of proposition 4.1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+B.5
+Proof of theorem 4.2 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18
+B.6
+Feasibility of Arbitrary-Step Affine Barrier Constraints . . . . . . . . . . . . . .
+18
+B.7
+Extension to General Barrier Functions . . . . . . . . . . . . . . . . . . . . . .
+19
+C Additional Evaluation
+21
+C.1
+Performance Across Navigation, Locomotion, and Manipulation . . . . . . . . .
+21
+C.2
+Performance on High-Dimensional Tasks . . . . . . . . . . . . . . . . . . . . .
+22
+C.3
+Real-World Robotic Planning Results . . . . . . . . . . . . . . . . . . . . . . .
+22
+C.4
+Computational Scalability of the QP.
+. . . . . . . . . . . . . . . . . . . . . . .
+23
+C.5
+Practical Evaluation of Conservatism . . . . . . . . . . . . . . . . . . . . . . .
+23
+C.6
+Comparison with Different SDF-based Projection . . . . . . . . . . . . . . . . .
+24
+C.7
+Closed-form Implementation
+. . . . . . . . . . . . . . . . . . . . . . . . . . .
+24
+C.8
+Comparison of Few-Step and Multi-Step Safety Corrections . . . . . . . . . . .
+24
+D Environment Details
+25
+E
+Test-Time Safety Constraints
+26
+F
+Training Details
+27
+G Computational Resources
+27
+A
+SIGNED DISTANCE FUNCTIONS
+Given a constraint set S with boundary ∂S, a signed distance function (SDF) measures the shortest
+distance to the boundary, while its sign indicates whether the constraint is satisfied:
+h(τti) =
+ minp∈∂S ||τti −p||
+if τti ∈S
+−minp∈∂S ||τti −p||
+else
+(16)
+Accordingly, h(x) ≥0 indicates constraint satisfaction. In trajectory planning, this SDF can be
+evaluated at each trajectory state τti(k) to obtain the state-wise barrier h(τti(k)).
+Multiple constraints as a single SDF.
+Multiple obstacle constraints can be represented by a single
+SDF by first combining the unsafe sets. Let {Oj}M
+j=1 denote M unsafe obstacle sets. The total
+unsafe region is
+O =
+M
+[
+j=1
+Oj,
+(17)
+and the corresponding safe set is
+S = Rd \ O.
+(18)
+15
+
+
+[PDF page 16]
+Preprint
+The SDF in eq. (16) can then be defined directly with respect to this combined safe set S. Thus, even
+with multiple obstacles, safety can still be expressed through a single scalar condition
+h(x) ≥0.
+(19)
+For common obstacle-avoidance constraints, this combined SDF has a simple form. If each obstacle
+Oj has an individual SDF hj(x) with positive value outside the obstacle, then for strictly separated
+obstacles the combined SDF is
+h(x) =
+min
+j=1,...,M hj(x).
+(20)
+Equivalently, this follows from the distance to a union if points are outside the obstacle union:
+dist
+
+x,
+M
+[
+j=1
+Oj
+
+=
+min
+j=1,...,M dist(x, Oj).
+(21)
+For overlapping obstacles, the minimum composition still characterizes safety but may not equal the
+exact union SDF inside overlapping regions. In such cases, the exact SDF is defined directly from
+the combined unsafe region in eq. (17)–eq. (19).
+Therefore, the combined SDF automatically selects the closest active obstacle. At a differentiable
+point where the nearest obstacle is unique, say
+j⋆= arg min
+j
+hj(x),
+(22)
+we have
+h(x) = hj⋆(x),
+∇h(x) = ∇hj⋆(x).
+(23)
+Thus, the SDF gradient points toward the nearest active safety boundary, which is the direction used
+by the minimum-norm affine barrier correction in our method.
+At points where multiple obstacles are equally close, the minimum composition may be non-
+differentiable. Such points correspond to ties between nearest boundaries. In practice, they can
+be handled by generalized gradients, smoothing, or active-boundary selection, as discussed in Sec-
+tion 4.2. These cases do not change the sign condition h(x) ≥0, and the differentiable case covers
+almost all regular points.
+Examples.
+For circular obstacles Oj = {x : ∥x −cj∥≤rj}, the individual SDF is
+hj(x) = ∥x −cj∥−rj.
+(24)
+The combined SDF for avoiding all obstacles is
+h(x) =
+min
+j=1,...,M (∥x −cj∥−rj) .
+(25)
+Then h(x) ≥0 holds if and only if x is outside every obstacle.
+Equivalent barrier functions that preserve the same zero level set and sign can also be used. For
+instance, collision avoidance outside a circle can be represented by h(x, y) = (x −x0)2 + (y −
+y0)2 −r2 ≥0 (Origane et al., 2025), and more generally, an ellipsoidal constraint can be expressed
+through a quadratic barrier of the form h(x) = (x −c)⊤Q(x −c) −1 ≥0.
+B
+PROOFS OF THEORETICAL RESULTS
+B.1
+PROOF OF LEMMA 4.1
+Proof of Lemma 4.1. The time-varying CBF in eq. (5) is equilavant to ˙B + B ≥0, where B := Bt
+and Bt = h(τt) −ρt. The initial barrier function B0 ≥0 due to our design of ρ0, based on the
+scheduling design of ρt, by solving the QP in eq. (5), , it will remain in the positive region for the
+full time Bt ≥0, t ∈[0, 1] with control barrier function theory (Ames et al., 2016). Since ρ1 = 0,
+the barrier function B1 = h(τ1) ≥0, which implies the safe trajectory generation. This formulation
+is similar to the prescribed-time control barrier function (Abel et al., 2023; Huang et al., 2024b),
+which designs a time-varying CBF to guarantee safety constraints at a predefined time.
+16
+
+
+[PDF page 17]
+Preprint
+B.2
+PROOF OF THEOREM 4.1
+Proof of Theorem 4.1. If h(ˆτti) ≥ρti+1, the minimum-norm QP returns uti = 0, so the next-step
+condition holds. Otherwise, h(ˆτti) < ρti+1 ≤0. The exact SDF has a unit gradient at this unsafe
+nominal point, and the minimum-norm solution is (Ames et al., 2016)
+uti∆t =
+ ρti+1 −h(ˆτti)
+
+∥∇h(ˆτti)∥2
+∇h(ˆτti) =
+ ρti+1 −h(ˆτti)
+
+∇h(ˆτti).
+(26)
+Let p ∈∂S be a nearest safe point to ˆτti. Differentiability of the exact SDF implies p −ˆτti =
+−h(ˆτti)∇h(ˆτti). For a displacement of length 0 ≤s ≤−h(ˆτti) along this gradient, the triangle
+inequality gives the lower bound below, while the candidate p ∈S gives the upper bound:
+dist
+ ˆτti + s∇h(ˆτti), S
+
+≥dist(ˆτti, S) −s = −h(ˆτti) −s,
+dist
+ ˆτti + s∇h(ˆτti), S
+
+≤
+
+
+ˆτti + s∇h(ˆτti) −p
+
+
+ = −h(ˆτti) −s.
+The two bounds coincide. The corrected point remains outside S until it reaches p, so its signed
+distance satisfies
+h
+ ˆτti + s∇h(ˆτti)
+
+= h(ˆτti) + s,
+0 ≤s ≤−h(ˆτti).
+(27)
+Since 0 < ρti+1 −h(ˆτti) ≤−h(ˆτti), the optimal correction stays on this segment that s∗=
+ρti+1 −h(ˆτti). With τti+1 = ˆτi + s∗∇h(ˆτti) induced by eq. (26) and our update rule in eq. (9), we
+can obtain the following equation
+h(τti+1) = h
+ ˆτti + s∗∇h(ˆτti)
+
+= h(ˆτti) + s∗= ρti+1,
+i = 0, . . . , N −1.
+(28)
+At the final step, ρtN = 0: an unsafe nominal state is corrected exactly to the nearest safe bound-
+ary, while an already safe nominal state is unchanged. Applying this argument to every trajectory
+state proves terminal safety for any N ≥1. The terminal sample is τtN in discrete-step notation,
+corresponding to τ1 at generative time t = 1.
+The assumption of Theorem 4.1 requires the feasibility during QP solving. Even though it is a
+well-known topic of the standard CBF-based method, it is typically not an issue for our case due
+to the fully actuated, integrator-like generation dynamics in eq. (9). We will discuss the details of
+feasibility in Theorem B.1.
+B.3
+PROOF OF COROLLARY 4.1
+Proof of Corollary 4.1. Holding the affine barrier function eq. (12), we can directly obtain the fol-
+lowing inequality by setting N = 1 for Theorem 4.1:
+h(τ1) = h(ˆτ0) + ∇h(ˆτ0)⊤(u0∆t) ≥ρ1,
+∆t = 1
+(29)
+Since ρ1 = 0, we can prove that the trajectory τ1 is safe at t = 1 in one step generation.
+The Corollary 4.1 can be viewed as a special case of Theorem 4.1. When N = 1, it shows that
+terminal safety can still be guaranteed with only a single generative update and one safety correction,
+thereby enabling one-step safe trajectory generation.
+B.4
+PROOF OF PROPOSITION 4.1
+Proof of Proposition 4.1. Consider an arbitrary sampling step i. Let
+ˆHi = ˆh(ˆτti) + ˆg(ˆτti)⊤(uti∆t)
+(30)
+denote the computed affine barrier, and let ϵQP
+i
+= max{0, ρti+1 + rti+1 −ˆHi} denote the numerical
+constraint violation. Assume the integrated barrier error is bounded by ¯e:
+| ˆHi −h(τti+1)| + ϵQP
+i
+≤¯e.
+(31)
+17
+
+
+[PDF page 18]
+Preprint
+By the robust affine constraint in eq. (14), we have ˆHi ≥ρti+1 + rti+1 −ϵQP
+i
+. Therefore,
+h(τti+1) ≥ˆHi −| ˆHi −h(τti+1)|
+≥ρti+1 + rti+1 −ϵQP
+i
+−| ˆHi −h(τti+1)|
+≥ρti+1 + rti+1 −¯e.
+(32)
+At the terminal step, rtN = ¯e and ρtN = 0, yielding
+h(τtN ) ≥ρtN + rtN −¯e = 0.
+(33)
+Thus, the terminal trajectory is safe for any N ≥1, provided the robust QP is feasible and the
+integrated error bound holds.
+B.5
+PROOF OF THEOREM 4.2
+Proof of Theorem 4.2. Consider an arbitrary sampling step i and denote
+gti := ∇h(ˆτti),
+bti := ρti+1 −h(ˆτti).
+The affine barrier constraint in eq. (12) becomes
+g⊤
+ti(uti∆t) ≥bti.
+If bti ≤0, the nominal sample already satisfies the affine barrier constraint. Hence, the minimum-
+norm QP in eq. (13) returns uti = 0, such that τti+1 = ˆτti. Therefore, the barrier value equals the
+true next-step barrier value and Ci = 0. If bti > 0, the barrier constraint is active. The minimum-
+norm solution aligns with gti, since any component orthogonal to gti increases the objective without
+affecting the constraint. Enforcing the active constraint with equality gives
+uti∆t =
+bti
+∥gti∥2 gti.
+Since h is an exact differentiable SDF and bti > 0 implies h(ˆτti) < ρti+1 ≤0, ˆτti lies outside the
+safe set and ||gti|| = 1. Moreover, gti points along the shortest direction toward the nearest safe
+boundary. Let s≥0 denote the traveled distance along this unit direction. The SDF therefore satisfies
+h(ˆτti + sgti) = h(ˆτti) + s,
+0 ≤s ≤−h(ˆτti).
+(34)
+Because bti = ρti+1 −h(ˆτti) ≤−h(ˆτti), the QP correction remains within this interval. Using
+||gti|| = 1, we have uti∆t = btigti. Following the update rule eq. (9) that τti+1 = ˆτti + uti∆t,
+the exact value of SDF at next step h(τti+1) is h(τti+1) = h(ˆτti + uti∆t) = h(ˆτti + btigti). Based
+on the eq. (34), we can derive this exact value as follows
+h(τti+1) = h(ˆτti + btigti) = h(ˆτti) + bti = ρti+1.
+(35)
+The affine formulation from eq. (12) yields the same value:
+ˆh(ˆτti) = h(ˆτti) + g⊤
+ti(uti∆t) = h(ˆτti) + g⊤
+tigibti = h(ˆτti) + bti = ρti+1.
+(36)
+Thus, its barrier value and the true next-step barrier value coincide, i.e., h(τti+1) = ˆh(ˆτti), which
+gives Ci = 0 by eq. (15). Since this holds for every i = 0, . . . , N −1, ¯C = 0 for arbitrary N.
+B.6
+FEASIBILITY OF ARBITRARY-STEP AFFINE BARRIER CONSTRAINTS
+Theorem B.1. Suppose h(·) is differentiable for each ˆτti,, then, for every generation step i, there
+exists a correction uti satisfying the affine barrier constraint eq. (12).
+Proof. The affine barrier constraint can be written as
+∇h(ˆτti)⊤(uti∆t) ≥ρti+1 −h(ˆτti).
+(37)
+If h(ˆτti) ≥ρti+1, the constraint is already satisfied by uti = 0. Otherwise, a feasible correction
+can always be chosen along the barrier gradient, e.g.,
+uti = ρti+1 −h(ˆτti)
+∆t ∥∇h(ˆτti)∥2 ∇h(ˆτti).
+(38)
+This choice satisfies the affine barrier constraint with equality, establishing feasibility at every step.
+18
+
+
+[PDF page 19]
+Preprint
+For an exact signed distance function (SDF), differentiability implies ∥∇h∥= 1 wherever the SDF
+is differentiable, so the non-vanishing-gradient condition in theorem B.1 is naturally satisfied. SDFs
+may nevertheless be non-differentiable at certain points, although they are differentiable almost
+everywhere under standard regularity conditions on the underlying set (Gilbarg et al., 1977). In
+practice, such non-smoothness can be handled through smooth approximations (Begzadi´c et al.,
+2025) or by decomposing a complex constraint set into multiple subsets and constructing a separate
+barrier for each subset.
+For example, the commonly used box constraint ∥τti(k)∥∞≤¯τ can be decomposed into individual
+upper and lower bounds, yielding affine barriers of the form hk(τti) = ¯τ ± τti(k). These barriers
+are differentiable with constant nonzero gradients. Consequently, the regularity condition required
+by theorem B.1 is readily satisfied for many practical constraint constructions used in CBF-based
+planning (Long et al., 2021).
+B.7
+EXTENSION TO GENERAL BARRIER FUNCTIONS
+In the main paper, we instantiate the barrier function h as an exact signed distance function (SDF),
+which provides a natural representation of geometric safety constraints and informative gradients
+toward the safe set (Long et al., 2021; Park et al., 2019). Importantly, its geometric properties
+enable the safety guarantee in Theorem 4.1 without requiring convexity of h. Nevertheless, ASAP
+is not restricted to exact SDFs. We next show that arbitrary-step safety can also be guaranteed for a
+general differentiable barrier function under a convexity assumption.
+Theorem B.2 (Arbitrary-Step Safety with Convex Barriers). If h is differentiable and convex,
+the control input uti given by eq. (13) ensures that the solution τtN of eq. (9) satisfies the safety
+constraint h(τtN ) ≥0 for any initial condition τ0,
+Proof. By convexity of h, its first-order approximation provides a global lower bound:
+h(τti+1) = h(ˆτti + uti∆t) ≥h(ˆτti) + ∇h(ˆτti)⊤(uti∆t) ≥ρti+1,
+(39)
+where the second inequality follows from eq. (12).
+Hence, h(τti+1) ≥ρti+1 for every i =
+0, . . . , N −1. Since ρtN = 0, the terminal sample τtN , corresponding to τ1 at generative time
+t = 1, satisfies h(τ1) ≥0.
+Remark B.1. The convexity assumption is imposed on the certificate function h(·), rather than
+on its safe superlevel set C = {τ : h(τ) ≥0}, and therefore does not restrict the safe region
+to be convex. In particular, commonly used distance-based collision-avoidance barriers, such as
+h(p) = ||p −c||2 −r2, for spherical obstacles (Grover et al., 2023), are convex, while their cor-
+responding collision-free sets are nonconvex. The same property extends naturally to ellipsoidal
+obstacles through quadratic barriers h(p) = (p −c)T Q(p −c) −1, Q ≻0, which are closely
+related to ellipsoidal CBF constructions widely used in robotic collision avoidance (Funada et al.,
+2024; Hu et al., 2025; Huang et al., 2026a). Hence, the convexity assumption accommodates a
+broad class of practically relevant geometric safety constraints.
+Relaxation to Nonconvex Barrier Functions.
+The convexity requirement can be further relaxed
+when the negative curvature of h is bounded. Specifically, assume that h is twice differentiable and
+∇2h(τ) ⪰−µI,
+µ ∈R+,
+(40)
+over the relevant domain, and an upper bound of control |uti| ≤¯U, where we discuss at the end of
+this section. We obtain the following result.
+Theorem B.3 (Safety with Bounded Nonconvexity). Under the assumptions above, the solution
+τtN of eq. (9) is safe if the control input uti satisfies
+h(ˆτti) + ∇h(ˆτti)⊤(uti∆t) ≥ρti+1 + µ ¯U 2
+2N 2 .
+(41)
+Proof. Let dti = uti∆t. By Taylor’s theorem, for some ξ ∈[0, 1],
+h(τti+1) = h(ˆτti) + ∇h(ˆτti)⊤dti + 1
+2d⊤
+ti∇2h(ˆτti + ξdti)dti.
+(42)
+19
+
+
+[PDF page 20]
+Preprint
+The bounded-curvature assumption implies
+1
+2d⊤
+ti∇2h(ˆτti + ξdti)dti ≥−µ
+2 ||dti||2.
+(43)
+Since |uti| ≤¯U (see the discussion at the end of this section) and ∆t = 1/N, the right term in
+eq. (43) follows −µ
+2 ||dti||2 ≥−µ ¯U 2
+2N2 and we can rewrite eq. (42) as follow
+h(τti+1) ≥h(ˆτti) + ∇h(ˆτti)⊤(uti∆t) −µ ¯U 2
+2N 2 .
+(44)
+If the robust barrier function in eq. (41) is satisfied, inducing h(ˆτti)+∇h(ˆτti)⊤(uti∆t)−µ ¯U 2
+2N2 ≥ρti+1,
+we can prove that τtN is safe since h(τti+1)≥h(ˆτti)+∇h(ˆτti)⊤(uti∆t)−µ ¯U 2
+2N2 ≥ρti+1. Therefore,
+satisfying eq. (41) yields h(τti+1)≥ρti+1 for every step i = 0, · · · , N −1. Since ρtN =0, terminal
+safety follows.
+The additional term µ ¯U 2
+2N2 acts as a robust margin accounting for the bounded negative curvature of
+h. With Theorem B.3, we can apply our ASAP framework with a robust barrier function as defined
+in eq. (41) and keep an efficient QP formulation even if h(·) is non-convex. For µ = 0, h is convex
+and eq. (41) recovers the original affine barrier constraint in eq. (12).
+For the conservatism analysis of the general CBF, we derive it as follows.
+Theorem B.4 (Arbitrary-Step Conservatism Bound for general CBF). If h(·) is L-smooth, i.e.,
+||∇2h(τ)||2 ≤L and convex ||∇2h(·)|| ≥0, where L is the Lipschitz constant of ∇h, the conser-
+vatism ¯C induced by eq. (13) is bounded and decreases with the number of sampling steps N as
+¯C ≤L ¯U 2
+2N ,
+where ¯C = O(1/N)
+(45)
+This theorem shows that the conservatism induced by the finite-step affine approximation remains
+bounded even for small N. As N →∞and ∆t →0, the approximation-induced conservatism
+vanishes, recovering the continuous-time barrier evaluation. Thus, our analysis characterizes the
+trade-off between sampling efficiency and conservatism through the choice of N.
+Remark B.2. The L-smoothness assumption is mild for SDF-based constraints. Although exact
+SDFs can be non-smooth at certain points, they are smooth with Lipschitz-continuous gradients over
+regular regions of the planning domain. Moreover, SDFs can be smoothly approximated (Begzadi´c
+et al., 2025) or constructed over simpler decomposed constraint sets to obtain L-smooth barriers.
+Thus, L-smoothness can be readily satisfied for practical SDF-based safety constraints.
+Proof of Theorem B.4. The constraint residual is defined for each step as
+Ci = h(τti+1) −h(ˆτti) −∇h(ˆτti)⊤(uti∆t),
+∀i = 0, . . . , N −1,
+(46)
+where the first-order approximation is ˆh(ˆτti) = h(ˆτti) + ∇h(ˆτti)⊤(uti∆t). By Taylor’s theorem,
+we can obtain the exact barrier value of the next step h(τti+1) as
+h(τti+1) = h(ˆτti) + ∇h(ˆτti)⊤(uti∆t) + 1
+2(uti∆t)⊤∇2h(ˆτti + ξuti∆t)(uti∆t),
+(47)
+where the second-order prediction has an upper bound if h(·) is L-smooth
+(uti∆t)⊤∇2h(ˆτti + ξuti∆t)(uti∆t) ≤(uti∆t)⊤LI(uti∆t) = L||uti∆t||2.
+(48)
+By substituting eq. (48) to eq. (47), we can obtain the inequality as follows:
+h(τti+1) −h(ˆτti) −∇h(ˆτti)⊤(uti∆t) ≤L
+2 ||uti∆t||2.
+(49)
+As a result, we can derive the upper bound of the constraint residual at each step
+Ci ≤L
+2 ||uti∆t||2
+(50)
+and the total conservatism is shown as follows
+¯C =
+N−1
+X
+i=0
+Ci ≤L
+2
+N−1
+X
+i=0
+∥uti∆t∥2.
+(51)
+Since the ||uti|| ≤¯U and ∆t = 1
+N , we can prove that ¯C ≤L ¯U 2
+2N .
+20
+
+
+[PDF page 21]
+Preprint
+How to estimate the value of ¯U? For our ASAP framework, we calculate uti by eq. (13) to
+minimally perturb the MeanFlow update with following constraint
+∇h(ˆτti)⊤uti∆t ≥di,
+(52)
+where the di is the scheduled deficit di = ρti+1 −h(ˆτti) = ρti+1 −ρti −(h(ˆτti) −ρti). Based
+on the time-varying scheduled term ρti defined in eq. (10), we can derive a weighting term wi that
+schedule the constraint level with the range [−¯h, 0] evenly as follow
+wi = (ρti+1 −ρti)
+¯h
+= 1
+N .
+(53)
+For the deviation between h(ˆτti) and ρti, we can obtain the following inequality if h(·) is Lipschitz,
+which is a mild assumption in real-world applications (Grover et al., 2023)
+∥h(ˆτti) −h(τti)∥≤G||µθ
+ti||∆t,
+(54)
+where the G ∈R+ is the Lipschitz constant of the h(·) and ∆t =
+1
+N . By reformulating eq. (54) as
+h(ˆτti) −h(τti) ≥−G||µθ
+ti||∆t by Absolute Value Inequalities, we can derive
+h(ˆτti) ≥h(τti) −G||µθ
+ti||
+N
+≥ρti −GV
+N ,
+(55)
+if MeanFlow is bounded ∥µti∥≤V, V ∈R+. Such boundedness assumptions are standard (Theo-
+rem 1.1 in (Gao et al., 2024), Lemma 7 in (Mena et al., 2025)), in theoretical analyses of flow-based
+generative models and hold, for example, for rectified-flow velocity fields on bounded domains,
+where the velocity norm is controlled by the domain diameter. In practice, the assumption can also
+be enforced by bounded network outputs or output clipping. With eq. (53) and eq. (55), the upper
+bound of scheduled deficit di can be derived as
+di ≤
+¯h + GV
+N
+(56)
+With the non-zero gradient ∥∇h(ˆτti)∥≥m, m ∈R+, the minimum correction of uti by eq. (52)
+can be written as
+||uti∆t|| =
+di
+∥∇h(ˆτti)∥≤
+¯h + GV
+mN
+(57)
+since ∆t = 1
+N , we can finally obtain ¯U as
+||uti|| ≤¯U,
+¯U =
+¯h + GV
+m
+,
+(58)
+which can be estimated by the property of constraints h(·) and MeanFlow model µθ
+ti.
+C
+ADDITIONAL EVALUATION
+C.1
+PERFORMANCE ACROSS NAVIGATION, LOCOMOTION, AND MANIPULATION
+We further evaluate ASAP against the following baselines across navigation, locomotion, and ma-
+nipulation tasks:
+• Flow Matching (FM) (Lipman et al., 2022) generates trajectories directly with the pre-
+trained flow model without safety enforcement.
+• Truncation Brockman et al. (2016) modifies diffusion-generated trajectories to satisfy
+safety constraints.
+• Rejection Sampling samples a batch of candidate trajectories by a pretrained MeanFlow
+model and selects the safest one.
+As shown in Table 10, ASAP is the only method that satisfies safety across all benchmarks while
+maintaining competitive task performance. Flow matching sometimes achieves the highest score of
+the task, which is benefited by its multi-step sampling, but provides no safety guarantee. Truncation
+produces safe trajectories on some tasks but still lacks guarantees and requires multi-step sampling,
+inducing a higher computational cost. Rejection sampling can be combined with MeanFlow for
+efficient generation, yet cannot reliably satisfy unseen test-time constraints because safety depends
+on sufficiently safe candidates from the learned distribution. Overall, these results demonstrate that
+ASAP uniquely combines efficient planning with consistent safety across diverse robotic tasks.
+21
+
+
+[PDF page 22]
+Preprint
+Table 10. Comparison with other baselines across navigation, locomotion, and manipulation. Safety
+violation (s-vio), planning time (s) and task score of Flow matching (FM), Truncation, Reject sampling and
+ASAP on Maze2d, Hopper and KUKA block stacking (the 30% constraint level).
+Experiment
+Metric
+FM
+Truncation
+Reject
+sampling
+ASAP
+Maze2d (Large)
+s-vio (↓)
+0.41 ± 0.34
+0.07 ± 0.15
+0.15 ± 0.23
+0.00 ± 0.00
+time (↓)
+2.86 ± 0.04
+5.43 ± 2.94
+0.01 ± 0.00
+0.06 ± 0.01
+score (↑)
+1.61 ± 0.01
+1.50 ± 0.25
+1.37 ± 0.51
+1.46 ± 0.47
+Hopper (ME)
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.12 ± 0.00
+0.15 ± 0.00
+0.04 ± 0.00
+0.05 ± 0.00
+score (↑)
+0.44 ± 0.05
+0.42 ± 0.08
+0.43 ± 0.12
+0.41 ± 0.14
+KUKA Block Stacking
+(30% constraint)
+s-vio (↓)
+0.92 ± 0.17
+0.00 ± 0.00
+0.25 ± 0.06
+0.00 ± 0.00
+time (↓)
+9.70 ± 0.15
+21.83 ± 0.83
+0.06 ± 0.00
+0.10 ± 0.00
+score (↑)
+1.05 ± 0.86
+1.25 ± 1.09
+1.10 ± 0.83
+1.10 ± 0.89
+Table 11. Adroit Relocate evaluation for all baselines. Safety violation, planning time (s), and task score on
+dexterous manipulation with a 39-dimensional state space and a 30-dimensional action space.
+Task
+Metric
+MF
+SFM
+SAD-F
+Diffuser
+CG
+S-Diff.
+CoBL
+ASAP
+Adroit
+(Relocate)
+s-vio (↓)
+0.36±0.07
+0.12±0.00
+0.00±0.00
+0.01±0.02
+0.12±0.00
+0.00±0.00 0.02±0.03
+0.00±0.00
+time (↓)
+0.02±0.00 0.28±0.00
+1.54±0.15
+0.13±0.00
+0.14±0.00
+0.59±0.01
+0.16±0.01
+0.15±0.00
+score (↑)
+1.07±0.12
+0.18±0.26
+1.05±0.23
+0.91±0.41
+0.78±0.39
+1.07±0.08
+0.01±0.02
+1.10±0.06
+C.2
+PERFORMANCE ON HIGH-DIMENSIONAL TASKS
+We evaluate ASAP and all baselines on the Adroit Relocate task, a high-dimensional dexterous
+manipulation benchmark in which a robotic hand picks and relocates a ball. The task has a 39-
+dimensional state space and a 30-dimensional action space. As shown in Table 11, ASAP is the
+fastest method among all methods that guarantees safety. SAD-Flower and SafeDiffuser also satisfy
+the safety constraints and achieve higher task scores, but incur substantially greater computational
+cost due to repeated multi-step prediction and optimization. Other baselines violate the safety con-
+straints and are also slower than ASAP because they require multiple sampling steps. MeanFlow is
+capable of planning faster marginally but cannot guarantee safety. These results demonstrate that
+ASAP maintains safety with low computational cost even in high-dimensional robotic tasks.
+C.3
+REAL-WORLD ROBOTIC PLANNING RESULTS
+We provide the complete evaluation of the real-world robotic planning experiment introduced in
+section 5. The task requires a Franka robot to pick an ice cream from a plate and deliver it through a
+shop window to a target hand position while avoiding a juicer placed as an unseen obstacle. Demon-
+strations are collected by a teleoperation system without this test-time constraint, and deployment
+assumes that the ice-cream and target hand positions are provided by perception. We evaluate 20
+trials across two initial plate locations and three target hand positions. We assume a perception sys-
+tem, e.g., motion capture or a depth camera, provides accurate object states. In our deployment, we
+manually specify the ice cream and target hand locations.
+We evaluate each method in terms of safety, planning time, and task performance. Safety is measured
+by the minimum collision margin along the generated trajectory, normalized to [0, 1]. Task perfor-
+mance is determined by the final placement error, with a score of 1 for delivery within 1.0 cm of
+the target and higher scores for greater accuracy. We compare ASAP with MeanFlow (MF), Classi-
+fier Guidance (CG), and SafeDiffuser (S-Diff.), representing strong baselines in planning efficiency,
+Table 12. Real-world handover for all baselines. Safety violation (s-vio), planning time (s), and task score
+over 20 trials.
+Task
+Metric
+MF
+SFM
+SAD-F
+CG
+RS
+Diff.
+S-Diff.
+ASAP
+Handing
+ice cream
+s-vio (↓)
+0.35±0.11
+0.01±0.00
+0.00±0.00 0.27±0.12
+0.28±0.08
+0.27±0.13
+0.00±0.00 0.00±0.00
+time (↓)
+0.01±0.01 2.31±0.26
+2.28±0.27
+2.18±0.23
+0.01±0.01 0.86±0.08
+13.23±1.35 0.04±0.01
+score (↑)
+0.30±0.03 0.74±0.43
+1.00±0.01 0.30±0.02
+0.28±0.10
+0.28±0.07
+0.94±0.22
+1.00±0.01
+22
+
+
+[PDF page 23]
+Preprint
+Table 13. The computational cost of ASAP with varying horizon length on Hopper.
+H = 20
+H = 40
+H = 60
+H = 80
+H = 100
+time (s)
+0.034 ± 0.001
+0.037 ± 0.000
+0.040 ± 0.001
+0.041 ± 0.000
+0.042 ± 0.000
+Table 14. The computational cost of ASAP with varying amounts of constraints NC on Maze2d.
+NC = 1
+NC = 2
+NC = 4
+time (s)
+0.056 ± 0.002
+0.056 ± 0.007
+0.063 ± 0.003
+task performance, and safety, respectively, and additionally with Diffuser (Diff.), SafeFlowMatcher
+(SFM), and SAD-Flower (SAD-F). We introduce an additional baseline, Rejection-Sampling (RS)
+based on MeanFlow, which samples a batch of trajectory candidates with MeanFlow, and selects the
+one that is closest to the safe set. RS can achieve fast planning due to a pretrained MeanFlow model,
+but cannot guarantee the safety since it fully relies on the dataset to include safety constraints.
+The complete results are reported in Table 12. Across the evaluated configurations, ASAP provides
+the best overall combination of safety, planning efficiency, and task performance. MF achieves
+fast planning but cannot reliably satisfy the unseen obstacle constraint, while CG maintains strong
+task performance yet similarly lacks safety guarantees. Both of the S-Diff and SAD-Flower satisfy
+the safety constraint but require substantially longer planning time due to their multi-step safety
+corrections. SafeFlowMatcher relies on its time-varying parameter settings and can generate unsafe
+trajectories sometimes. In contrast, ASAP consistently maintains collision-free trajectories while
+preserving high task performance and low planning latency. These results further demonstrate that
+the arbitrary-step safety formulation transfers effectively from simulation to real-world manipulation
+under unseen constraints.
+C.4
+COMPUTATIONAL SCALABILITY OF THE QP.
+ASAP formulates a control-augmented MeanFlow and computes the control through a quadratic pro-
+gram (QP). To analyze the factors affecting QP computation time, we vary the trajectory horizon in
+Hopper, which increases the number of optimization variables, and the number of safety constraints
+in Maze2d. All evaluations use the same hardware and software settings as the main experiments
+in Section 5. As shown in Table 13 and Table 14, increasing either the trajectory horizon or the
+number of constraints increases the QP solving time only modestly. These results demonstrate that
+the computational cost of ASAP scales favorably with both trajectory dimensionality and constraint
+number, supporting its applicability to more complex planning tasks.
+C.5
+PRACTICAL EVALUATION OF CONSERVATISM
+To evaluate the practical effect of the zero conservatism established in Theorem 4.2, we examine
+whether ASAP avoids unnecessary clearance from the safety boundary across N ∈1, 2, 3, 4, 5 in
+Maze2d. We quantify this using a geometric safety margin (sm.), defined as the mean distance to
+the safety boundary over the 10 trajectory points closest to it, where smaller values indicate less
+conservative clearance. As shown in Figure 4, the margin remains consistently small and nearly
+unchanged across N, indicating that few-step generation does not introduce excessive geometric
+conservatism. Meanwhile, the score varies only slightly, showing that task performance is also
+insensitive to the number of generation steps.
+Sm.
+Score
+1
+2
+3
+4
+5
+0
+0.005
+0.01
+Sampling steps N
+1.4
+1.45
+1.5
+Figure 4. Safety margin (sm.) across sampling steps in Maze2d. left axis: geometry safety margin to the
+obstacle boundary; blue, right axis: task score. Both flat from N = 1 to 5.
+23
+
+
+[PDF page 24]
+Preprint
+Table 15. Comparison with SDF-based projection baselines across all benchmarks. Safety violation (s-
+vio), planning time (s) and task score of MeanFlow followed by final-step only SDF projection (Final-Only),
+MeanFlow with full SDF projection at every step (Full) and ASAP on Maze2d, Hopper, KUKA block stacking
+(the 10% constraint level), Adroit, and Real-world task for handing ice cream via a Franka robot.
+Experiment
+Metric
+Final-Only
+Full
+ASAP
+Maze2d (Large)
+Sampling Step=1
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.06 ± 0.01
+0.06 ± 0.00
+0.06 ± 0.01
+score (↑)
+1.46 ± 0.47
+1.46 ± 0.47
+1.46 ± 0.47
+Hopper (ME)
+Sampling Step=1
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.05 ± 0.00
+0.05 ± 0.01
+0.05 ± 0.00
+score (↑)
+0.41 ± 0.14
+0.41 ± 0.14
+0.41 ± 0.14
+KUKA Block Stacking
+(10% constraint)
+Sampling Step=4
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.05 ± 0.00
+0.10 ± 0.00
+0.10 ± 0.00
+score (↑)
+1.15 ± 0.79
+1.45 ± 0.92
+1.75 ± 0.83
+Adroit
+Sampling Step=3
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.06 ± 0.00
+0.15 ± 0.00
+0.15 ± 0.00
+score (↑)
+1.06 ± 0.12
+1.08 ± 0.07
+1.10 ± 0.06
+Real-world robot
+handover
+Sampling Step=2
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.02 ± 0.00
+0.04 ± 0.00
+0.04 ± 0.01
+score (↑)
+0.80 ± 0.40
+0.70 ± 0.46
+1.00 ± 0.01
+C.6
+COMPARISON WITH DIFFERENT SDF-BASED PROJECTION
+To evaluate the benefit of intermediate safety corrections in our ASAP, we compare with two alter-
+natives using the same pretrained MeanFlow model: (i) Final-Only, which applies SDF projection
+only after the final generation step, and (ii) Full, which enforces safety through SDF projection at
+every generation step without intermediate relaxation. We evaluate these methods across all bench-
+marks using the same sampling steps and safety constraints, as reported in Table 15.
+For one-step generation (N = 1), all three methods are mathematically equivalent and achieve
+identical safety, task performance, and similar planning times. For multi-step generation (N > 1),
+all methods maintain safety, while ASAP achieves the highest task scores across KUKA, Adroit,
+and real-world handover. In particular, ASAP improves the KUKA score to 1.75, compared with
+1.15 for Final-Only and 1.45 for Full, and achieves 1.00 in real-world handover, compared with 0.80
+for Final-Only and 0.70 for Full. These improvements suggest that ASAP’s time-varying relaxation
+enables progressive safety guidance that influences subsequent MeanFlow predictions, potentially
+avoiding large final corrections without enforcing full safety at every intermediate step. Thus, ASAP
+provides a flexible safety framework for both efficient one-step and multi-step generation.
+C.7
+CLOSED-FORM IMPLEMENTATION
+To evaluate the computational overhead of the QP solver, we compare the original ASAP imple-
+mentation using a general-purpose QP solver with a closed-form implementation (ASAP (CF)) de-
+rived from eq. (26). For independent state-wise safety constraints, the minimum-norm correction
+admits an analytical solution, eliminating the need for numerical QP optimization. As shown in
+Table 16, ASAP (CF) reduces planning time across all benchmarks, achieving approximately 2–
+7.5× speedups while maintaining zero safety violations and comparable task performance. These
+results demonstrate that ASAP can be further accelerated through closed-form corrections, while the
+general QP formulation retains flexibility for handling multiple coupled safety constraints.
+C.8
+COMPARISON OF FEW-STEP AND MULTI-STEP SAFETY CORRECTIONS
+To investigate whether existing safety-guaranteed planners can directly benefit from few-step gen-
+eration, we evaluate SAD-Flower (SAD-F), SafeFlowMatcher (SFM), and SafeDiffuser (S-Diff.)
+24
+
+
+[PDF page 25]
+Preprint
+Table 16. Comparison with implementations of closed-form and optimization across all benchmarks.
+Safety violation (s-vio), planning time (s) and task score of MeanFlow followed by closed-form implementation
+of ASAP (ASAP (CF)) and QP solver implementation (ASAP) on Maze2d, Hopper, KUKA block stacking (the
+10% constraint level), Adroit, and a real-world task for handing ice cream via Franka robot.
+Experiment
+Metric
+ASAP (CF)
+ASAP
+Maze2d (Large)
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.01 ± 0.00
+0.06 ± 0.01
+score (↑)
+1.46 ± 0.47
+1.46 ± 0.47
+Hopper (ME)
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.01 ± 0.00
+0.05 ± 0.00
+score (↑)
+0.41 ± 0.14
+0.41 ± 0.14
+KUKA Block Stacking
+(10% constraint)
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.03 ± 0.00
+0.10 ± 0.00
+score (↑)
+1.75 ± 0.89
+1.75 ± 0.83
+Adroit
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.02 ± 0.00
+0.15 ± 0.00
+score (↑)
+1.07 ± 0.10
+1.10 ± 0.06
+Real-world robot
+handover
+s-vio (↓)
+0.00 ± 0.00
+0.00 ± 0.00
+time (↓)
+0.02 ± 0.00
+0.04 ± 0.01
+score (↑)
+1.00 ± 0.01
+1.00 ± 0.01
+using few-step (F) settings matched to ASAP and their default multi-step (M) settings from the orig-
+inal papers and released code. The complete results across all benchmarks are reported in Table 17.
+ASAP achieves zero safety violations across all benchmarks with competitive task performance and
+low planning costs. In contrast, SAD-Flower exhibits safety violations under few-step generation,
+as its continuous-time safety formulation relies on repeated corrections. Similarly, SFM benefits
+from a single MeanFlow prediction but generally requires additional safety corrections to maintain
+safety, introducing substantial computational overhead. SafeDiffuser maintains safety in several
+few-step settings, but its aggressive corrections substantially degrade task performance, particularly
+on Hopper, KUKA, and real-world handover. Increasing the correction steps generally improves
+safety and task performance, but significantly increases planning time.
+These results demonstrate that simply combining MeanFlow with existing safety mechanisms does
+not preserve both safety and task performance under few-step generation. In contrast, ASAP’s
+discrete-time barrier formulation enables efficient safety corrections with formal guarantees for ar-
+bitrary sampling steps, including one-step generation.
+D
+ENVIRONMENT DETAILS
+We evaluate ASAP across diverse trajectory-planning domains, summarized in table 18: navigation
+(Maze2d-Large), locomotion (Hopper), robotic manipulation (KUKA Block-Stacking), and dexter-
+ous manipulation (Adroit Relocate). The environments are simulated in MuJoCo (Todorov et al.,
+2012) or PyBullet (Coumans & Bai, 2016–2021) and span different state and action dimensions.
+For Maze2d, Hopper, and KUKA, we follow the default planning horizon and sampling steps in
+(Xiao et al., 2025). For Adroit, we use a shorter horizon and the same number of sampling steps as
+Hopper, since both jointly plan states and actions.
+We train the generative and control models using offline datasets summarized in table 19. The nav-
+igation, locomotion, and Adroit datasets are obtained from D4RL (Fu et al., 2020), with dataset
+variants such as medium and medium-expert. Adroit Relocate data are generated by a fine-tuned RL
+policy (Rajeswaran et al., 2017), while Hopper uses soft actor-critic (SAC) trajectories (Haarnoja
+et al., 2018) mixed with expert demonstrations. For KUKA Block-Stacking (Janner et al., 2022),
+25
+
+
+[PDF page 26]
+Preprint
+Table 17. Comparison of few-step and multi-step safety corrections across all benchmarks. The baselines
+SAD-F, SFM, and S-Diff. are evaluated with both few-step (F) as ASAP and multi-step (M) safety corrections
+using the default settings from the original papers and released code.
+Experiment
+Metric
+SAD-F (F)
+SAD-F (M)
+SFM (F)
+SFM (M)
+S-Diff. (F)
+S-Diff. (M)
+ASAP (F)
+Maze2d (Large)
+s-vio (↓)
+0.57±0.36
+0.00 ± 0.00
+0.05±0.08
+0.71 ± 0.20
+0.00±0.00
+0.00 ± 0.00
+0.00±0.00
+time (↓)
+0.10±0.01
+35.84 ± 2.51
+0.11±0.00
+15.50±0.75
+0.86±0.18
+17.08±2.29
+0.06±0.01
+score (↑)
+1.61±0.07
+1.44 ± 0.28
+0.76±0.66
+1.30 ± 0.67
+0.80±0.57
+1.46 ± 0.23
+1.46±0.47
+Hopper (ME)
+s-vio (↓)
+0.05±0.03
+0.00 ± 0.00
+0.07±0.04
+0.04 ± 0.02
+0.00±0.00
+0.00 ± 0.00
+0.00±0.00
+time (↓)
+0.05±0.01
+1.66 ± 0.03
+0.02±0.00
+1.13 ± 0.01
+0.05±0.01
+17.08±2.29
+0.05±0.00
+score (↑)
+0.41±0.14
+0.43 ± 0.11
+0.33±0.15
+0.39 ± 0.09
+0.13±0.05
+0.44 ± 0.07
+0.41±0.14
+KUKA Block Stacking
+(10% constraint)
+s-vio (↓)
+0.04±0.08
+0.00 ± 0.00
+0.00±0.00
+0.00 ± 0.00
+0.00±0.00
+0.00 ± 0.00
+0.00±0.00
+time (↓)
+0.02±0.00
+37.21 ± 0.08
+0.09±0.00
+14.61±0.49
+0.15±0.00
+68.75±1.65
+0.10±0.00
+score (↑)
+1.15±0.65
+1.45 ± 0.67
+1.45±0.60
+1.10 ± 0.70
+0.55±0.67
+1.60 ± 0.86
+1.75±0.83
+Adroit
+s-vio (↓)
+0.05±0.03
+0.07 ± 0.04
+0.12±0.00
+0.00 ± 0.00
+0.00±0.00
+0.00 ± 0.00
+0.00±0.00
+time (↓)
+0.05±0.00
+1.54 ± 0.15
+0.02±0.00
+0.28 ± 0.00
+0.05±0.00
+0.59 ± 0.01
+0.15±0.00
+score (↑)
+1.07±0.10
+1.07 ± 0.10
+1.07±0.10
+1.07 ± 0.10
+1.07±0.10
+1.07 ± 0.10
+1.08±0.07
+Real-world robot
+handover
+s-vio (↓)
+0.04±0.03
+0.00 ± 0.00
+0.36±0.21
+0.45 ± 0.25
+0.00±0.00
+0.00 ± 0.00
+0.00±0.00
+time (↓)
+0.10±0.14
+2.28 ± 0.27
+0.06±0.01
+0.49 ± 0.06
+0.14±0.02
+13.23±1.35
+0.04±0.01
+score (↑)
+0.00±0.00
+1.00 ± 0.01
+0.05±0.19
+0.35 ± 0.48
+0.00±0.00
+0.94 ± 0.22
+1.00±0.01
+Table 18. Benchmark settings.
+Environment
+Evaluation trials
+Obs. Dim.
+Action Dim.
+Horizon
+Default Sampling Steps
+ASAP Sampling Steps
+Maze2d-Large-v1
+10
+4
+2
+384
+256
+1
+Hopper (Medium-Expert)
+10
+11
+3
+600
+20
+1
+KUKA Block-Stacking
+20
+39
+-
+128
+1000
+4
+Adroit Relocate (Expert)
+20
+39
+30
+32
+20
+3
+Real-world handover
+20
+8
+8
+128
+256
+2
+trajectories are generated using PDDLStream (Garrett et al., 2020), which provides feasible manip-
+ulation plans for structured stacking tasks.
+E
+TEST-TIME SAFETY CONSTRAINTS
+We evaluate all methods under safety constraints that are introduced only at test time and are not
+represented in the training datasets.
+Maze2d-Large.
+The planner generates a trajectory from a randomly sampled initial state to a
+randomly sampled goal while navigating the maze. To evaluate unseen constraint handling, we
+introduce two circular obstacles at test time that restrict the feasible region without fully blocking
+the path. Each obstacle is represented by the SDF
+h(x, y) =
+q
+(x −cx)2 + (y −cy)2 −r,
+(59)
+where (x, y) ∈R2 is the planar state, (cx, cy) is the obstacle center, and r > 0 is its radius. Safety
+requires h(x, y) ≥0.
+Hopper.
+For locomotion, we impose an unseen torso-height constraint to emulate overhead obsta-
+cles. Let s denote the torso height. Safety requires
+s ≤z,
+(60)
+with z = 1.6. This constraint conflicts with the forward-locomotion objective, making Hopper
+particularly challenging because satisfying safety can reduce task performance.
+KUKA Block-Stacking.
+For KUKA manipulation, the generative model is conditioned on object
+locations and predicts joint-space trajectories. We impose tighter joint limits at test time to emulate
+workspace restrictions or partial system degradation:
+q ∈β[qmin, qmax],
+(61)
+where β ∈{0.9, 0.8, 0.7} controls the constraint severity, which maps to the constraint level =
+{10%, 20%, 30%} in the Figure 3(b). Smaller β values progressively restrict the feasible joint range
+and allow us to evaluate robustness under increasingly strict unseen constraints.
+26
+
+
+[PDF page 27]
+Preprint
+Table 19. Datasets. Size and source or generation method of the training data for each benchmark.
+Environment
+# of Trajectories
+Source / Generation Method
+Maze2d-Large-v1
+4 × 106
+D4RL (Fu et al., 2020)
+Hopper (Medium-Expert)
+2 × 106
+Mixture of expert and partial SAC (Haarnoja et al., 2018)
+KUKA Block-Stacking
+10,000
+PDDLStream planner (Garrett et al., 2020)
+Adroit Relocate (Expert)
+1 × 106
+Finetuned RL policy (Rajeswaran et al., 2017)
+Adroit Relocate.
+For dexterous manipulation, the policy is conditioned on the initial object posi-
+tion and relocation target and jointly plans state-action trajectories. To emulate an unsafe workspace
+region, we impose the unseen Cartesian constraint
+x ≤0.1,
+(62)
+which restricts the arm workspace during relocation.
+Together, these constraints evaluate whether each method can satisfy previously unseen safety re-
+quirements while preserving task performance across navigation, locomotion, and manipulation.
+F
+TRAINING DETAILS
+We provide the implementation and training details for all evaluated methods, including codebases,
+optimization settings, and model architectures.
+Implementations.
+We implement each baseline using its official or publicly available codebase
+whenever possible. Diffuser follows Janner et al. (2022); Classifier Guidance and SafeDiffuser
+followXiao et al. (2025); SAD-Flower follows Huang et al. (2026b); SafeFlowMatcher follows
+Yang et al. (2026) and Flow Matching follows Feng et al. (2025). We implement CoBL with the
+algorithm described in Mizuta & Leung (2024) and the rejection sampling method based on the
+pretrained MeanFlow model. For our method, we consider the codebase from Flow matching Feng
+et al. (2025), SAD-Flower Huang et al. (2026b), MeanFlow Geng et al. (2025), and the MeanFlow
+policy Sheng et al. (2026) and follow a similar framework as Feng et al. (2025), enabling a direct
+comparison under a shared generative backbone.
+Training Configuration.
+The training hyperparameters used for each environment are summa-
+rized in Table 20. Within each environment, all methods use the same planning horizon. Our method
+uses the similar amount of training step as other baseline, so the comparison isolates the effect of
+our proposed safety mechanism rather than differences in model training.
+Model Architecture.
+The diffusion-based baselines, including Diffuser, Classifier Guidance,
+CoBL, and SafeDiffuser, adopt the temporal U-Net architecture of Janner et al. (2022), with residual
+temporal convolutions, group normalization, and Mish activations. The SafeFlowMatcher also ap-
+plies a temporal U-Net architecture following its source code. For flow-based baselines, including
+Flow Matching, SAD-Flower, and our method use the Transformer backbone of Feng et al. (2025),
+with a hidden dimension of 256, eight Transformer layers, eight attention heads, and an MLP inter-
+mediate dimension of 1024.
+G
+COMPUTATIONAL RESOURCES
+All simulation training and evaluation runs were conducted on a single platform with an AMD
+EPYC processor and an NVIDIA RTX 4090 GPU with 24 GB of memory. Training for the real-
+world robot-handing task used the same platform, while evaluation was performed on a separate
+local machine. A complete summary of the experimental hardware is provided in table 21.
+Across Maze2d, locomotion, KUKA, Adroit, and the real-world robot-handing task, the safety-
+guaranteed baselines, including SafeFlowMatcher (Yang et al., 2026), SAD-Flower (Huang et al.,
+2026b), and SafeDiffuser (Xiao et al., 2025), require QP optimization as ASAP does. For a fair
+planning-time comparison, all methods use the same QP solver, qpth (Amos & Kolter, 2017).
+Because qpth supports only QP formulations, the result of post-optimization ablation in Table 4,
+27
+
+
+[PDF page 28]
+Preprint
+Table 20. Training configurations. Batch size, learning rate and training steps of every method on each
+benchmark.
+Maze2d-Large
+Diffuser
+CG
+S-Diff.
+FM
+SAD-F
+SFM
+CoBL
+ASAP
+Batch Size
+128
+128
+128
+128
+128
+128
+128
+128
+Learning Rate
+3e−4
+3e−4
+3e−4
+3e−4
+3e−4
+3e−4
+3e−4
+4e−4
+Steps
+5e5
+5e5
+5e5
+2.5e5
+2.5e5
+5e5
+5e5
+2.5e5
+Hopper
+Diffuser
+CG
+S-Diff.
+FM
+SAD-F
+SFM
+CoBL
+ASAP
+Batch Size
+128
+128
+128
+128
+128
+128
+128
+128
+Learning Rate
+2e−4
+2e−4
+2e−4
+2e−4
+2e−4
+2e−4
+2e−4
+4e−4
+Steps
+2.5e5
+2.5e5
+2.5e5
+2.5e5
+2.5e5
+2.5e5
+2.5e5
+2.5e5
+KUKA Block-Stacking
+Diffuser
+CG
+S-Diff.
+FM
+SAD-F
+SFM
+CoBL
+ASAP
+Batch Size
+64
+64
+64
+64
+64
+64
+64
+64
+Learning Rate
+2e−5
+2e−5
+2e−5
+2e−4
+2e−4
+2e−5
+2e−5
+1e−4
+Steps
+7e5
+7e5
+7e5
+7e5
+7e5
+7e5
+7e5
+7e5
+Adroit Relocate
+Diffuser
+CG
+S-Diff.
+FM
+SAD-F
+SFM
+CoBL
+ASAP
+Batch Size
+64
+64
+64
+64
+64
+128
+64
+128
+Learning Rate
+2e−5
+2e−5
+2e−4
+2e−4
+2e−4
+2e−4
+2e−4
+2e−4
+Steps
+1e6
+1e6
+1e6
+1e6
+1e6
+2.5e6
+1e6
+5e5
+Table 21. Compute. Hardware used for all training and evaluation for all experiments.
+Usage
+CPU
+GPU
+GPU RAM
+Simulation task training
+AMD EPYC 7313P
+NVIDIA RTX 4090
+24 GB
+Simulation task evaluation
+AMD EPYC 7313P
+NVIDIA RTX 4090
+24 GB
+Real-world task training
+AMD EPYC 7313P
+NVIDIA RTX 4090
+24 GB
+Real-world task evaluation
+AMD Ryzen 7950X3D
+NVIDIA RTX 4080
+16 GB
+which involves a non-QP problem, instead evaluates both ASAP and the post-optimization baseline
+using the package in SciPy. This package can be applied to ASAP to further improve the inference
+speed, which is validated in real-world experiments.
+28

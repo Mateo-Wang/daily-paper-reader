@@ -1,0 +1,2466 @@
+
+[PDF page 1]
+T4CT: Learning to Act from Test-Time Associative Memory
+Youngju Na
+Sangmin Lee
+Taegeun Yang
+Taeyeon Kim
+Sebin Lee
+Jumin Lee
+Yoonki Cho
+Sung-Eui Yoon†
+KAIST
+https://youngju-na.github.io/T4CT/
+Figure 1. (a) On a bimanual robot, (P1) a red cue cube is shown, (P2) it is hidden under a cup, and (P3) the arm grasps the matching cube.
+At P2, we replace the policy’s memory S with one stored from a cue of each of the other three colors. (b) With memory-conditioned FM,
+trained with the flow-matching (FM) loss alone, the arm still reaches toward the original cue across swaps and follows the new memory in
+only 2 of 9 runs. (c) With T4CT, the arm reaches the cube matching the color in memory in all 9 runs (3 memory swaps × 3 noise draws).
+(d) Average success rate on MIKASA-Robo-VLA [12] and RMBench [9].
+Abstract
+Vision-language-action policies can retain past cues yet fail
+to use them when selecting actions. Our analysis identi-
+fies one source of this gap: partially noised training ac-
+tions can reveal the intended choice during flow-matching
+training, reducing the incentive to learn how action selec-
+tion depends on memory. We propose T4CT, which trains
+test-time associative memory through an action readout and
+uses this readout to initialize flow generation. An action
+readout predicts a chunk from the current observation and
+retrieved memory without access to the noised training ac-
+tion. Our analysis demonstrates that direct readout super-
+vision drives cue-guided action selection, while initializing
+the flow from the readout pairs that choice with continu-
+ous refinement to improve over starting from a Gaussian
+†Correspondence: sungeui@kaist.ac.kr
+source. Across MIKASA-Robo-VLA and RMBench, T4CT
+achieves competitive or higher average success than prior
+memory-augmented baselines, and we further evaluate it on
+real-world non-Markovian manipulation tasks.
+1. Introduction
+Vision-language-action (VLA) policies typically generate
+actions from the current observation and instruction [5, 6].
+In non-Markovian manipulation tasks, however, earlier cues
+often disappear over time, leaving the current observation
+compatible with several distinct actions (action modes) and
+requiring the policy to rely on episode history. To retain
+information across an episode, memory-augmented policies
+often maintain banks of past frames or tokens [35, 36], re-
+current states [13], or test-time associative memory via test-
+time training (TTT), which compresses observed context
+1
+arXiv:2611.40505v1  [cs.RO]  30 Nov 2026
+
+
+[PDF page 2]
+into fixed-size fast weights updated during inference [24, 31,
+33, 37, 47].
+In these associative-memory policies, an online inner up-
+date continually writes episode history into the fast weights
+and reads from them at each step, while an outer-loop ac-
+tion objective trains the memory projections to learn which
+historical cues to store and retrieve. Typically, the retrieved
+memory conditions a flow-matching action expert that trans-
+forms Gaussian noise into an action chunk [29]. Yet this
+memory-conditioned policy does not necessarily rely on
+stored cues when selecting among action modes. For exam-
+ple, in the color-recall task of Fig. 1, a color cue is covered
+by a cup and the robot must pick the matching cube among
+several colored cubes. Even when the fast weights retain
+the earlier cue, the policy often reaches for the wrong cube,
+and replacing the stored memory with another color rarely
+changes which cube it selects.
+To understand this behavior, we examine how flow-
+matching training can lead policies to ignore stored memory.
+During training, the action expert predicts a velocity from a
+partially noised action xτ (i.e., an action-noise interpolant)
+formed by mixing the demonstrated chunk with Gaussian
+noise. Except at high noise levels, xτ already reveals the
+demonstrated action mode, allowing the policy to reduce
+its velocity loss with little reliance on memory, a route we
+call the interpolant shortcut. Moreover, once the arm begins
+moving toward a target, the current observation itself shows
+which target is being approached, so predicting the remain-
+ing motion no longer requires memory. As a result, mem-
+ory helps reduce the training loss only in a narrow decision
+window, at high noise and in the first few frames of a move-
+ment. Outside this narrow window, the flow-matching loss
+provides little incentive to use memory, diluting the gradi-
+ents needed to learn how retrieved cues should guide action
+selection at deployment.
+To address this challenge, we introduce T4CT (test-
+time training to act), a framework for learning to act
+from test-time associative memory by decoupling history-
+dependent mode selection from flow-based trajectory refine-
+ment. Specifically, a lightweight readout decoder predicts
+an action chunk, the action readout, directly from the cur-
+rent observation and retrieved memory without access to the
+noised demonstration. Without the interpolant shortcut, its
+loss backpropagates directly through memory reads and up-
+dates, supervising the associative memory to store and re-
+trieve the cues needed for action selection. To recover fine-
+grained continuous control, we center the flow source dis-
+tribution on the action readout and train the action expert to
+refine samples from this source into demonstrated actions.
+Across MIKASA-Robo-VLA [12], RMBench [9], and
+real-world dual-arm tasks with occluded cues, T4CT
+achieves competitive or higher mean success than prior
+memory-augmented baselines.
+Diagnostic interventions
+and ablations further indicate that generated actions follow
+retrieved cues rather than shortcut correlations, with both
+readout supervision and flow initialization contributing to
+this behavior. Our contributions are as follows:
+• We identify the interpolant shortcut, by which the action-
+noise interpolant reveals the intended choice during flow-
+matching training, and show that the resulting memory
+gain is confined to a narrow decision window.
+• We propose T4CT, which uses an action readout to train
+test-time associative memory and initialize flow gener-
+ation, restoring credit assignment for history-dependent
+mode selection while preserving expressive trajectory re-
+finement.
+• We evaluate T4CT across two simulation benchmarks and
+real-world dual-arm manipulation tasks, using counter-
+factual memory interventions and component ablations to
+verify that generated actions causally follow stored cues.
+2. Related Work
+Explicit memory for robot policies.
+For non-Markovian
+tasks that require episodic context, recent robot policies with
+explicit memory retain a buffer of past tokens or frames
+alongside the current view to generate history-conditioned
+actions. For example, MemoryVLA [35] maintains a bank
+of perceptual and cognitive tokens, SAM2Act [19] and
+HAMLET [28] store spatial keyframes or per-step moment
+tokens, and EventVLA [43] records event-driven visual
+keyframes across long horizons. Storing past observations
+preserves visual detail, but attending over a growing buffer
+increases inference cost with episode length. Heuristic con-
+solidation [35] and VLM-based frame selection [32, 36] can
+bound this cost, yet their selection criteria may not general-
+ize across tasks and can discard cues needed for later deci-
+sions.
+Recurrent and test-time associative memory.
+Recur-
+rent policies compress history into fixed-size memory to-
+kens [13, 15] or state-space representations [49]. Linear re-
+current models use input-dependent updates to control how
+past information is retained and new information is incorpo-
+rated [22, 44, 45]. Test-time training (TTT) extends this re-
+current paradigm by compressing observed context into the
+parameters of a queryable model, known as fast weights [2,
+25, 37, 46]. An inner objective fits a mapping from keys to
+values, storing their associations in the fast weights (write).
+Evaluating the updated model on queries retrieves informa-
+tion from this compressed context (read) [3, 25, 40]. Recent
+robot policies use such associative memories to accumulate
+episode history and condition action generation on the re-
+trieved information [20, 24, 33, 47]. During offline training,
+an outer-loop action objective trains the write and retrieval
+representations through memory updates, yet when paired
+2
+
+
+[PDF page 3]
+with flow matching, it does not guarantee that retrieved cues
+govern action selection.
+Shortcut learning and condition neglect.
+In imitation
+learning, policies can lower training loss via spurious corre-
+lations while underusing conditioning inputs. Such behavior
+is related to shortcut learning [21] and causal confusion [17].
+History-conditioned policies, for instance, may exploit tem-
+poral correlations by copying previous actions [41]. To mit-
+igate condition neglect, prior work adds auxiliary objectives
+such as past-action prediction [38] or builds a condition-
+dependent flow source [18].
+However, these approaches
+do not explain why flow-matching supervision [5, 6, 29]
+can leave episodic memory underused. In this work, we
+analyze how the action-noise interpolant in flow-matching
+policies [5, 6, 29] weakens the learning signal for memory-
+dependent mode selection.
+To address this, we separate
+memory-guided action prediction from flow-based trajec-
+tory refinement.
+3. Motivation
+In this section, we formalize test-time memory in flow poli-
+cies (Sec. 3.1) and analyze why training in standard flow
+matching may provide limited incentive to use remembered
+information for action selection (Sec. 3.2).
+3.1. Problem Formulation
+Setup.
+We investigate vision-language-action (VLA) poli-
+cies that generate an H-step chunk of da-dimensional ac-
+tions from the current observation ot (images, robot state,
+and instruction) and a memory state mt summarizing past
+observations o1:t−1,
+at ∼πθ(at | ot, mt),
+at ∈RH×da.
+(1)
+Memory provides historical context for resolving percep-
+tual aliasing [42], where similar current observations ot cor-
+respond to distinct task states requiring different actions.
+In this work, we obtain mt from a test-time associative
+memory [37, 40], which compresses past observations into
+episode-specific fast weights online and relies on outer-loop
+action supervision during training to learn which historical
+cues to store and retrieve.
+Flow matching.
+Flow-matching policies realize πθ by
+transporting Gaussian noise into an action chunk along a
+learned velocity field vθ, where the outer-loop objective
+takes the form of velocity prediction [5, 6, 29]. Specifically,
+training mixes a demonstrated action chunk a⋆
+t with Gaus-
+sian noise at flow time τ ∈[0, 1]:
+xτ = (1 −τ)a⋆
+t + τϵ,
+ϵ ∼N(0, I).
+(2)
+At τ = 0, the interpolant xτ (Eq. (2)) is the demonstrated
+action itself, while at τ = 1 it is pure Gaussian noise. The
+Figure 2. Memory gain across flow time and frames. The map
+shows the estimated memory gain G (Eq. (4)) per action coordi-
+nate on RememberColor5, the predictive value that memory adds
+beyond the interpolant xτ and the current observation. The cho-
+sen cube becomes predictable from xτ alone as noise decreases
+(top, points colored by target cube) and from the current observa-
+tion alone within two frames. The gain therefore remains mainly
+within a narrow decision window, at high noise (large τ) and in the
+first frames.
+velocity field vθ learns to predict the target velocity ϵ −a⋆
+t
+from xτ and context (ot, mt):
+LFM = E
+h
+∥vθ(xτ, τ; ot, mt) −(ϵ −a⋆
+t )∥2
+F
+i
+.
+(3)
+During training, we randomly sample τ and supervise vθ on
+xτ. At inference, the policy samples at ∼πθ by integrating
+vθ from Gaussian noise x1 ∼N(0, I) at τ = 1 to τ = 0.
+Memory as condition.
+A common design provides the
+memory read mt as an additional conditioning prefix along-
+side images, robot state, and language, while the action to-
+kens are generated as a suﬀix [35]. For example, memory
+reads can be represented as tokens that the action expert at-
+tends to together with the observation tokens. Generation
+still starts from Gaussian noise, and training uses the same
+flow-matching objective (Eq. (3)). We refer to this baseline
+design as memory-conditioned FM.
+3.2. When Memory Goes Unused
+The interpolant shortcut.
+Consider the perceptually
+aliased task in Fig. 2, where an early color cue disappears
+and five colored cubes appear at shuffled table locations. At
+the decision frame (k = 0), the current observation ot shows
+where the five cubes sit, while only memory mt can spec-
+ify which color was cued. During flow-matching training,
+however, the velocity field vθ also receives the interpolant
+xτ = (1−τ)a⋆
+t +τϵ (Eq. (2)), which reveals evidence about
+the demonstrated action a⋆
+t whenever τ < 1. As shown at
+the top of Fig. 2, xτ alone separates the five target modes
+across most noise levels, predicting the chosen cube with
+3
+
+
+[PDF page 4]
+81 % accuracy at τ = 0.5 compared with 20 % uniform
+chance. The policy can therefore minimize LFM by follow-
+ing the hint in xτ rather than relying on the earlier cue in
+memory mt, a failure mode we call the interpolant shortcut.
+Thus, while flow matching excels at generating expressive
+continuous trajectories, the denoising objective can prevent
+memory from governing history-dependent decisions.
+Exponential decay of memory gain.
+To quantify mem-
+ory’s predictive benefit as noise decreases, we compare the
+minimum expected flow-matching loss with and without
+memory at each flow time τ (Eq. (3)). Let R0(τ) and Rm(τ)
+denote these Bayes-optimal velocity risks [26] without and
+with memory mt. Their difference defines the memory gain:
+G(τ) = R0(τ) −Rm(τ) = 1
+τ 2 E∥µm −µ0∥2
+F ,
+(4)
+where µ0 = E[a⋆
+t | xτ, ot] and µm = E[a⋆
+t | xτ, ot, mt] are
+the optimal action estimates without and with memory. In
+words, memory helps only when mt shifts the expected ac-
+tion beyond what xτ and ot already reveal. To track how this
+gap varies with τ, consider two equally likely target chunks
+a+, a−(e.g., reaching for two cubes) under the same obser-
+vation ot, so that only memory tells them apart. While mem-
+ory identifies the target (µm = a⋆
+t ), µ0 can infer the choice
+only from xτ, which forms two Gaussian clouds of width τ
+around (1 −τ)a± that separate and tighten as τ decreases
+(top of Fig. 2). Bounding E∥µm−µ0∥2
+F by the squared error
+of a nearest-mode predictor on xτ and applying a Gaussian
+tail bound gives (full derivation in Sec. D):
+G(τ)
+G(1) ≤2
+τ 2 exp
+
+−(1 −τ)2∥a+ −a−∥2
+F
+8τ 2
+
+,
+(5)
+where G(1) is the memory gain at pure noise. When the two
+chunks are well separated (large ∥a+−a−∥F ), the exponen-
+tial factor overwhelms 1/τ 2 at moderate noise, so memory’s
+predictive benefit does not fade gradually across noise levels
+but drops sharply outside the high-noise range.
+Narrow decision window.
+The current observation can
+also reveal a history-dependent choice once the robot begins
+acting on that choice. As the arm approaches a cube, its con-
+figuration indicates which cube the demonstrator selected,
+allowing the policy to predict the remaining movement with-
+out retrieving the earlier cue. On the right of Fig. 2, a linear
+probe on features of current images and robot state identi-
+fies the selected cube at chance level (20 %) at cube appear-
+ance (k = 0), but reaches 97 % accuracy just two frames
+later (k = 2). Predicting the continuation of an ongoing
+movement may therefore rely less on memory than deciding
+which movement to initiate. Consequently, the estimated
+memory gain G in Fig. 2 concentrates within a narrow deci-
+sion window near the decision frame and at high noise (see
+Sec. H for detailed analysis). Because most training updates
+fall outside this window, the action expert can lower its loss
+from ot and xτ alone, leaving memory conditioning prone
+to collapse analogous to posterior collapse [10, 18].
+4. T4CT – Test-Time Training to Act
+We introduce T4CT, a VLA model that learns to act with
+test-time associative memory. Given the current observation
+ot and past observations encoded in fast weights St−1, the
+policy retrieves historical context to predict an action chunk
+at. We train the policy to use this memory through action
+prediction without access to the target-revealing interpolant.
+We first describe the memory representation (Sec. 4.1), then
+introduce direct action-readout supervision (Sec. 4.2), and
+finally describe memory-initialized flow (Sec. 4.3).
+4.1. Test-Time Regression
+In test-time regression [37, 40], an associative memory
+stores history by fitting a regressor from keys to values on-
+line within an episode, and retrieves stored information by
+evaluating that regressor on queries. Following this prin-
+ciple, we maintain an episode-specific fast-weight matrix
+St ∈Rd×d as a linear memory map at each of L VLM layers
+(Fig. 3a), reset at the start of every episode. At policy call
+t, learned projections map the visual features of ot into keys
+Kt, values Vt, a diagonal token-weighting matrix Λt, and
+a retention gate γt ∈( 1
+2, 1). Omitting the layer index, we
+update the fast weights through regularized weighted least-
+squares regression [37, 40, 47]:
+St = arg min
+S
+∥KtS −Vt∥2
+Λt + ∥S −γtSt−1∥2
+F .
+(6)
+The first term fits new key–value associations weighted per
+token by Λt, while the second term penalizes deviations
+from the decayed state γtSt−1 to balance acquisition and re-
+tention [3]. Following Longhorn’s proximal online regres-
+sion formulation [30, 40], Eq. (6) yields the exact update
+St = U(St−1, ot) through one linear solve per layer dur-
+ing both training and deployment. Before writing ot into
+memory, the policy first reads from St−1 so that retrieval
+reflects strictly past observations o1:t−1 (Fig. 3b). Because
+what must be recalled in non-Markovian manipulation de-
+pends on the current scene, learned query tokens first at-
+tend to the current visual keys Kt to form scene-conditioned
+queries Qt(ot), which read the memory map as Qt(ot)St−1.
+The retrieved features then cross-attend to the visual tokens
+of ot, aligning the recalled past cue with the objects currently
+visible in the scene to form mt.
+4.2. Learning to Act via Deterministic Readout
+Outer-loop action supervision teaches memory which his-
+torical cues matter for the current decision. To supervise
+both memory reads and earlier writes, we backpropagate ac-
+tion losses across consecutive episode calls using truncated
+4
+
+
+[PDF page 5]
+Figure 3. Overview of T4CT. (a) Test-time associative memory. Features of the current frame ot from L VLM layers are projected into
+keys Kt and values Vt, which update the fast weights St−1 →St by closed-form key–value regression. (b) Context-conditioned readout.
+Queries Qt(ot) read St−1 to retrieve memory features mt, and a decoder Dψ predicts an action chunk ˆat. The readout loss Lreadout (dashed
+arrows) trains both the write and the read. (c) Memory-initialized flow. The flow starts from x1 = sg(ˆat) + σϵ instead of Gaussian noise,
+and the action expert refines the recalled choice into the action chunk at.
+backpropagation through time (TBPTT). In flow matching,
+however, the interpolant is ideally free of target information
+at τ = 1 and partially reveals the target whenever τ < 1
+(Sec. 3.2). Sampling τ more heavily near this endpoint may
+alleviate the leakage, but it shifts training away from the
+lower noise levels that the flow relies on for action refine-
+ment, which can compromise generation quality. Supervis-
+ing actions integrated from pure noise avoids the interpolant
+shortcut, but requires backpropagation through every inte-
+gration step of the ODE solver, which is costly and can yield
+unstable gradients [34].
+We therefore separate memory supervision from flow-
+based trajectory refinement.
+Specifically,
+we use a
+lightweight three-layer transformer decoder Dψ. Its learned
+action queries attend to the current observation tokens and
+retrieved memory mt to predict the demonstrated action
+chunk ˆat = Dψ(ot, mt), trained with:
+Lreadout = E
+
+
+Dψ(ot, mt) −a⋆
+t
+
+
+2
+F .
+(7)
+Minimizing Eq. (7) estimates the conditional mean E[a⋆
+t |
+ot, mt], which determines the optimal flow velocity of
+Eq. (3) at τ = 1. The readout objective thus retains the
+memory gain G(1) on decision frames without the target-
+revealing interpolant. As the decoder requires no ODE inte-
+gration, TBPTT trains the memory and the readout decoder
+jointly across calls without backpropagation through the in-
+tegration steps.
+4.3. Memory-Initialized Flow (MIF)
+While ˆat predicts the history-dependent action mode, a de-
+terministic point estimate may not capture fine-grained vari-
+ations in contact motion and grasp timing [6, 16]. Memory-
+Initialized Flow (MIF) therefore centers the flow source dis-
+tribution on ˆat rather than using standard Gaussian noise
+N(0, I) (Fig. 3c). Using a noise scale σ > 0 (σ = 0.1 in
+our experiments), we define the source sample x1 and train-
+ing interpolant xτ as:
+x1 = sg(ˆat) + σϵ,
+ϵ ∼N(0, I),
+xτ = (1 −τ)a⋆
+t + τx1.
+(8)
+We train the velocity field vθ with:
+Lflow = E
+h
+∥vθ(xτ, τ; ot, sg(mt)) −(x1 −a⋆
+t )∥2
+F
+i
+. (9)
+The total training objective is Ltotal = Lreadout + Lflow. At
+inference, we sample x1 = ˆat + σϵ and integrate vθ from
+τ = 1 to 0. This formulation pairs readout-supervised mode
+selection with flow-based trajectory refinement. Because
+Lreadout trains ˆat without the interpolant shortcut, starting
+near ˆat anchors mode selection. The flow expert can then
+refine continuous motion around that prediction. Detaching
+ˆat and mt blocks direct flow-loss gradients into the read-
+out and memory branches. This prevents the flow objective
+from directly adjusting the source center to simplify the ve-
+locity target x1 −a⋆
+t .
+Initializing the flow at ˆat also reduces the expected trans-
+port distance compared to a zero-mean Gaussian source.
+Because ϵ is independent of both ˆat and a⋆
+t , the expected
+squared coupling cost satisfies:
+E∥x1 −a⋆
+t ∥2
+F = Lreadout + Hdaσ2,
+(10)
+where Hda is the action-chunk dimension. For a fixed σ,
+the conditional mean E[a⋆
+t | ot, mt] minimizes this coupling
+cost over all source centers conditioned on (ot, mt). This is
+precisely the quantity estimated by Lreadout (Sec. 4.2). This
+cost, in turn, upper-bounds the squared 2-Wasserstein dis-
+tance between source and target, as well as the irreducible
+velocity risk of the flow [1, 26] (Sec. E.1).
+Minimizing
+Lreadout therefore directly lowers this bound. Empirically,
+5
+
+
+[PDF page 6]
+readout initialization also keeps success above a Gaussian
+source at every number of integration steps we evaluate, and
+with two steps it already exceeds the Gaussian source with
+ten (Fig. 6b).
+5. Experimental Results
+We evaluate T4CT across two simulation benchmarks and
+three real-world bimanual manipulation tasks. Our experi-
+ments examine (1) closed-loop task success across diverse
+memory demands, (2) whether generated actions respond to
+stored cues under counterfactual memory interventions, and
+(3) ablation studies.
+5.1. Experimental Setup
+Simulation benchmarks.
+We evaluate on MIKASA-
+Robo-VLA [11, 12] and RMBench [9]. On MIKASA-Robo-
+VLA, we train a policy across five tasks with 250 demon-
+strations per task and evaluate 50 episodes per task, span-
+ning visual cue recall (RememberColor5 [RC5], Remember-
+ShapeAndColor3x3 [RSC]), spatial memory (ShellGame-
+Push [SGP], TakeItBack [TIB]), and motion tracking (In-
+terceptMedium [IM]). On RMBench, we train one policy
+per task from 50 demonstrations and evaluate 50 episodes
+across nine bimanual tasks: five M(1) tasks requiring recall
+of a single earlier observation and four M(n) tasks requiring
+state accumulation across interactions.
+Real-world setup.
+We evaluate three bimanual tasks on an
+AgileX Cobot Magic platform as shown in Fig. 4: (1) Re-
+store the Layout, where a red and a blue cube are placed
+on two of four slots (chance 1/12) before being moved to
+the center, and the two arms must return each cube to its
+original slot; (2) Press by Hidden Digits, where two dig-
+its in {1, 2, 3} are briefly shown and covered (chance 1/9),
+and each arm must press its button the indicated number of
+times; and (3) Recall the Hidden Color, where a cue cube is
+shown and then hidden under a cup, and the corresponding
+arm must pick the same-colored cube among four rearranged
+cubes (chance 1/4).
+Baselines.
+We compare against three families of memory-
+augmented policies, alongside memory-free VLAs [5, 27,
+48]. These include explicit frame- or token-bank policies [8,
+35, 36, 43], recurrent memory models [13–15, 23, 39], and
+test-time associative-memory policies [33, 47]. Published
+baseline results are taken from the benchmark reports [9, 11]
+and the original papers [13, 14, 23, 33, 39, 43, 47]. For con-
+trolled analysis, we also evaluate memory-conditioned FM
+(Sec. 3.1), which shares our π0.5 backbone and fast-weight
+memory but supplies retrieved reads as additional prefix to-
+kens under flow matching alone.
+Implementation details.
+We instantiate T4CT on the pre-
+trained π0.5, adding a fast-weight memory to each of L
+Table 1.
+MIKASA-Robo-VLA. Success (%) on five training
+tasks [13]. Shading marks the best, second-best, and third-best val-
+ues of each column.
+Memory
+Method
+VLM
+Act. RC5 RSC SGP TIB IM Avg.
+None
+OpenVLA-OFT [27]
+Prism. Reg.
+4
+3
+83
+83 36 41.8
+Frame bank DT [8]
+–
+Reg.
+7
+6
+62
+8 56 27.8
+Recurrent
+RATE [15]
+–
+Reg.
+13
+8
+78
+42 32 34.6
+ELMUR [14]
+–
+Reg.
+19
+19
+87
+78 64 53.4
+µVLA [13]
+Prism. Reg.
+93
+86
+95
+99 47 84.0
+None
+π0.5 [5]
+PaliG. FM
+10
+14
+26
+88 44 36.4
+Frame bank π0.5 + MemoryVLA [35]
+PaliG. FM
+19
+6
+74
+92 46 47.4
+Recurrent
+π0.5 + µVLA [13]
+PaliG. FM
+24
+16
+55
+84 39 43.6
+Associative MemBodied [33]
+PaliG. FM
+23
+13
+79
+92 50 51.4
+T4CT (ours)
+PaliG. FM
+96
+84
+98
+98 52 85.6
+Table 2. RMBench. Success (%) on nine tasks [9]. M(1) tasks
+need one past observation and M(n) tasks several, and the averages
+cover each group and all nine tasks.
+M(1)
+M(n)
+Average
+Method
+Obs.
+Put back
+Rearr.
+Swap
+Swap T
+Batt.
+Rank.
+Cover
+Press
+M(1) M(n)
+All
+π0.5 [5]
+9 11 13 24 15 16
+6
+0
+0 14.4
+5.5 10.4
+X-VLA [48]
+9 18 13 16
+3 26
+1
+2
+0 11.8
+7.2
+9.8
+Mem-0 [9]
+4 90 89 67 14 28 18 68
+0 52.8 28.5 42.0
+MemER [36]
+7
+0 17 14
+7 27
+0
+6
+0
+9.0
+8.2
+8.7
+MemoryVLAOpenVLA [35]
+0 50 22 17
+9 25 12 40
+0 19.6 19.2 19.4
+MemoryVLAQwenOFT [35]
+2 81 53 76
+9 33 53 69
+0 44.2 38.8 41.8
+EventVLA [43]
+21 95 96 96 87 35 81 97
+3 79.0 54.0 67.9
+ChainVLA [23]
+11 96 93 74 40
+–
+–
+–
+– 62.8
+–
+–
+ReCAT [39]
+4 100 96 100 64 43 99 50
+6 72.8 49.5 62.4
+MemBodied [33]
+– 38 94 50
+– 38 20
+–
+–
+–
+–
+–
+DRAM [47]
+15 65 95 100 45 65 45 70 20 64.0 50.0 57.8
+T4CT (ours)
+30 100 100 96 82 62 82 84 70 81.6 74.5 78.4
+Gemma layers (L
+=
+18), each read by eight scene-
+conditioned queries, which adds about 0.5 % to the param-
+eter count.
+The VLM is fine-tuned with rank-16 LoRA,
+while the memory modules, the readout decoder, and the
+action expert are fully trained. Each policy is trained on a
+single NVIDIA H100 or H200 GPU with about 32 policy
+calls per training step. The policy takes 224 × 224 RGB
+frames together with the robot state and the instruction. At
+inference, the flow starts from the readout and runs ten in-
+tegration steps. On MIKASA-Robo-VLA, the policy uses
+two cameras, predicts chunks of 8 actions, and replans at
+every step following µVLA [13]. The readout loss is back-
+propagated through two consecutive calls. On RMBench, it
+uses three cameras, predicts chunks of 50 actions, and ex-
+ecutes up to 50 actions per call as in prior work [9, 33].
+Following MemBodied [33], the readout loss is backprop-
+agated through windows of 7 to 18 calls. Additional details
+are provided in Sec. C.
+5.2. Evaluation on Simulation Benchmarks
+MIKASA-Robo-VLA.
+As shown in Tab. 1, T4CT reaches
+85.6 % mean success, comparable to the regression-based
+6
+
+
+[PDF page 7]
+now: cubes moved off
+first layout
+now: digits covered
+digits shown first
+now: cue under the cup
+cue shown first
+0
+50
+100
+(1)
+(2)
+(3)
+4
+17
+75
+96
+0
+6
+22
+72
+20 25 25
+95
+(1) Restore the Layout
+“put the two cubes back
+where they were”
+(2) Press by Hidden Digits
+“press each button as many times
+as the number on its side”
+(3) Recall the Hidden Color
+“pick up the cube with the same
+color as the one shown first”
+success %
+EventVLA
+π0.5
+MemBodied
+T4CT
+chance
+Figure 4. Real-world tasks on a dual-arm AgileX robot. (Left) Restore the Layout, Press by Hidden Digits, and Recall the Hidden Color,
+each requiring a cue that is no longer visible when the robot acts. Insets show the cue presented at the start, the main views show the scene
+at decision time, and the quoted text is the language instruction. (Right) Success rate of each policy over 24, 18, and 20 trials, respectively.
+µVLA result (84.0 %) and above all flow-matching base-
+lines.
+The clearest separation occurs on RC5 and RSC,
+which require matching an earlier visual cue to objects after
+rearrangement. T4CT reaches 96 % and 84 % on these tasks,
+respectively, compared with at most 24 % and 16 % for the
+other flow-matching memory policies.
+RMBench.
+Across nine bimanual tasks, T4CT achieves
+78.4 % mean success, compared with 67.9 % for EventVLA,
+an explicit keyframe baseline (Tab. 2). The gap is larger on
+tasks requiring multi-step state accumulation: T4CT reaches
+74.5 % on M(n), compared with 54.0 % for EventVLA. On
+single-cue recall tasks M(1), the corresponding rates are
+81.6 % and 79.0 %.
+5.3. Real-World Manipulation
+We compare T4CT with memory-free π0.5, MemBod-
+ied [33], and EventVLA [43] on three bimanual Ag-
+ileX tasks (Fig. 4).
+T4CT improves success across the
+tasks, while memory-free π0.5 and MemBodied remain near
+chance.
+EventVLA performs well on layout restoration,
+where keyframes can preserve the return locations. In color
+recall, however, the policy must match the remembered cue
+to a shuffled location within the narrow decision window,
+showing a failure pattern similar to simulation. Pressing but-
+tons requires tracking completed presses to decide when to
+stop, but the baselines sometimes press the wrong number
+of times or continue pressing without stopping. Protocols
+and OOD robustness tests are provided in Sec. A.1.
+5.4. Does Memory Guide Action Selection?
+To locate where memory-conditioned policies fail, we trace
+the cue on RC5 through three stages as illustrated in Fig. 5:
+stored fast weights, memory reads, and action selection.
+Cue
+retention
+and
+action
+selection.
+For
+memory-
+conditioned FM, linear probes recover the cued color from
+both the fast weights and the memory reads with 97 %
+accuracy (Fig. 5a, b). Yet only 39 % of its actions reach the
+cued cube (chance: 20 %), compared with 96 % for T4CT
+Figure 5.
+Memory-to-action analysis on RC5.
+We trace the
+cue from stored memory to action for memory-conditioned FM
+and T4CT. Each point represents a memory, colored by its cue
+and either original or swapped in from an episode with a different
+cue. Letters denote the five cube colors (Red, Lime, Blue, Yellow,
+Magenta). (a, b) Linear discriminant analysis (LDA) projections
+of the stored fast weights and the memory reads mt, respectively.
+Numbers report linear-probe accuracy for the cue color. (c) The
+cube that each memory’s actions reach. Colored lines mark actions
+aligned with the memory’s cue, and gray lines mark those that are
+not. Numbers report the fraction of aligned actions. (d) Fraction
+of actions whose target cube changes when either the noise or the
+memory is replaced.
+(Fig. 5c). The baseline thus stores and retrieves the cue, but
+fails to translate it into action selection.
+Counterfactual memory interventions.
+We next swap
+in a memory with a different cue while keeping the ob-
+servation and initial noise fixed.
+T4CT follows the sub-
+stituted cue in 95 % of actions, compared with 16 % for
+memory-conditioned FM (open markers in Fig. 5c). Re-
+sampling the noise instead changes the target cube in 56 %
+of actions for memory-conditioned FM, but in only 1 % for
+7
+
+
+[PDF page 8]
+Table 3. Component ablations on MIKASA-Robo-VLA. Suc-
+cess (%) at 30K steps on the same evaluation seeds. Each variant
+removes or changes one part of T4CT on the same backbone, data,
+and schedule. We evaluate 50 episodes.
+Method
+RC5 RSC SGP TIB IM Avg.
+T4CT (full)
+96
+84
+98
+98 52 85.6
+w/o associative memory
+16
+6
+34
+86 38 36.0
+w/o Lreadout
+20
+22
+90
+90 42 52.8
+w/o MIF
+96
+80
+98
+90 40 80.8
+TBPTT over 1 call
+88
+36
+98
+90 36 69.6
+TBPTT over 4 calls
+92
+74 100
+96 46 81.6
+TBPTT over 8 calls
+94
+68
+96
+86 26 74.0
+Memory-conditioned FM
+8
+18
+98
+84 36 48.8
+T4CT (Fig. 5d). Conversely, resetting the fast weights be-
+fore each call lowers T4CT’s success from 85.6 % to 33.2 %
+on MIKASA-Robo-VLA and from 78.4 % to 1.3 % on RM-
+Bench (Sec. I.3), suggesting that manipulation relies on ac-
+cumulated memory.
+5.5. Ablation Studies
+Readout supervision.
+The w/o Lreadout variant removes
+the readout loss and the stop-gradient on the flow source.
+The flow-matching loss alone then trains both the read-
+out and memory.
+This variant reduces mean success on
+MIKASA-Robo-VLA from 85.6 % to 52.8 % (Tab. 3). As
+shown in Fig. 6a, we compare losses under original and
+wrong-cue memories on a Gaussian-source checkpoint at
+3K training steps, at cube appearance and the next two
+frames. The observation, target action, and noise are held
+fixed within each comparison. The flow-matching penalty
+concentrates at high noise and rapidly approaches zero over
+the next two frames as movement reveals the selected tar-
+get. The readout penalty also decreases, but remains posi-
+tive across these frames without receiving the interpolant.
+Backpropagation window.
+Because retrieval reads St−1
+before the current write, supervising the preceding mem-
+ory write requires backpropagation across at least two calls.
+Extending TBPTT from one to two calls raises mean suc-
+cess from 69.6 % to 85.6 % (Tab. 3). Four- and eight-call
+windows yield lower success despite propagating gradients
+through more memory writes.
+Flow refinement and initialization.
+On MIKASA-Robo-
+VLA, readout supervision with a Gaussian flow source al-
+ready reaches 80.8 % mean success. On RMBench, where
+longer action chunks are executed, flow refinement raises
+success from 30.9 % for direct readout execution to 78.4 %
+on the same checkpoints (Fig. 6b). Keeping all other com-
+ponents, including readout supervision, a variant trained
+from a Gaussian source reaches 35.3 % at ten integration
+steps. Readout initialization also maintains higher success
+with fewer flow steps (NFE), with particularly large gains
+on M(n) tasks requiring accumulated state. These results
+Figure 6. Readout supervision and flow initialization. (a) Loss
+penalty ∆L = Lwrong −Loriginal for a wrong-cue memory on
+early RC5 frames (3K training steps). Numbers report the read-
+out penalty and peak flow-matching penalty over τ. Bands show
+95 % confidence intervals across episode resamples. (b) RMBench
+success across flow steps (NFE) on M(1) and M(n) tasks, compar-
+ing MIF with an identical variant trained with a Gaussian source.
+suggest that initializing from the memory-informed read-
+out helps the flow preserve the intended action choice while
+refining its execution, yielding higher task success even at
+matched integration budgets.
+6. Discussion
+Conclusion.
+Efforts to equip VLA policies with episodic
+memory have largely focused on how to store and compress
+past observations. Our findings point to a complementary
+bottleneck: when memory is paired with a flow-matching
+decoder, a policy can retain episode context with high fi-
+delity yet fail to act on it, because the noisy action interpolant
+and ongoing robot motion already reveal the target outside
+a brief decision window. T4CT investigates and addresses
+this mismatch by separating cue-dependent mode commit-
+ment from continuous trajectory refinement. Supervising
+fast-weight associative memory through a direct action read-
+out compels the memory projections to resolve the intended
+action without the interpolant shortcut, while initializing the
+flow from that readout refines the recalled choice into pre-
+cise and continuous control.
+Limitations and future work.
+Our evaluation assumes
+static tabletop manipulation where task-relevant cues are
+unambiguously revealed early in the episode. Real-world
+deployment, however, often violates both assumptions: in
+mobile manipulation, camera viewpoints shift continuously
+across rooms, and relevant cues may be partial, noisy, or
+absent without active exploration. Under such conditions,
+maintaining a single point estimate can be brittle when past
+evidence remains uncertain.
+Extending memory to mo-
+bile manipulation through uncertainty-aware memory up-
+dates [7] and active information gathering is an important
+direction for future work.
+8
+
+
+[PDF page 9]
+LLM Usage Statement
+We used Claude (Anthropic) and Codex (OpenAI) to assist
+with manuscript refinement, experimental design, and im-
+plementation. All content was reviewed and verified by the
+authors, who take full responsibility for the submitted work.
+Acknowledgement
+This work was supported by Institute of Information & com-
+munications Technology Planning & Evaluation (IITP, AI
+Computing Support Project for R&D) grant funded by the
+Korea government(MSIT) (High-Performance Research AI
+Computing Infrastructure Support at the 2 PFLOPS Scale,
+RS-2026-25505492).
+References
+[1] Michael S. Albergo, Mark Goldstein, Nicholas M. Boﬀi, Ra-
+jesh Ranganath, and Eric Vanden-Eijnden. Stochastic inter-
+polants with data-dependent couplings. In International Con-
+ference on Machine Learning, 2024. 5, 18
+[2] Ali Behrouz, Peilin Zhong, and Vahab Mirrokni.
+Titans:
+Learning to memorize at test time. In Advances in Neural
+Information Processing Systems, 2025. 2
+[3] Ali Behrouz, Meisam Razaviyayn, Peilin Zhong, and Vahab
+Mirrokni.
+It’s all connected: A journey through test-time
+memorization, attentional bias, retention, and online opti-
+mization. In International Conference on Learning Repre-
+sentations, 2026. 2, 4
+[4] Giulio Biroli, Tony Bonnaire, Valentin de Bortoli, and Marc
+Mézard. Dynamical regimes of diffusion models. Nature
+Communications, 15:9957, 2024. 17
+[5] Kevin Black, Noah Brown, James Darpinian, Karan Dha-
+balia, Danny Driess, Adnan Esmail, Michael Robert Equi,
+Chelsea Finn, Niccolo Fusai, Manuel Y. Galliker, et al. π0.5:
+a vision-language-action model with open-world generaliza-
+tion. In Conference on Robot Learning, pages 17–40, 2025.
+1, 3, 6, 14, 15
+[6] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, Lachy Groom,
+Karol Hausman, Brian Ichter, et al. π0: A vision-language-
+action flow model for general robot control. In Robotics: Sci-
+ence and Systems, 2025. 1, 3, 5
+[7] Ngoc Bui, Tinglin Huang, and Rex Ying.
+Kalman delta
+networks: Uncertainty-aware associative memory.
+arXiv
+preprint arXiv:2609.07816, 2026. 8
+[8] Lili Chen, Kevin Lu, Aravind Rajeswaran, Kimin Lee, Aditya
+Grover, Michael Laskin, Pieter Abbeel, Aravind Srinivas,
+and Igor Mordatch.
+Decision transformer: Reinforcement
+learning via sequence modeling. In Advances in Neural In-
+formation Processing Systems, 2021. 6, 14
+[9] Tianxing Chen, Yuran Wang, Mingleyang Li, Yan Qin, Hao
+Shi, Zixuan Li, Yifan Hu, Yingsheng Zhang, Kaixuan Wang,
+Yue Chen, Hongcheng Wang, Junjie Wang, Tianhang Yang,
+Renjing Xu, Ruihai Wu, Yao Mu, Yaodong Yang, Hao Dong,
+and Ping Luo. RMBench: Memory-dependent robotic ma-
+nipulation benchmark with insights into policy design. arXiv
+preprint arXiv:2603.01229, 2026. 1, 2, 6, 12, 14
+[10] Xi Chen, Diederik P. Kingma, Tim Salimans, Yan Duan, Pra-
+fulla Dhariwal, John Schulman, Ilya Sutskever, and Pieter
+Abbeel. Variational lossy autoencoder. In International Con-
+ference on Learning Representations, 2017. 4
+[11] Egor Cherepanov, Nikita Kachaev, Alexey K. Kovalev, and
+Aleksandr I. Panov. Memory, benchmark & robots: A bench-
+mark for solving complex tasks with reinforcement learning.
+In International Conference on Learning Representations,
+2026. 6, 12
+[12] Egor Cherepanov, Nikita Kachaev, Aleksandr I. Panov, and
+Alexey K. Kovalev.
+MIKASA-Robo-VLA: Benchmark-
+ing memory in VLA models for long-horizon manipulation.
+arXiv preprint arXiv:2610.00604, 2026. 1, 2, 6, 12
+[13] Egor Cherepanov, Nikita Kachaev, Daniil Zelezetsky, Ay-
+dar Bulatov, Artem Pshenitsyn, Yuri Kuratov, Alexey Skryn-
+nik, Aleksandr I. Panov, and Alexey K. Kovalev.
+µVLA:
+On recurrent memory for partially observable manipulation
+in VLA models. arXiv preprint arXiv:2606.12497, 2026. 1,
+2, 6, 12, 15
+[14] Egor Cherepanov, Alexey K. Kovalev, and Aleksandr I.
+Panov. ELMUR: External layer memory with update/rewrite
+for long-horizon RL problems. In International Conference
+on Learning Representations, 2026. 6, 15
+[15] Egor Cherepanov, Alexey Staroverov, Alexey Kovalev, and
+Aleksandr Panov. Recurrent action transformer with mem-
+ory. In International Conference on Learning Representa-
+tions, 2026. 2, 6, 15
+[16] Cheng Chi, Siyuan Feng, Yilun Du, Zhenjia Xu, Eric
+Cousineau, Benjamin Burchfiel, and Shuran Song. Diffusion
+policy: Visuomotor policy learning via action diffusion. In
+Robotics: Science and Systems, 2023. 5
+[17] Pim de Haan, Dinesh Jayaraman, and Sergey Levine. Causal
+confusion in imitation learning. In Advances in Neural Infor-
+mation Processing Systems, 2019. 3
+[18] Zibin Dong, Yicheng Liu, Yinchuan Li, Hang Zhao, and
+Jianye Hao. Conditioning matters: Training diffusion poli-
+cies is faster than you think. In Advances in Neural Informa-
+tion Processing Systems, 2025. 3, 4
+[19] Haoquan Fang, Markus Grotz, Wilbert Pumacay, Yi Ru
+Wang, Dieter Fox, Ranjay Krishna, and Jiafei Duan.
+SAM2Act: Integrating visual foundation model with a mem-
+ory architecture for robotic manipulation. In International
+Conference on Machine Learning, 2025. 2
+[20] Yusen Feng, Bingchen Han, Jiangran Lyu, Kai Liu, Yixin
+Zheng, Yuxuan Wan, Weiheng Liu, Sun Han, Ruiqin Li, Yu-
+long Zhang, Fangfu Liu, Xuesong Shi, Yizhou Wang, Libin
+Liu, Zhizheng Zhang, and He Wang. WAM-TTT: Steering
+world-action models by watching human play at test time. In
+Conference on Robot Learning, 2026. 2
+[21] Robert Geirhos, Jörn-Henrik Jacobsen, Claudio Michaelis,
+Richard Zemel, Wieland Brendel, Matthias Bethge, and Fe-
+lix A. Wichmann. Shortcut learning in deep neural networks.
+Nature Machine Intelligence, 2(11):665–673, 2020. 3
+[22] Albert Gu and Tri Dao. Mamba: Linear-time sequence mod-
+eling with selective state spaces. In Conference on Language
+Modeling, 2024. 2
+9
+
+
+[PDF page 10]
+[23] Yuzhi Huang, Weijue Bu, Ziyi Xiong, Jie Wu, Fanding
+Huang, Jingyan Jiang, and Zhi Wang. ChainVLA: Chain-
+ing vision-language-action queries through a unified execu-
+tion state for long-horizon manipulation.
+arXiv preprint
+arXiv:2608.02326, 2026. 6, 15
+[24] Yunfan Jiang, Yevgen Chebotar, Ruijie Zheng, Fengyuan Hu,
+Yunhao Ge, Jimmy Wu, Tianyuan Dai, Scott Reed, Li Fei-
+Fei, Yuke Zhu, and Linxi Fan. RoboTTT: Context scaling for
+robot policies. In Conference on Robot Learning, 2026. 2
+[25] Haian Jin,
+Rundi Wu,
+Tianyuan Zhang,
+Ruiqi Gao,
+Jonathan T. Barron, Noah Snavely, and Aleksander Holynski.
+ZipMap: Linear-time stateful 3D reconstruction via test-time
+training. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, 2026. 2
+[26] Sinjae Kang, Chanyoung Kim, Kaixin Wang, Li Zhao, and
+Kimin Lee. WarmPrior: Straightening flow-matching poli-
+cies with temporal priors. arXiv preprint arXiv:2605.13959,
+2026. 4, 5, 17
+[27] Moo Jin Kim, Chelsea Finn, and Percy Liang. Fine-tuning
+vision-language-action models: Optimizing speed and suc-
+cess. In Robotics: Science and Systems, 2025. 6, 14
+[28] Myungkyu Koo, Daewon Choi, Taeyoung Kim, Kyungmin
+Lee, Changyeon Kim, Younggyo Seo, and Jinwoo Shin.
+HAMLET: Switch your vision-language-action model into a
+history-aware policy. In International Conference on Learn-
+ing Representations, 2026. 2
+[29] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxi-
+milian Nickel, and Matt Le. Flow matching for generative
+modeling. In International Conference on Learning Repre-
+sentations, 2023. 2, 3, 18
+[30] Bo Liu, Rui Wang, Lemeng Wu, Yihao Feng, Peter Stone, and
+Qiang Liu. Longhorn: State space models are amortized on-
+line learners. In International Conference on Learning Rep-
+resentations, 2025. 4
+[31] Yize Liu, Huang Huang, Yining Hong, Zijian Du, Zhi Cao, Li
+Fei-Fei, and Jiajun Wu. T2Mem: Learning test-time memory
+for robotics. arXiv preprint arXiv:2609.36720, 2026. 2
+[32] Max Sobol Mark, Jacky Liang, Maria Attarian, Chuyuan Fu,
+Debidatta Dwibedi, Dhruv Shah, and Aviral Kumar. BPP:
+Long-context robot imitation learning by focusing on key his-
+tory frames. arXiv preprint arXiv:2602.15010, 2026. 2
+[33] Tej Deep Pala, Navonil Majumder, Bryce Goh, Raphael Yee,
+Jianfei Yang, Liming Chen, and Soujanya Poria.
+Mem-
+Bodied: Recurrent associative memory for vision-language-
+action models. arXiv preprint arXiv:2609.28256, 2026. 2, 6,
+7, 12, 14, 15
+[34] Seohong Park, Qiyang Li, and Sergey Levine.
+Flow q-
+learning. In International Conference on Machine Learning,
+2025. 5
+[35] Hao Shi, Bin Xie, Yingfei Liu, Lin Sun, Fengrong Liu, Tian-
+cai Wang, Erjin Zhou, Haoqiang Fan, Xiangyu Zhang, and
+Gao Huang.
+MemoryVLA: Perceptual-cognitive memory
+in vision-language-action models for robotic manipulation.
+In International Conference on Learning Representations,
+2026. 1, 2, 3, 6, 14
+[36] Ajay Sridhar, Jennifer Pan, Satvik Sharma, and Chelsea Finn.
+Scaling up memory for robotic control via experience re-
+trieval. In International Conference on Learning Represen-
+tations, 2026. 1, 2, 6, 14
+[37] Yu Sun, Xinhao Li, Karan Dalal, Jiarui Xu, Arjun Vikram,
+Genghan Zhang, Yann Dubois, Xinlei Chen, Xiaolong Wang,
+Sanmi Koyejo, Tatsunori Hashimoto, and Carlos Guestrin.
+Learning to (learn at test time): RNNs with expressive hid-
+den states. In International Conference on Machine Learn-
+ing, pages 57503–57522, 2025. 2, 3, 4
+[38] Marcel Torne Villasevil, Andy Tang, Yuejiang Liu, and
+Chelsea Finn. Learning long-context diffusion policies via
+past-token prediction.
+In Conference on Robot Learning,
+pages 1744–1755, 2025. 3
+[39] Pankhuri Vanjani, Mostafa Hatab, Can Mizrakli, Vaisakh
+Shaj, Zhuoyue Li, Moritz Reuss, and Rudolf Lioutikov.
+ReCAT: Remember, count, and time:
+Structured recur-
+rent memory for robot manipulation.
+arXiv preprint
+arXiv:2609.35200, 2026. 6, 15
+[40] Ke Alexander Wang, Jiaxin Shi, and Emily B. Fox.
+Test-
+time regression: A unifying framework for designing se-
+quence models with associative memory.
+arXiv preprint
+arXiv:2501.12352, 2025. 2, 3, 4
+[41] Chuan Wen, Jierui Lin, Trevor Darrell, Dinesh Jayaraman,
+and Yang Gao. Fighting copycat agents in behavioral cloning
+from observation histories. In Advances in Neural Informa-
+tion Processing Systems, 2020. 3
+[42] Steven D. Whitehead and Dana H. Ballard. Learning to per-
+ceive and act by trial and error. Machine Learning, 7(1):45–
+83, 1991. 3
+[43] Ganlin Yang, Zhangzheng Tu, Yuqiang Yang, Sitong Mao,
+Junyi Dong, Tianxing Chen, Jiaqi Peng, Jing Xiong, Jiafei
+Cao, Jifeng Dai, Wengang Zhou, Yao Mu, and Tai Wang.
+EventVLA: Event-driven visual evidence memory for long-
+horizon vision-language-action policies. In Conference on
+Robot Learning, 2026. 2, 6, 7, 14
+[44] Songlin Yang, Bailin Wang, Yikang Shen, Rameswar Panda,
+and Yoon Kim.
+Gated linear attention transformers with
+hardware-eﬀicient training. In Proceedings of the 41st In-
+ternational Conference on Machine Learning, pages 56501–
+56523, 2024. 2
+[45] Songlin Yang, Jan Kautz, and Ali Hatamizadeh. Gated delta
+networks: Improving Mamba2 with delta rule. In Interna-
+tional Conference on Learning Representations, 2025. 2
+[46] Tianyuan Zhang, Sai Bi, Yicong Hong, Kai Zhang, Fujun
+Luan, Songlin Yang, Kalyan Sunkavalli, William T. Free-
+man, and Hao Tan. Test-time training done right. In Interna-
+tional Conference on Learning Representations, 2026. 2
+[47] Xinyu Zhao, Yixiang Shan, Tao Yang, Runyu Lei, Yiming
+Zhao, Jiaxin Fan, Zongbao Feng, and Peng Jia.
+DRAM:
+Delta-rule recurrent associative memory for robot manipu-
+lation policies. arXiv preprint arXiv:2609.32453, 2026. 2, 4,
+6, 15
+[48] Jinliang Zheng, Jianxiong Li, Zhihao Wang, Dongxiu Liu,
+Xirui Kang, Yuchun Feng, Yinan Zheng, Jiayin Zou, Yilun
+Chen, Jia Zeng, Tai Wang, Ya-Qin Zhang, Jingjing Liu, and
+Xianyuan Zhan. X-VLA: Soft-prompted transformer as scal-
+able cross-embodiment vision-language-action model. In In-
+ternational Conference on Learning Representations, 2026.
+6, 14
+10
+
+
+[PDF page 11]
+[49] Yulin Zhou, Yuankai Lin, Fanzhe Peng, Jiahui Chen, Kaiji
+Huang, Hua Yang, and Zhouping Yin.
+MTIL: Encod-
+ing full history with Mamba for temporal imitation learn-
+ing. IEEE Robotics and Automation Letters, 10(11):11761–
+11767, 2025. 2
+11
+
+
+[PDF page 12]
+T4CT: Learning to Act from Test-Time Associative Memory
+Supplementary Material
+This supplementary material first specifies the experimen-
+tal setup, namely the benchmarks and evaluation protocol
+(Sec. A), the baselines (Sec. B), and the implementation of
+T4CT (Sec. C). We then derive the memory gain of Sec. 3.2
+(Sec. D) and the coupling-cost bound of Sec. 4.3 (Sec. E).
+The remaining sections provide the analyses behind Secs. 3,
+5.4 and 5.5, covering a toy model of the interpolant shortcut
+(Sec. F), its measurement on RC5 (Sec. G), what the current
+observation reveals (Sec. H), and how trained policies use
+memory (Sec. I).
+A. Benchmarks and Evaluation Protocol
+MIKASA-Robo-VLA.
+MIKASA-Robo-VLA
+[11,
+12]
+poses tabletop tasks for a Franka arm in which the informa-
+tion needed for success is visible only early in the episode
+(Tab. S1). We train a policy on the five tasks selected by
+µVLA [13] from 250 demonstrations per task, with a fixed
+top camera and a wrist camera, the 7-D robot state, and 7-D
+actions (i.e., a 6-D end-effector pose delta and a gripper
+command). Episodes end after 25 steps on RC5 and RSC,
+30 steps on SGP, and 60 steps on TIB and IM. Each policy
+is evaluated on the same 50 environment seeds per task.
+RMBench.
+RMBench [9] poses bimanual tasks in simu-
+lation whose next movement depends on earlier observa-
+tions or on the outcomes of earlier trials. Following prior
+work [9, 33], we train one policy per task from its 50 demon-
+strations, with a head camera and two wrist cameras, resized
+with padding to 224 × 224, and the 14-D joint state of both
+arms. We evaluate our policy on 50 episodes for each task.
+All tasks use the same observation-driven memory, action-
+readout supervision, and flow-refinement procedure, with
+the training settings listed in Tab. S3.
+A.1. Real-World Tasks
+Setup.
+The real-world experiments (Fig. 4) use an AgileX
+Cobot Magic robot with two Piper arms, a front camera, and
+two wrist cameras. All demonstrations are collected by tele-
+operation. The four policies in Tab. S2 are trained under the
+same conditions. Each starts from the same pretrained π0.5
+checkpoint, is trained on the same demonstrations of each
+task, takes the three camera images, the 14-D joint state, and
+the instruction as input, and predicts chunks of 50 actions.
+T4CT and π0.5 are trained with the RMBench settings of
+Tab. S3, and MemBodied and EventVLA add their memory
+to π0.5 as described in their papers.
+Tasks.
+Figure S1 shows one episode of each of the three
+tasks, one per row, seen from a camera beside the robot. In
+Restore the Layout (row 1), a red and a blue cube are placed
+on two of four identical taped slots (12 layouts, chance
+1/12). A hand then moves both cubes to the middle of the
+table, and the left arm must return the red cube and the right
+arm the blue cube, given only the instruction “put the two
+cubes back where they were”. We record 96 demonstrations,
+eight per layout. In Press by Hidden Digits (row 2), two
+digits from 1 to 3 are shown on a whiteboard for about two
+seconds before a hand covers them (9 combinations, chance
+1/9). The left arm then presses the left button as many times
+as the left digit, and the right arm presses the right button as
+many times as the right digit, so the policy must retain both
+the digits and the number of presses so far. We record 45
+demonstrations, five per combination. In Recall the Hidden
+Color (row 3), a cue cube is shown in the middle of the ta-
+ble and covered with a cup. Four cubes of different colors
+are then placed on the four slots in a new arrangement (24
+arrangements, chance 1/4), and the arm on the side of the
+matching cube picks it. We record 48 demonstrations.
+Evaluation.
+Table S2 reports the success rates plotted in
+Fig. 4. We run 24 trials for Restore the Layout (each layout
+twice), 18 trials for Press by Hidden Digits (each digit pair
+twice), and 20 trials for Recall the Hidden Color. A Restore
+trial succeeds when both cubes return to their original slots,
+a Press trial when each arm presses its button the shown
+number of times, and a Recall trial when the arm reaches
+the cube of the cued color.
+Out-of-distribution trials.
+We also run T4CT under con-
+ditions that do not appear in the demonstrations, using the
+policies of Tab. S2 without further training. Each condition
+is run for a small number of trials, so we present them as
+qualitative examples rather than as success rates. Figure S2
+shows one successful trial for each of nine conditions. In
+Restore the Layout (row 1), the cubes are replaced by larger
+blocks or by cubes of other colors, or extra blocks occupy
+the free slots. In Press by Hidden Digits (row 2), the light
+is dimmed, unrelated objects are placed beside the buttons,
+or the digits are covered with a book. In Recall the Hidden
+Color (row 3), a toy hat covers the cue in place of the cup,
+unrelated objects are placed on the table, or the table is lit
+from the side. In each of these trials, the robot acts on what
+it was shown before the scene changed.
+12
+
+
+[PDF page 13]
+Table S1. Tasks and what each one requires the policy to remember. On MIKASA-Robo-VLA, the remembered item either keeps its
+place, must be found again by appearance after the scene changes (match), or is a motion. RMBench kinds follow the benchmark, with
+M(1) tasks requiring one past observation and M(n) tasks depending on the outcomes of several trials.
+Task
+Kind
+What the policy must carry forward
+MIKASA-Robo-VLA, one policy for five tasks
+ShellGamePush (SGP)
+place
+which of three cups covered the ball before the cups closed, to push that cup to the goal
+TakeItBack (TIB)
+place
+the cube’s initial region, to push it back there after it has been pushed to a goal
+RememberColor5 (RC5)
+match
+the color of a cue cube that disappears, to touch the cube of that color among five reshuffled
+cubes
+RememberShapeAndColor3x3 (RSC)
+match
+the shape and color of a cue object, to touch the matching one of nine objects that combine
+three shapes and three colors
+InterceptMedium (IM)
+motion
+the motion of a launched ball, to intercept it and push it into the goal
+RMBench, one policy per task
+Put back
+M(1)
+which of four mats held the block, to return it there after moving it to the center and pressing a
+button
+Rearrange
+M(1)
+which block started on a mat, to move it between the mats after the other block has filled the
+empty mat
+Swap
+M(1)
+the trays of two blocks, to swap them through a third tray one block at a time
+Swap T
+M(1)
+the positions and orientations of two T-shaped blocks, to swap their poses
+Observe
+M(1)
+the object on a shelf before a screen hides it, to pick its twin among five objects on the table
+Battery
+M(n)
+which battery orientations have already been tried, to find the one that turns the needle
+Ranking
+M(n)
+which arrangements of three cubes have failed, to keep rearranging and pressing the button
+until one succeeds
+Cover
+M(n)
+which lid covers which colored block, to uncover them in the order red, green, blue
+Press
+M(n)
+how many times each button has been pressed, to press the left and middle buttons as many
+times as the two numbers on the table and then confirm
+shown first
+after the cue is hidden
+(1) Restore
+the Layout
+(2) Press by
+Hidden Digits
+(3) Recall the
+Hidden Color
+layout shown
+1 cubes moved away
+2 pick red
+3 place red
+4 place blue
+digits 2 and 1 shown
+1 digits covered
+2 left, press 1 of 2
+3 left, press 2 of 2
+4 right, press 1 of 1
+cue shown
+1 cue covered
+2 reach
+3 grasp blue
+4 lift blue
+Figure S1. Episodes of the three real-world tasks. Each row shows one episode of a task. The leftmost frame shows the scene while the
+cue is visible, frame 1 shows the scene once the cue has been moved away or covered, and frames 2 to 4 show the robot acting. Frames
+come from a camera on a fixed stand beside the robot.
+Failure cases.
+Not every such trial succeeds, and Fig. S3
+shows two failed trials. In Restore the Layout, when the
+cubes start beside the taped slots instead of on them, the left
+arm places the red cube on a slot near its original position,
+and the right arm leaves the blue cube untouched. In Recall
+the Hidden Color under dim light, the arm grasps the purple
+cube next to the cued red one. Cube positions off the slots
+and dim light are not covered by the demonstrations, and
+we expect that handling them would require demonstrations
+with more varied placements and lighting.
+B. Baselines
+Memory-conditioned FM.
+This baseline follows the de-
+sign of Sec. 3.1, in which the reads of the test-time memory
+are given to the action expert as additional condition tokens
+13
+
+
+[PDF page 14]
+(1) Restore
+the Layout
+(2) Press by
+Hidden Digits
+(3) Recall the
+Hidden Color
+larger blocks
+shown
+cubes of other colors
+shown
+extra blocks on the free slots shown
+dim light
+shown
+objects beside the buttons
+shown
+a book as the cover
+shown
+a toy hat as the cover
+shown
+objects on the table
+shown
+light from the side
+shown
+Figure S2. Out-of-distribution trials on the real robot. Each frame shows a successful trial of T4CT under a condition absent from the
+demonstrations. The inset of each frame shows what was shown before it was hidden. Insets of the Press frames come from the robot’s
+front camera, and all other frames from the camera beside the robot.
+Table S2. Real-world success. Success rate (%) of each policy on
+the three tasks of Fig. S1, over 24, 18, and 20 trials, respectively.
+Method
+Restore
+Press
+Recall
+π0.5 [5]
+4.2
+0.0
+20.0
+MemBodied [33]
+16.7
+5.6
+25.0
+EventVLA [43]
+75.0
+22.2
+25.0
+T4CT
+95.8
+72.2
+95.0
+Restore, cubes beside the slots
+Recall, dim light
+shown
+shown
+Figure S3. Failed out-of-distribution trials. Two trials of T4CT
+that fail, shown as in Fig. S2.
+alongside the observation. It shares the backbone and the
+fast-weight memory of T4CT (Sec. C) and is trained from
+the same π0.5 checkpoint on the same data. Its memory is
+trained end to end through the flow-matching loss. It uses
+neither the readout loss nor the readout source of T4CT, and
+generates actions from Gaussian noise as in standard condi-
+tional flow matching.
+Compared methods.
+We briefly describe the methods
+compared in Tabs. 1 and 2, in the order of the memory fam-
+ilies of the tables. Among memory-free policies, π0.5 [5]
+pairs a PaliGemma vision-language model with a flow-
+matching action expert and acts on the current observation.
+OpenVLA-OFT [27] fine-tunes OpenVLA to regress action
+chunks in parallel. X-VLA [48] is a flow-matching trans-
+former policy that adapts to each embodiment through soft
+prompts.
+Among policies that store past frames or tokens, De-
+cision Transformer (DT) [8] predicts actions from a con-
+text window of past observations and actions.
+Memo-
+ryVLA [35] maintains a bank of perceptual and cogni-
+tive tokens and retrieves from it to condition action gen-
+eration.
+MemER [36] uses a high-level vision-language
+model to select the keyframes to keep and to instruct
+a low-level policy.
+Mem-0 [9] is the modular policy
+with explicit memory components introduced together with
+RMBench.
+EventVLA [43] records event-driven visual
+14
+
+
+[PDF page 15]
+keyframes across long horizons.
+Among recurrent policies, RATE [15] passes recurrent
+memory embeddings between consecutive context windows
+of a transformer. ELMUR [14] attaches an external memory
+to each transformer layer and updates it as the episode pro-
+ceeds. µVLA [13] carries recurrent memory tokens through
+a VLA from one step to the next. ChainVLA [23] chains
+successive policy queries through a unified execution state.
+ReCAT [39] uses a structured recurrent memory designed
+for remembering, counting, and timing.
+Among test-time associative-memory policies, Mem-
+Bodied [33] and DRAM [47] accumulate the episode history
+in a recurrent associative memory and condition action gen-
+eration on what is retrieved from it. In Tab. 1, π0.5 + Mem-
+oryVLA and π0.5 + µVLA denote the respective memory
+applied to π0.5.
+In Tab. 1, π0.5 and the three memory baselines built on
+it are trained by us from the same π0.5 checkpoint, on the
+same demonstrations, and for the same number of training
+steps as T4CT. The remaining rows of Tabs. 1 and 2 report
+published results, and dashes in Tab. 2 mark tasks that the
+original paper does not report.
+C. Implementation Details
+Backbone.
+T4CT starts from the pretrained π0.5 base
+checkpoint [5]. The VLM is adapted with rank-16 LoRA,
+while the memory modules, the readout decoder, and the
+action expert are fully trained.
+Memory.
+Each of the L Gemma layers carries one 256 ×
+256 fast weight, written once per call from the keys and val-
+ues of the visual tokens by Eq. (6). With Λt = diag(wt,i)
+and ∥X∥2
+Λ = tr(X⊤ΛX), the update has the closed form
+St = γtSt−1 + (I + K⊤
+t ΛtKt)−1K⊤
+t Λt (Vt −KtγtSt−1),
+(S1)
+which requires one linear solve per layer and call. Keys and
+values are normalized, and the token weights Λt and the re-
+tention γt are learned. Eight learned queries per layer read
+the previous state St−1 after attending to the keys of the
+current call. On RMBench, whose tasks depend on the or-
+der and number of earlier events, each stored key and value
+also carries a sinusoidal code of the call index, so that the
+memory records when an observation was written. A read
+thus returns the content together with the time at which it
+was written, and a second read retrieves what was written
+a learned number of calls after that time and adds it to the
+first.
+Readout decoder.
+The readout decoder Dψ has three lay-
+ers of width 256 with four heads. Its learned action queries
+attend to the visual tokens of the current frame, the state and
+Table S3. Training settings. Learning rates, in units of 10−4, are
+listed for the action expert, the memory, the readout decoder, and
+the LoRA adapters. Schedules decay by a cosine to 10 % of the
+peak rate.
+Setting
+MIKASA-Robo-VLA
+RMBench
+Cameras
+2
+3
+State and action size
+7
+14
+Chunk H
+8
+50
+Actions run per call
+1
+50
+Learning rates
+1, 1, 3, 1
+0.25, 1, 3, 1
+Weight decay, clip
+0.01, 1.0
+0.01, 1.0
+LoRA rank, α
+16, 16
+16, 16
+Read queries per layer
+8
+8
+Euler steps
+10
+10
+instruction tokens, and the memory tokens mt. A detached
+copy of mt also conditions the action expert (Eq. (9)).
+Training.
+A training sample is one policy call, made of
+the current observation ot, the memory St−1 read before
+this call’s write, and the demonstrated chunk a⋆
+t of H ac-
+tions. The source is x1 = sg(ˆat)+σϵ with σ = 0.1, and the
+flow time follows the shifted beta distribution of π0.5. The
+flow and readout losses have unit weight. On RMBench,
+an auxiliary classifier on the memory additionally predicts
+the movement-level instruction annotated in the demonstra-
+tions. The readout loss trains the memory and the read-
+out decoder and reaches earlier writes within each truncated
+window of consecutive calls, whereas the flow loss trains the
+expert and the VLM adapters, as the source and the memory
+tokens are detached.
+Execution.
+At each call, the policy reads St−1, forms
+the readout, integrates the flow from the readout-centered
+source with ten Euler steps, and then writes the current
+frame.
+All fast weights are reset at episode boundaries.
+At deployment, only the fast weights change, through the
+observation-only regression of Eq. (6).
+Hyperparameters.
+Table S3 lists the main training set-
+tings.
+All runs use AdamW, and images are resized to
+224×224 and augmented with random crops and color jitter.
+Ablation variants.
+The variants in Tab. 3 share the back-
+bone, data, training schedule, and evaluation episodes. W/o
+associative memory resets the fast weights before every call
+in both training and evaluation, whereas the memory reset
+of Sec. I.3 clears the memory of the full checkpoint only at
+evaluation. W/o Lreadout removes the readout loss and the
+stop-gradient on the source in Eq. (9), so that the flow loss
+trains the decoder and the memory. W/o MIF keeps readout
+supervision, but trains and executes the flow from N(0, I).
+15
+
+
+[PDF page 16]
+D. Memory and the Flow-Matching Loss
+This section quantifies how much a memory can lower the
+flow-matching loss. We first show that, at every flow time τ,
+the reduction equals how far the memory moves the best es-
+timate of the demonstrated action, which gives the memory
+gain G(τ) of Eq. (4). We then show that, when the mem-
+ory selects between two separated action chunks, this gain
+is confined to a narrow range of flow times near pure noise,
+which gives the bound of Eq. (5).
+Velocity prediction is action prediction.
+Let O, M, and
+A ∈Rn with n = Hda denote the observation, the retrieved
+memory, and the demonstrated action chunk, with E∥A∥2 <
+∞, and let ϵ ∼N(0, I) be independent of them. At flow
+time τ ∈(0, 1], the network receives the interpolant Xτ =
+(1−τ)A+τϵ and regresses the velocity U = ϵ−A. Because
+the interpolant is given, the noise can be eliminated, which
+leaves
+U = Xτ −A
+τ
+,
+(S2)
+where the action is the only unknown. A velocity prediction
+h therefore corresponds to an action estimate ˆa = Xτ −τh,
+and its squared error is ∥U −h∥2 = ∥A −ˆa∥2/τ 2. In other
+words, flow matching at time τ asks the network to recover
+the demonstrated action from a noisy copy of it, and weighs
+the error by 1/τ 2.
+The memory gain.
+The best estimate of the action in mean
+squared error is the posterior mean, so the smallest velocity
+risks without and with memory are
+R0(τ) = E∥A −µ0∥2
+τ 2
+,
+Rm(τ) = E∥A −µm∥2
+τ 2
+,
+(S3)
+with µ0 = E[A | Xτ, O] and µm = E[A | Xτ, O, M]. To
+compare them, we split the error of the memory-free esti-
+mate as A −µ0 = (A −µm) + (µm −µ0). The first part
+is what remains unknown even with the memory and has
+zero mean given (Xτ, O, M), whereas the second part is a
+function of (Xτ, O, M). The two parts are therefore uncor-
+related, their squared norms add, and
+G(τ) = R0(τ) −Rm(τ) = 1
+τ 2 E∥µm −µ0∥2 ≥0, (S4)
+which is Eq. (4). The identity makes no assumption on the
+action distribution or on the quality of the memory.
+Reading the identity.
+The memory lowers the loss only
+to the extent that it moves the estimate of the action, that is,
+only where µm differs from µ0. Two other inputs can pro-
+vide the same information. The current observation is one
+of them, and if what the memory indicates can already be
+read from O, then µm = µ0 and the gain is zero at every τ,
+which is the case examined in Sec. H. The interpolant is the
+other, and its effect depends on τ. At τ = 1 the interpolant
+is pure noise and carries no information on the action, so that
+G(1) = E
+
+
+E[A | O, M] −E[A | O]
+
+
+2
+(S5)
+is the full value of the memory for predicting the action from
+the scene. As τ decreases, Xτ becomes an increasingly ac-
+curate copy of A, and the memory-free estimate µ0 can read
+from it what the memory would have provided. Figure 2
+shows this gain measured on RC5, with the estimation de-
+scribed in Secs. G and H, and the next subsection bounds
+how quickly it vanishes.
+D.1. A Two-Mode Decision Window
+Consider the simplest decision that requires memory. Un-
+der the same observation, the demonstrated chunk is one of
+two distinct chunks a+ and a−with equal probability, and
+the memory tells which. Given the choice, the interpolant
+is Gaussian, Xτ | A = a± ∼N
+(1 −τ)a±, τ 2I
+
+. The
+two choices thus appear as two clouds of width τ whose
+centers lie (1 −τ)∥a+ −a−∥apart (top of Fig. 2). Near
+τ = 1 the clouds coincide, and only the memory can tell the
+choices apart. As τ decreases, the centers move apart while
+the clouds shrink, until the position of Xτ alone reveals the
+choice. How well the clouds are separated is measured by
+the ratio of half the distance between the centers to the noise
+scale,
+ρτ = (1 −τ) ∥a+ −a−∥
+2τ
+,
+(S6)
+and the following result bounds the memory gain in terms
+of this ratio.
+Proposition 1. Let a+̸ = a−be two equally likely action
+chunks under the same observation, and let the memory re-
+veal which one is demonstrated. Then, for every τ ∈(0, 1],
+G(τ)
+G(1) ≤
+4
+τ 2 Φ(−ρτ) ≤
+2
+τ 2 e−ρ2
+τ /2,
+(S7)
+where Φ is the standard normal distribution function. The
+second bound is Eq. (5).
+Proof.
+Because the memory reveals the choice, µm = A,
+and Eq. (S4) reduces to
+G(τ) = 1
+τ 2 E∥A −µ0∥2.
+(S8)
+The gain is thus the error of the best guess of the action that
+can be made without the memory. No particular guess can
+do better than µ0, so we bound this error by that of a simple
+one. Let ˆA be the chunk whose cloud center (1 −τ)a± is
+nearer to Xτ. This guess is either correct, with no error, or
+selects the other chunk, with error ∥a+ −a−∥2, so that
+E∥A −µ0∥2 ≤E∥A −ˆA∥2
+= ∥a+ −a−∥2 Pr( ˆA̸ = A).
+(S9)
+16
+
+
+[PDF page 17]
+The guess is wrong when the noise carries Xτ across the
+plane halfway between the two centers. Along the direction
+a+ −a−, each center lies at distance (1 −τ)∥a+ −a−∥/2
+from this plane and the noise has standard deviation τ, which
+gives Pr( ˆA̸ = A) = Φ(−ρτ). At τ = 1 the interpolant is
+independent of the choice, the best guess is the midpoint of
+the two chunks, and G(1) = ∥a+ −a−∥2/4. Dividing gives
+the first bound, and the Gaussian tail inequality Φ(−r) ≤
+1
+2e−r2/2 for r ≥0 gives the second.
+□
+How narrow the window is.
+As τ decreases, the factor
+1/τ 2 grows only polynomially, whereas e−ρ2
+τ /2 falls faster
+than any power of τ, so the exponential term decides where
+the gain is located. The clouds begin to separate when ρτ =
+1, which with the half separation d = ∥a+ −a−∥/2 occurs
+at
+τ∗=
+d
+1 + d.
+(S10)
+Above τ∗the choice is still hidden in the noise, and below
+it the bound falls rapidly. For d = 3, as in the toy model of
+Sec. F, τ∗= 0.75 and the bound is already below 0.09 at τ =
+0.5. The window (τ∗, 1] has width 1/(1 + d) and therefore
+narrows as the two chunks move apart. Long action chunks
+make this separation large. If the two choices differ by δ in
+each of k coordinates, then d = δ
+√
+k/2, so a decision that
+changes an entire reaching motion places τ∗close to one,
+while coordinates on which the choices agree do not enter
+d. During training, frames and flow times are sampled, so
+the loss sees the gain averaged over both, and a gain confined
+to a few frames and to a narrow range of τ contributes little
+to this average.
+Reference noise level.
+In the two-mode case, the action
+covariance has the single nonzero eigenvalue d2. For gen-
+eral action distributions we therefore replace d2 by the
+largest eigenvalue Λ of the action covariance, in line with
+the speciation criterion of Biroli et al. [4], and use
+τs =
+√
+Λ
+1 +
+√
+Λ
+(S11)
+as a reference level, which coincides with τ∗for two modes.
+Sections F and G use τs to locate the window in a toy model
+and on RC5.
+E. Starting the Flow at a Readout
+This section examines what changes when the flow starts
+from the readout instead of Gaussian noise. We first show
+that the readout error is, up to a constant, the mean squared
+distance that the flow has to cover, and that this distance
+bounds both the transport cost and the part of the flow loss
+that no expert can remove. We then show that flow match-
+ing remains valid for such a source, although the source now
+depends on the scene and on the memory.
+E.1. The Readout Error Bounds the Source Cost
+The distance the flow has to cover.
+Fix a context c =
+(o, S) made of the current observation and the memory state,
+and let A follow the demonstrated actions for this context.
+The source sample is X1 = ˆa + σϵ, where ˆa = Dψ(o, m)
+is the readout and ϵ ∼N(0, I) is independent of A. Train-
+ing pairs each source sample with a demonstrated action,
+and the flow learns to carry the former to the latter along a
+straight line. The mean squared length of these lines is the
+coupling cost. Since X1 −A = (ˆa −A) + σϵ and the noise
+is independent with zero mean, the cross term vanishes and
+E
+
+∥X1 −A∥2 | c
+
+= E
+
+∥ˆa −A∥2 | c
+
++ σ2n,
+(S12)
+whose average over contexts is Eq. (10), with the readout
+loss as the first term and a constant as the second. For com-
+parison, a standard Gaussian source that is independent of
+the action has cost n + E∥A∥2, at least one per action coor-
+dinate, whereas the readout source adds only σ2 = 0.01 per
+coordinate to the readout error.
+What the cost bounds.
+The first quantity is the squared
+2-Wasserstein distance between the source law qψ(· | c) and
+the demonstrated law pdata(· | c). This distance is the small-
+est mean squared displacement over all ways of pairing sam-
+ples of the two laws, and the pairing used in training is one
+of them, so that
+W 2
+2
+qψ(· | c), pdata(· | c)
+
+≤E
+
+∥X1 −A∥2 | c
+
+.
+(S13)
+The second quantity is the irreducible flow loss. With the
+interpolant Xτ = (1 −τ)A + τX1, the expert regresses
+the velocity X1 −A from Xτ and its conditioning b, which
+is the context or a part of it. The smallest attainable risk
+at flow time τ is the variance that remains in this velocity
+once Xτ and b are known. A variance never exceeds the
+corresponding mean square, which the trivial prediction of
+zero velocity attains, so that for every τ
+E
+
+
+(X1 −A) −E[X1 −A | Xτ, b]
+
+
+2
+≤E∥X1 −A∥2.
+(S14)
+Because X1 −A = (Xτ −A)/τ, the left-hand side equals
+E∥A −E[A | Xτ, b]∥2/τ 2, the error of the best action esti-
+mate weighed as in Sec. D. Integrating over flow time gives
+the branching cost of WarmPrior [26], written here with
+τ = 1 at the source,
+B =
+Z 1
+0
+E∥A −E[A | Xτ, b]∥2
+τ 2
+dτ
+≤E∥X1 −A∥2,
+(S15)
+and the same bound holds under any other flow-time distri-
+bution. Together with Eq. (S12), lowering the readout loss
+17
+
+
+[PDF page 18]
+tightens both bounds. Intuitively, when every source sam-
+ple already lies next to its target, the velocity left to regress
+is small and nearly unambiguous, which is consistent with
+the behavior at few integration steps in Fig. 6b.
+Where the memory enters.
+The readout loss is mini-
+mized by the conditional mean of the action, and the mem-
+ory lowers this minimum by
+E∥A −E[A | o]∥2 −E∥A −E[A | o, S]∥2
+= E
+
+
+E[A | o, S] −E[A | o]
+
+
+2,
+(S16)
+by the same decomposition as in Eq. (S4). The right-hand
+side is the memory gain at pure noise, G(1) of Eq. (S5).
+The readout objective therefore exposes the full value of the
+memory at every training step, independently of the sam-
+pled flow time, whereas the flow loss exposes it only inside
+the window of Sec. D.1. The source then passes the choice
+made by the readout on to the flow.
+E.2. Conditional Flow Matching from a Readout
+The source of T4CT is neither a fixed Gaussian nor inde-
+pendent of the target, since its center ˆa is predicted from the
+same scene and memory that determine the demonstrated
+action. Flow matching requires neither property. It needs
+pairs of source and target samples joined by straight lines,
+and regressing the velocities of these lines yields a field
+that moves the whole source distribution onto the target
+distribution [1, 29]. Concretely, fix the expert condition-
+ing b = (o, m), let (A, ˆa) follow the joint law of demon-
+strations and readouts given b, and set X1 = ˆa + σϵ and
+Xτ = (1 −τ)A + τX1. The least-squares optimum of the
+velocity regression is
+v⋆(x, τ; b) = E[X1 −A | Xτ = x, b].
+(S17)
+Since Xτ moves with velocity X1 −A, any smooth, com-
+pactly supported test function f satisfies
+d
+dτ E[f(Xτ) | b] = E[∇f(Xτ)⊤(X1 −A) | b]
+= E[∇f(Xτ)⊤v⋆(Xτ, τ; b) | b],
+(S18)
+where the second line replaces the velocity of each pair by
+its average at the point Xτ. The distribution of Xτ there-
+fore evolves as if every sample followed v⋆, which is the
+continuity equation in weak form. When the ODE is well
+posed, integrating v⋆from τ = 1 to 0 carries the source law
+q(X1 | b) to the demonstrated law p⋆(A | b).
+This statement concerns the distribution as a whole.
+Whether each sample keeps the target chosen by its read-
+out depends on the pairing, which the readout loss shapes
+by keeping source and target close (Sec. E.1). During train-
+ing the source changes as the readout improves, and the stop-
+gradient in Eq. (9) lets the flow fit the current source without
+altering it.
+Figure S4. Interpolant shortcut in a two-mode toy model. The
+top row shows the interpolants xτ of the two modes at five flow
+times, with the accuracy of identifying the mode from xτ alone.
+The curve below shows the memory gain over flow time, scaled to
+its maximum, of which 76 % lies above τs = 0.75 (shaded).
+The readout selects the target and the flow refines the
+motion.
+Measurements on the trained policy are consis-
+tent with this division of roles. On RSC, the readout and the
+flow started from it aim at the same object in 94 % of de-
+cision calls. When started from N(0, I) instead, the same
+expert succeeds in none of 50 RSC episodes, which suggests
+that it relies on the readout for the target. The flow in turn
+contracts the source spread of 0.1 to 0.039 on RSC and to
+0.0067 on RMBench Swap T.
+F. Interpolant Shortcut in a Toy Model
+To see the decision window of Sec. D.1 in numbers, we eval-
+uate the two-mode case of Proposition 1 (Fig. S4). The
+demonstrated action a ∈R2 lies near (+3, 0) or (−3, 0)
+with equal probability and a spread of 0.15, as when a robot
+reaches for one of two objects. The observation is the same
+in both cases, and only the memory tells which of the two
+is demonstrated. The half separation is d = 3, which gives
+τs = 0.75 (Eq. (S11)). No network is trained here, as both
+quantities in the figure follow from the distribution of the
+interpolant xτ = (1 −τ)a + τϵ.
+The top row shows samples of xτ for the two modes at
+five flow times. The number above each card is the accu-
+racy of the best guess of the mode from xτ alone, which
+picks the nearer of the two cloud centers as in the proof of
+Proposition 1. Near pure noise the two clouds overlap, and
+this guess is correct in 63 % of cases at τ = 0.9. As τ de-
+creases, the clouds separate, and the accuracy reaches 90 %
+at τ = 0.7 and exceeds 99 % at τ = 0.5.
+The curve below is the memory gain G(τ) of Eq. (S8),
+computed from the exact posterior over the two modes and
+scaled to its maximum. It peaks slightly below τ = 1 be-
+cause of the weight 1/τ 2, and is large only where the clouds
+overlap. Of the area under the curve, 76 % lies above τs,
+which is a quarter of the flow-time axis, and less than 1 %
+18
+
+
+[PDF page 19]
+Figure S5. Three losses for supervising the memory. (a) The flow-matching loss feeds the action expert a noised copy of the target action.
+(b) A loss on the integrated action is backpropagated through ten Euler steps. Bars show the gradient norm at the state entering each step,
+relative to the last step. (c) The readout loss supervises an action decoded from the memory in a single pass. Observation inputs are omitted.
+lies below τ = 0.5. At τ = 0.5, the gain has fallen to 1.7 %
+of its value at pure noise, within the bound of 9 % given
+by Eq. (S7). A training sample can thus reward the use of
+memory only when its flow time falls inside this window,
+and Sec. G locates the same window on RC5.
+G. Interpolant Shortcut on RC5
+Estimating the memory gain.
+Figure 2 estimates the
+memory gain of Eq. (4) on RC5 with the target slot as an ora-
+cle memory. For every frame offset from the decision frame,
+we model the normalized action chunks of the demonstra-
+tions as a mixture of five Gaussians indexed by the target
+slot, with a pooled within-slot covariance. We then compute
+the Bayes flow-matching loss from xτ alone, once with the
+slot inferred and once with the slot given, and take the dif-
+ference as the gain. The largest eigenvalue of the decision-
+frame chunk covariance is Λ = 5.0, which gives τs = 0.69
+(Sec. D.1). At the decision frame, 94 % of the gain lies
+at τ ≥0.5, and almost none lies below τ = 0.3. Under
+the flow-time distribution of π0.5, an estimated 8 to 13 %
+of training samples fall where the cue can lower the loss.
+Section H extends this estimate with what the current ob-
+servation reveals, which gives the map in Fig. 2. The cards
+above the map embed the noised decision-frame chunks with
+t-SNE and report the cross-validated accuracy of naming the
+target cube from xτ alone. At high noise, this accuracy ap-
+proaches 0.29, the share of the most common target slot,
+rather than the 0.20 of a uniform guess.
+Reweighting the decision window.
+A natural alternative
+is to concentrate training on the decision window. Start-
+ing from the trained memory-conditioned FM policy, we
+continue training with the decision frames weighted twen-
+tyfold and their flow times restricted to τ ∈[0.5, 1) or
+τ ∈[0.8, 1). The cue remains decodable from the mem-
+ory (0.98 and 1.00), but the decision-frame chunk follows
+a swapped memory in only 0.21 and 0.22 of cases (chance
+0.20). More training signal within the window thus did not
+lead this policy to act on the cue.
+Table S4. Supervising the memory on RC5. Success rate (%)
+over the number of flow steps for three policies trained on RC5
+alone with a Gaussian source, which differ in the loss that super-
+vises the memory (Fig. S5). Each entry uses 50 episodes, and
+chance is 20 %.
+Loss
+1 step
+2 steps
+5 steps
+10 steps
+Flow matching
+22
+22
+32
+28
+Integrated action
+0
+0
+0
+28
+Readout
+82
+80
+84
+84
+Supervising integrated actions.
+A second alternative su-
+pervises the action obtained by integrating the flow from
+noise, which avoids the interpolant shortcut but requires
+backpropagation through every integration step (Sec. 4.2).
+We compare three policies trained on RC5 alone with a
+Gaussian source, using the flow-matching loss, a loss on the
+action integrated over ten Euler steps, or the readout loss
+(Fig. S5). Under the integrated-action loss, the gradient that
+reaches the first Euler step is about 180 times smaller than
+at the last step (Fig. S5b). The resulting policy succeeds in
+28 % of episodes with ten flow steps, as the flow-matching
+policy does (chance 20 %), and in none with fewer steps,
+whereas the readout loss reaches 84 % (Tab. S4).
+H. What the Current Observation Reveals
+RC5.
+The memory gain of Sec. D vanishes once the cur-
+rent observation reveals the choice, and we measure how
+soon this happens. A cross-validated logistic regression on
+the robot state and the top and wrist images gives a prior
+over the target slot at each frame, and we compute the Bayes
+velocity loss of the mixture model of Sec. G under this prior
+with and without the slot. This probe identifies the selected
+cube at chance level (20 %) when the cubes appear, and with
+97 % accuracy two frames later (Fig. S6a). As a result, the
+memory gain amounts to 10 % of the expected loss under the
+flow-time distribution of π0.5, and would amount to 28 %
+if the observation revealed nothing. Of the gain after the
+cubes appear, 97 % falls within the first three frames and
+93 % at τ ≥0.5. Figure 2 plots this estimate for the first
+19
+
+
+[PDF page 20]
+Figure S6. What the current observation reveals. (a) RC5. Share of the estimated memory gain per frame after the cubes appear (bars),
+and accuracy of naming the target from images and robot state (line). (b) MIKASA-Robo-VLA. Variance in the final hand position explained
+by the current robot state along demonstrations of seven tasks, with RC5 in black and the first moving frame in gray. (c) RMBench. Leave-
+one-out accuracy of a nearest-centroid probe that names the next memory-dependent movement at its first frame, from images and joint
+state (filled) or joint state only (open), with chance marked by a tick.
+Table S5. Readout source versus Gaussian source on RMBench. Success (%) over 50 episodes per task for T4CT and for the same policy
+trained and executed from a Gaussian source (Gauss.), with the same memory, readout supervision, and data. NFE is the number of flow
+steps, Readout executes the readout ˆat of T4CT without the flow, and memory reset clears the fast weights before every call at NFE = 10.
+The T4CT columns use the checkpoints of Tab. 2. Figure 6b plots the M(1) and M(n) means.
+NFE = 1
+NFE = 2
+NFE = 3
+NFE = 5
+NFE = 10
+Memory reset
+Task
+Readout T4CT Gauss. T4CT Gauss. T4CT Gauss. T4CT Gauss. T4CT Gauss. T4CT
+Gauss.
+M(1) tasks
+Observe
+6
+20
+10
+24
+12
+30
+14
+28
+10
+30
+12
+8
+14
+Put back
+28
+22
+82
+66
+92
+84
+94
+100
+82
+100
+92
+0
+0
+Rearrange
+58
+34
+2
+74
+14
+82
+50
+96
+56
+100
+70
+0
+0
+Swap
+80
+90
+2
+94
+2
+98
+10
+92
+10
+96
+16
+2
+16
+Swap T
+58
+78
+66
+78
+58
+72
+66
+80
+66
+82
+62
+0
+2
+Mean, M(1)
+46.0
+48.8
+32.4
+67.2
+35.6
+73.2
+46.8
+79.2
+44.8
+81.6
+50.4
+2.0
+6.4
+M(n) tasks
+Battery
+6
+42
+18
+66
+32
+54
+44
+60
+52
+62
+54
+2
+30
+Ranking
+0
+8
+6
+80
+34
+78
+22
+82
+28
+82
+10
+0
+0
+Cover
+32
+32
+0
+48
+0
+48
+0
+72
+0
+84
+0
+0
+0
+Press
+10
+14
+0
+52
+0
+54
+0
+58
+0
+70
+2
+0
+2
+Mean, M(n)
+12.0
+24.0
+6.0
+61.5
+16.5
+58.5
+16.5
+68.0
+20.0
+74.5
+16.5
+0.5
+8.0
+Mean, nine tasks
+30.9
+37.8
+20.7
+64.7
+27.1
+66.7
+33.3
+74.2
+33.8
+78.4
+35.3
+1.3
+7.1
+seven frames after the cubes appear.
+MIKASA-Robo-VLA.
+The same pattern appears on six
+other MIKASA-Robo-VLA tasks in which memory selects
+where to reach, namely SGP, ShellGameTouch, TIB, Re-
+memberColor3, RememberColor9, and RSC, where a cross-
+validated regression predicts the final end-effector position
+from the current robot state (Fig. S6b). From the first mov-
+ing frame onward, the state explains at least 82 % of the vari-
+ance in each of the seven tasks.
+RMBench.
+The probe covers the seven RMBench tasks
+in which the memory-dependent step is a choice among a
+few movements. On these tasks, we take the first frame
+of every movement whose instruction differs across the 50
+demonstrations, and a leave-one-out nearest-centroid probe
+predicts that movement from the joint state alone or to-
+gether with image features of the three cameras (Fig. S6c).
+With images and joint state, the probe identifies the next
+movement on Put back (0.98, chance 0.30), Swap (0.96,
+chance 0.55), Battery (1.00, chance 0.50), and Ranking
+(1.00, chance 0.47), and to a lesser extent on Rearrange
+(0.88, chance 0.56), whereas it stays near chance on Cover
+(0.57, chance 0.40) and Observe (0.52, chance 0.58). On the
+former tasks, the demonstrated state thus already reveals the
+next movement once the robot’s own earlier actions have left
+their trace in the scene. A policy nevertheless needs memory
+to produce that trace in closed loop, as the memory resets in
+Tab. S5 indicate. Swap T and Press are not covered, as what
+must be remembered there is a placement pose and a num-
+ber of presses rather than a choice of movement. On Swap T,
+a nearest neighbor on the joint state predicts the placement
+pose with 0.16 of the error of predicting the mean.
+20
+
+
+[PDF page 21]
+I. How Trained Policies Use Memory
+This section details the memory-to-action analysis of Fig. 5,
+and reports the memory reset and flow-initialization results
+of Secs. 5.4 and 5.5 per task.
+I.1. Frames, Policies, and Cue Decoding
+Frames and policies.
+Figure 5 uses the decision frame of
+replayed RC5 demonstrations, defined as the first frame in
+which at least two cubes are visible in the top camera. All
+reported numbers use the 78 frames in which all five cubes
+are in view, so that the chance of reaching the cued cube is
+one in five. The two policies are memory-conditioned FM
+(Sec. B) and T4CT, both trained on the same data from the
+same initialization. Each frame is tested with its own mem-
+ory and with the memories of four other episodes, one per
+other cue color, taken at the same step, which gives 78 own
+and 312 swapped memories.
+Cue decoding.
+The linear probe of Fig. 5a, b standardizes
+the features, keeps the top 32 principal components, and
+fits a softmax regression. All steps are fitted on the other
+episodes and, for a swapped memory, without both the re-
+ceiving and the donor episode, so that the probe never sees
+the memory it classifies. The projections shown in the fig-
+ure are linear discriminant analyses for the cue, fitted on the
+same components and the same held-out split. With 32, 64,
+or 100 components, the accuracy remains at least 0.97 for
+both policies.
+I.2. Action Choice and Controls
+Choice rule.
+To decide which cube a generated action
+chunk heads to, we fit a linear map on the decision frames
+that predicts, from a cube’s position in the top camera, the
+summed 8-step translation of a chunk that reaches it (R2 =
+0.89). The chosen cube is the visible cube whose predicted
+translation is nearest to that of the chunk. On the demon-
+strated chunks, this rule recovers the demonstrated target in
+96 % of the 78 frames, also when the map is refit without the
+demonstration being judged.
+Results.
+For each memory, we draw 16 source samples,
+from N(0, I) for memory-conditioned FM and from ˆat +
+0.1ϵ for T4CT. Memory-conditioned FM reaches the cued
+cube in 0.39 [0.33, 0.46] of actions with its own memory and
+in 0.16 [0.14, 0.17] with a swapped memory, whereas T4CT
+reaches it in 0.96 [0.92, 1.00] and 0.95 [0.92, 0.98], respec-
+tively (Fig. 5c). For Fig. 5d, replacing the noise changes the
+chosen cube in 0.56 [0.50, 0.60] of noise pairs for memory-
+conditioned FM and in 0.01 [0.00, 0.03] for T4CT, com-
+pared with 0.80 for two independent random choices among
+five cubes. Replacing the memory changes the chosen cube
+in 0.11 of actions for memory-conditioned FM and in 0.99
+for T4CT. Brackets denote 95 % bootstrap intervals over
+frames.
+Controls.
+The outcome does not depend on how a choice
+is scored, as scoring each memory by its most frequent
+choice instead of the share of actions gives 0.46 with the
+own memory and 0.14 with a swapped memory for memory-
+conditioned FM, and 0.96 and 0.95 for T4CT. Unreadable
+memories or hesitant motions do not explain the gap either.
+Restricting the analysis to memories from which the probe
+decodes the cue with probability at least 0.95 gives 0.41
+[0.34, 0.48] and 0.16 [0.14, 0.18] for memory-conditioned
+FM, and its chunks travel as far as the demonstrated chunks
+(median ratio 1.00).
+I.3. Memory Reset and Flow Initialization
+Memory reset.
+Resetting the fast weights before every
+call lowers the success of T4CT from 85.6 % to 33.2 % on
+MIKASA-Robo-VLA, with 32, 20, 34, 54, and 26 % on
+RC5, RSC, SGP, TIB, and IM, and from 78.4 % to 1.3 %
+on RMBench (Tab. S5).
+Readout execution and flow refinement.
+Executing the
+readout ˆat of T4CT directly reaches 30.9 % mean success
+over the nine RMBench tasks, with 46.0 % on M(1) tasks
+and 12.0 % on M(n) tasks, whereas refining it through the
+flow reaches 78.4 % on the same checkpoints (Tab. S5).
+Readout source and Gaussian source.
+Table S5 com-
+pares T4CT with the same policy trained and executed from
+a Gaussian source, keeping the memory, readout supervi-
+sion, and data. At ten integration steps, T4CT is ahead on
+all nine tasks, with 81.6 % against 50.4 % on M(1) tasks
+and 74.5 % against 16.5 % on M(n) tasks. With fewer steps,
+T4CT remains ahead on average at every number of steps,
+and Put back is the exception at one to three steps, where
+the Gaussian source succeeds more often. With the mem-
+ory reset before every call, the Gaussian-source policy re-
+tains 7.1 % mean success and T4CT 1.3 %, which suggests
+that the successes of T4CT rely on memory.
+21

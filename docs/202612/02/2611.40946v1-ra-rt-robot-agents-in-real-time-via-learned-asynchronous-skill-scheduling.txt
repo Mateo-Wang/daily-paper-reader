@@ -1,0 +1,1302 @@
+
+[PDF page 1]
+RA-RT: Robot Agents in Real Time via Learned
+Asynchronous Skill Scheduling
+Chi Zhang1∗Shumin Meng2∗Yingge Xie3∗Xiao Long1
+Zhaoxi Chen1
+Wanpeng Zhang2
+Sipeng Zheng2
+Zongqing Lu1,2†
+1Peking University
+2BeingBeyond
+3Zhejiang University
+https://research.beingbeyond.com/ra-rt
+Abstract
+Large-model agents can tackle diverse manipulation tasks by composing reusable
+skills and adapting to execution feedback. However, sequentially alternating planning
+and execution on robots typically wastes time and delays recovery from failures.
+We propose RA-RT: Robot Agents in Real Time via Learned Asynchronous Skill
+Scheduling, a framework that coordinates perception, planning, motion, and recovery
+under a shared wall-clock budget.
+During execution, the planner can commit
+follow-up skills, wait for fresh observations, or react to intermediate reports. For
+real-time deployment, we train a compact planner through embodied fine-tuning
+and latency-aligned DAgger, pausing each student rollout while a slower teacher
+labels decisions from the student’s observed states. We further refine the planner
+on successful rollouts to encourage concise decisions and accelerate inference with
+output-aligned speculative decoding. In simulation with the API-based teacher fixed,
+asynchronous scheduling improves completion over sequential execution across all
+three benchmarks within reasonable time budgets, and the full RA-RT system leads
+across most benchmarks and time budgets. Our locally deployed 9B planner achieves
+higher completion rates in less time than prior baselines. Without real-robot fine-
+tuning, it transfers to four single- and dual-arm real robot setups with low-latency
+execution.
+1
+Introduction
+Large models enable embodied agents to perform diverse robotic tasks by interpreting instructions, monitoring
+execution, and replanning after failures [1–5]. These capabilities are particularly important for manipulation,
+where uncertainty and unexpected failures often demand recovery. However, effective manipulation requires
+not only successful task completion but also timely execution. Planning and retries introduce latency, while
+the physical world keeps changing. We therefore study how embodied agents can schedule skills to efficiently
+coordinate perception, planning, and execution under a shared wall-clock budget.
+Efficient scheduling requires deciding not only what to do, but also when to plan and act. Consider a
+robot transporting a cup to a tray. If the cup slips, the planner should react immediately rather than wait
+for the motion to finish. If transport succeeds, the next camera observation can be scheduled in advance to
+avoid unnecessary planning delays. Yet deciding where to place the cup requires fresh visual feedback and
+must wait until that observation becomes available. An effective planner must therefore react early to failures,
+commit predictable actions ahead of time, and wait when new information is needed.
+To enable these behaviors, we introduce an asynchronous skill-scheduling framework built on the RPent
+skill interface [4] (Fig. 1, left). Rather than blocking until completion, each skill invocation immediately
+returns a pending receipt indicating that execution is ongoing, allowing a single planner to reason concurrently
+∗Equal contribution.
+†Corresponding author.
+1
+arXiv:2611.40946v1  [cs.RO]  30 Nov 2026
+
+
+[PDF page 2]
+1. Asynchronous Skill Execution
+2. Learning to Schedule
+3. Sim & Real Results
+Serial agent
+blocks on every skill call
+Agent
+Skill
+Plan
+Plan
+Plan
+Plan
+Detect
+Pick
+Regrasp
+!
+t
+Ours: asynchronous agent framework
+Agent
+Skills
+Plan Plan
+Replan
+Plan Place→Verify
+Pick
+Regrasp
+Place
+Detect
+Detect
+Verify
+Track
+!
+t
+overlap
+!
+react
+wait
+commit (run_if)
+Success rate within a time budget (%)
+≤1800 s
+≤400 s
+≤200 s
+41
+8 2
+VIA(       )
+64
+25
+4
+AgenticRoboRL-9B
+80
+48
+21
+RPent(       )
+92 80 74
+Ours
+1
+SFT · DeepSeek teacher
+55k steps
+Qwen-SFT
+2 Time-Aligned DAgger
+Qwen-SFT
+teacher
+student
+skills
+teacher labels node k
+freeze
+resume
+Δt
+t
+node k
+node k+1
+Detect
+Pick (running)
++ student wins as multi-skill turns
+3 Co-Design for Fast Serving
+turn latency  Δt = Tprefill + Ntok / vstu
+Prefix KV cache
+92% cache hit
+Thinking budget
+−41% tokens
+MTP decoding
+3.7 tok / step
+Qwen3.5-9B (ours)
+250+ tok/s
+Simulation
+Real world
+LIBERO
+LIBERO-Pro
+LIBERO-Plus
+ReBot
+Franka
+RealMan
+parallel
+Overview  of  RA-RT
+Figure 1: Overview of asynchronous skill scheduling and compact planner training. Left: Unlike blocking
+serial agents, our scheduler overlaps planning with execution, reacts to mid-skill reports, waits for post-motion
+observation when needed, and commits conditional successor skills via run_if, outperforming methods like VIA,
+AgenticRoboRL-9B, and RPent across time budgets. Middle: We fine-tune Qwen3.5-9B under DeepSeek-V4.1-Flash
+supervision, off-clock time-aligned DAgger, and multi-skill refinement, with low latency inference enabled by prefix KV
+caching, bounded reasoning tokens, and speculative MTP decoding. Right: Evaluation covers LIBERO, LIBERO-Pro,
+LIBERO-Plus, and physical ReBot, Franka, and RealMan robots.
+with robot motion. Intermediate execution reports provide timely feedback on progress and failures, enabling
+the planner to react before a skill completes. Through run_if, the planner can schedule follow-up skills
+that execute automatically once their predecessors satisfy specified conditions, while deferring decisions that
+require fresh observations. Lightweight execution safeguards and read–write-separated dispatch ensure safe
+and consistent robot operation.
+While the framework enables asynchronous scheduling, its effectiveness depends on the planner’s decision
+latency, ∆t = Tprefill + Ntok/vstu. Unnecessary reasoning wastes time, while delayed decisions can miss
+opportunities for precommitment or recovery. We therefore develop a three-stage learning and inference
+pipeline for a compact 9B planner (Fig. 1, middle). A key challenge is that the robot continues moving during
+inference, making the observed execution state dependent on planner latency. For example, a slower teacher
+may observe a completed grasp that the fast student must still anticipate. To bridge this gap, we first train
+the student through vision-frozen SFT on asynchronous trajectories, then query DeepSeek-V4.1-Flash [6] off
+the robot clock on saved student histories aligned to ∆t [7]. In summary, we make three contributions:
+• Asynchronous skill scheduling under a shared wall-clock budget. We formulate manipulation as
+a time-constrained planning problem and develop an asynchronous runtime featuring pending receipts,
+mid-skill interruption, outcome-gated run_if precommitment, and physical transition guardrails. This
+design enables planners to proactively commit predictable successor actions, wait for missing evidence,
+or react to failures during execution across different robots (Sections 3 and 3.1).
+• Low-latency planner training and inference. We train a compact 9B planner via supervised
+fine-tuning, time-aligned DAgger that labels paused student states without copying verbose teacher
+reasoning, and self-refinement on multi-skill rollouts. At deployment, prefix KV caching, a reasoning
+token limit, and aligned speculative decoding keep per-turn latency low enough to act within motion
+windows (Sections 3.2 to 3.4).
+2
+
+
+[PDF page 3]
+• Real-time simulation and zero-shot real-robot validation. Across three real-time simulation
+benchmarks and four single- and dual-arm robot setups, asynchronous scheduling consistently improves
+completion across time budgets. Without external APIs or real-robot fine-tuning, our local 9B planner
+outperforms blocking baselines and approaches the asynchronous teacher (Section 4).
+2
+Related Work
+Vision-Language Models as Robot Planners. Vision-language and large language models increasingly
+serve as high-level robot planners, handling manipulation uncertainty by grounding instructions in feasible
+skills [1], revising plans from execution feedback [2], or synthesizing control code and visual actions [8–12]; in
+particular, RPent (Harness VLA) [4] pairs a frozen VLA with perception and motion primitives, providing our
+simulation skill interface. Most current planners, however, run in a strictly serial loop that stalls the robot
+after every skill—even when the next step needs no new observation—and delays recovery until motions finish.
+On a continuously running physical clock, inference latency directly cuts into execution time [13, 14]; even
+bounding single-call replanning cost via token budgets and latency targets, as in BRACE [15], cannot recover
+the wall-clock time lost while planning and motion wait on each other.
+Architectural Advances Beyond Sequential Execution. To break this serial bottleneck, recent studies
+have explored runtime architectures that cut planner round trips or overlap action selection with motion [16].
+For predictable sequences, ChunkAct [17] compiles task memory offline into fixed multi-primitive routines
+invoked in one call, trading step-by-step adaptability for fewer queries. When downstream steps depend on
+runtime outcomes, non-blocking architectures intervene at different execution points: at skill boundaries,
+Retriever’s manipulation agent adopts asynchronously revised plan suffixes [18] and REA routes fast policies
+through a boundary-triggered completion judge [19]; during execution, DoReMi monitors skill constraints [20]
+and TypeGo interrupts active skills in a conditional stream [21]. These approaches differ in when a planner
+can revise an ongoing execution. We study when a successor can be committed using the information already
+available, and which conditions the executor must verify before dispatch. This distinction also matters during
+training because planner latency determines which execution reports are available at each decision.
+Coordinating Runtime Architecture and Planner Training. An asynchronous architecture pays off
+only when its planner knows which actions are safe to queue ahead and finishes reasoning within brief motion
+windows, requiring runtime design and model training to work together. Existing planner post-training—
+whether distilling offline teacher trajectories [22], applying multi-turn RL to skill calls [23], or training
+simulation reasoning for zero-shot pose control as in PEAR [24]—assumes a blocking loop where the world
+waits during inference. Once skills keep running in an asynchronous runtime, the planner’s latency determines
+which execution reports have arrived when it decides; even interactive imitation [7] and timing-aware expert
+takeover [25] leave a supervision mismatch if a slower remote teacher queried on a live clock observes later
+states than a fast local student. Motivated by this coupling, RA-RT pairs an asynchronous scheduling
+architecture—decoupling argument-known commitment by the planner from outcome-verified dispatch by the
+executor under read–write consistency—with off-clock latency-aligned DAgger, concise multi-skill refinement,
+and aligned speculative local serving, improving wall-clock completion in real-time simulation and transferring
+zero-shot to single- and dual-arm robots via simulation training on the physical skill schema [26, 27].
+3
+Method
+We study robot manipulation on a continuous wall clock, where perception, model inference, motion, and
+recovery share a single time budget B ≤Tmax (with turn limit Nmax) [14]. For a task instruction Itask, let Tπ
+be the elapsed wall time until policy π completes the task (Tπ = ∞on failure). We maximize the completion
+rate within budget B,
+Fπ(B) = Pr(Tπ ≤B),
+(1)
+and minimize expected capped time E[min(Tπ, B)] at deployment budgets (e.g., B ∈{200, 400, 800} s). At
+turn k ∈{1, . . . , K}, assembled at wall time tk, planner πθ observes context
+xk =
+Itask, T , M, hk, ok
+
+,
+(2)
+3
+
+
+[PDF page 4]
+1 Embodied SFT
+DeepSeek teacher
+rollouts
+verified successes
+drop past <think>
+DSFT · 55k steps
+hk
+ak
+history
+skill calls
+Qwen3.5-9B
+ViT (frozen)
+connector
+LLM
+SFT
+Qwen-SFT
+2 Time-Aligned DAgger
+naive: teacher on the clock
+teacher
+student
+skills
+teacher thinks
+Pick
+late
+ours: teacher off the clock · Δt = student latency
+teacher
+student
+skills
+teacher labels node k
+freeze
+resume
+Δt
+node k
+node k+1
+Detect
+Pick
+in time
+Token weights
+<think>
+action
+teacher
+w = 0
+w = 1
+student
+w = 1
+w = 1 · multi-skill turn
+Roll out πi
+Label a*
+k
+Aggregate D
+Retrain πi+1
+3 Co-Design for Fast Serving
+turn latency  Δt = Tprefill + Ntok / vstu
+Prefix KV cache
+↓ Tprefill
+cached prefix
+new turn
+92% cache hit
+Thinking budget
+↓ Ntok
+<think> ≤ B
+action
+−41% tokens
+MTP decoding
+↑ vstu
+INT8 verify pass
+3.7 tok / step
+Cumulative gains Qwen3.5-9B · 3-benchmark mean · real-time
+tok/s
+≤400 s
+Full
+SFT + MTP
+168
+39%
+71%
++ Action distill. & INT8 MTP
+259
+65%
+82%
++ time-aligned DAgger
+251
+71%
+84%
++ student wins & guardrails
+250
+80%
+92%
+π0
+πN
+Figure 2: Three-stage training and inference pipeline for low-latency skill scheduling. (1) Vision-frozen SFT
+on verified asynchronous rollouts (DSFT) from a DeepSeek-V4.1-Flash teacher trains the planner to map interaction
+history hk to skill calls ak while dropping past <think> blocks, producing π0. (2) Off-clock time-aligned DAgger pauses
+student rollouts πi at step k, queries teacher action labels a∗
+k at student latency ∆t, and retrains πi+1 on Dmix with
+teacher <think> masked (w = 0) and multi-skill student rollouts retained (w = 1). (3) Fast local inference reduces
+∆t = Tprefill + Ntok/vstu through prefix KV caching, a reasoning token limit, and 8-bit speculative MTP decoding,
+substantially improving completion across tight and full budgets (Table 2).
+consisting of the instruction Itask, read-only and physical tool definitions T = Tro ∪Trw, qualitative task notes
+M, interaction history hk = {(zj, aj, rj)}k−1
+j=1 (past reasoning, tool calls, and delivered or pending receipts),
+and RGB-D plus proprioceptive observations ok. Context compression ˜xk = C(xk) removes past <think>
+blocks (Section 3.2) and condenses older frames and logs (Section 3.4). Given ˜xk, the planner generates
+reasoning zk (<think>. . . </think>) and tool calls ak = (ck,1, . . . , ck,mk), denoted yk = (zk, ak). Each turn
+takes ∆tk = T (k)
+agent ≈T (k)
+prefill + N (k)
+tok/vstu, where T (k)
+prefill is time-to-first-token (TTFT), N (k)
+tok is output token
+count, and vstu is decoding speed. In a blocking loop, episode wall time sums
+Twall = Tboot + Tclose +
+K
+X
+k=1
+
+T (k)
+agent + T (k)
+env + T (k)
+glue
+
+,
+(3)
+with setup/teardown Tboot, Tclose, planner inference T (k)
+agent (context preparation, prefill, decoding), environment
+execution T (k)
+env (perception/VLA inference, real-time physics, capture), and runtime overhead T (k)
+glue. Reducing
+Twall combines (i) an asynchronous scheduling runtime (Section 3.1) overlapping T (k)
+agent with T (k)
+env, and (ii) a
+training and inference pipeline (Fig. 2; Sections 3.2 to 3.4) aligning supervision to ∆tk, shortening N (k)
+tok, and
+raising vstu.
+3.1
+Asynchronous Skill-Scheduling Framework
+Built on the RPent interface [4], our runtime (Fig. 1, left; Algorithm 1) lets the planner reason during motion
+while keeping execution safe and state consistent.
+Conditional Skill Commitment. Physical calls return pending receipts immediately, allowing πθ to plan
+while the robot moves. Each call c = (op, α, p, ϕ) specifies arguments α and an optional predecessor p with a
+run_if condition ϕ. Let σ(xk) be the information present in xk, dep(·) the inputs a quantity requires, and
+(rp, q) the predecessor’s receipt and robot state when p finishes. A follow-up call c is safe to commit at tk
+when its arguments are known and its condition depends only on executor-checkable outcomes:
+Safe(c | xk) ⇐⇒dep(α) ⊆σ(xk) ∧dep(ϕ) ⊆{rp, q},
+(4)
+such as pre-grasp →grasp, transport →release →lift, or a post-arrival read queued after transport. Once p
+ends, the executor checks ϕ locally and launches c in 4 ms (versus ∼1.4 s for a model call), or skips c if ϕ fails.
+4
+
+
+[PDF page 5]
+Algorithm 1 Asynchronous skill scheduling and guarded dispatch
+Require: Instruction Itask, budget B, write token ν ←0
+1: while t < B and not terminated do
+2:
+(zk, ak) ←πθ(C(xk))
+▷skills keep running
+3:
+for each call c = (op, α, p, ϕ) ∈ak do
+▷omitted: Wait
+4:
+if c names a predecessor p then
+▷Commit
+5:
+Queue c after p, gated by run_if ϕ
+6:
+else if op ∈Tro then
+7:
+Dispatch concurrently (≤P); stamp (ν, tobs)
+8:
+else
+9:
+Lock; ν ←ν + 1; launch c; return pending receipt
+10:
+Await a receipt or mid-skill report et; k ←k + 1
+▷React
+Executor: on p end, launch c (4 ms) if ϕ(rp, q)=1 and safe (ν++ if Trw), else skip; on fault et, abort, purge queue, ν++,
+wake πθ.
+When α needs a future view (e.g., placement pose after arrival), πθ waits for ok+1. On a mid-skill slip or stall
+(et), the executor aborts motion and purges queued run_if calls before πθ replans. Because the executor
+checks only ϕ, πθ decides when committing is valid.
+Skill Library and State-Consistent Execution.
+We retain each baseline’s skill library and adopt
+RPent’s [4] for our simulation agent, including frozen LIBERO-tuned π0.5 [28, 29] VLA skills, motion
+primitives, and SAM 3-based [30] 3D perception with depth. For real robots, we adapt the perception-and-
+motion skills to operate without simulator ground truth, support bimanual coordination absent from LIBERO,
+and use ReBot’s wrist-only camera. We also add collision and accidental-contact safeguards absent from
+RPent’s LIBERO skills. Full skill definitions and interface differences are provided in the supplement. To
+keep state consistent, read-only perception (Tro) runs concurrently without blocking (up to P = 8; serialized
+on duplicate-object tasks), whereas each physical action (Trw) acquires an exclusive lock and increments a
+write counter ν(t) ∈N. Each read result ρ records νρ when requested; once a later action increments ν(t),
+Stale(ρ, t) = I
+
+νρ < ν(t)
+
+,
+(5)
+marks ρ as outdated (historical_evidence) so pre-motion object positions are not reused after motion,
+while in-flight reads record tobs as transient until motion settles. On the bimanual setup, two planners share
+perception while each controls one arm without collision.
+Execution safeguards and episode restarts. Three simple checks prevent common failure loops: (i) if the
+gripper closes on empty air (∆qgrip ≤δair), queued transport steps are canceled, and twisted wrists reset only
+beyond a safe tilt (θtilt > θmax); (ii) zoomed crop views are blocked from full-image depth projection; and
+(iii) repeated static observations are capped, ending the episode as soon as the task succeeds. Each episode
+allows two or three clean-scene attempts: the first runs without notes, and later attempts reset the scene and
+attach task notes M.
+3.2
+Agentic Trajectory Dataset
+To run Algorithm 1 locally without cloud latency, we collect closed-loop teacher rollouts by running DeepSeek-
+V4.1-Flash [6] inside our runtime across the LIBERO family [31–33], RoboCasa [34], and RoboTwin [35]. Each
+trajectory is then unrolled into step-level supervision pairs (˜xk, yk), where yk = (zk, ak) retains the current
+reasoning trace and skill calls, while ˜xk = C(xk) strips <think> blocks from earlier turns (j < k). Next, we
+measure token lengths over the formatted steps and drop any trajectory exceeding 64K tokens in full rather
+than truncating it, avoiding partial episodes that cut off late-stage recovery and completion. The surviving
+2,593 trajectories yield DSFT with 55,412 decision samples (Fig. 3), partitioned by (environment, task, seed)
+so validation and held-out evaluation initial states never appear in training.
+Subsequent DAgger and refinement rollouts (Section 3.3) follow the same held-out test exclusions. Finally,
+because post-trained VLM agents are sensitive to skill-schema changes [22, 26, 27], we construct a parallel
+dataset for our real-robot 9B planner by re-collecting teacher supervision with the physical-robot skill schema
+at the same simulation decision states across all five suites (supplement), matching the exact sample count
+and training recipe with zero real-robot data.
+5
+
+
+[PDF page 6]
+RoboTwin
+7.4%
+RoboCasa 10.6%
+Standard
+26.1%
+Pro
+27.0%
+Plus
+28.9%
+LIBERO
+Standard
+Pro
+Plus
+55,412
+decision samples
+Figure 3: Composition of the SFT dataset. The dataset comprises 55,412 retained decision-level samples collected
+from LIBERO (Standard, Pro, and Plus), RoboCasa, and RoboTwin. Percentages show the share of samples per
+benchmark.
+3.3
+Model Training
+Supervised Fine-Tuning. Stage 1 (Fig. 2, left) fine-tunes Qwen3.5-9B [36] on DSFT as our compact
+local planner; its hybrid Gated DeltaNet (GDN) [37] and full-attention backbone processes long 64K-token
+interaction histories efficiently. Keeping the vision encoder frozen to preserve visual representations and reduce
+memory overhead, we update the multimodal connector and LLM via next-token negative log-likelihood over
+both the current reasoning trace and skill calls y = (z, a):
+LSFT(θ) = −E(˜x,y)∼DSFT
+
+
+|y|
+X
+t=1
+log pθ(yt | ˜x, y<t)
+
+.
+(6)
+The resulting policy π0 provides a strong asynchronous baseline and initializes Stage 2.
+Time-Aligned DAgger and Self-Refinement.
+Offline SFT struggles when object layouts change and
+often imitates slow, single-step calls. Stage 2 (Fig. 2, center) addresses both by rolling out the current student
+πi on disjoint training seeds Strain. Let E(ξ, ∆t) denote how the world state ξ and running skills evolve over
+∆t. Querying the remote teacher (∆ttch ≫∆tk) on a live 20 Hz clock lets the world drift for ∆ttch before
+its label takes effect. We instead pause simulation at tk, query a∗
+k = πtch(˜xk) off-clock, and resume after the
+student’s own latency ∆tk, aligning supervision to the deployment state:
+ξon-clock
+k+1
+= E
+ξ(tk), ∆ttch
+̸
+= E
+ξ(tk), ∆tk
+
+= ξaligned
+k+1
+.
+(7)
+Unlike post-hoc relabeling of unpaused student rollouts—where an invalid commit or missed et enters
+unrecoverable states—executing a∗
+k after ∆tk keeps rollouts recoverable while matching the student’s in-
+flight view. These labels and teacher recovery rollouts form DDAg (s = tch). We also collect successful
+real-time student rollouts Don (s = stu), combining sequential motions into single-turn run_if chains with
+shorter <think> blocks. Over Dmix = DSFT ∪DDAg ∪Don (DSFT tagged s = tch), with each output split at
+yτ = </think>, we retrain πi+1 via
+LPost(θ) = −E(˜x,y,s)∼Dmix
+|y|
+X
+t=1
+¯wt(s) log pθ(yt | ˜x, y<t),
+(8)
+where ¯wt(s) = wt(s)/ P|y|
+j=1 wj(s) uses weights
+wt(s) =
+
+
+
+
+
+1,
+if s = stu,
+0,
+if s = tch and t ≤τ,
+1,
+if s = tch and t > τ.
+(9)
+6
+
+
+[PDF page 7]
+Setting wt(tch) = 0 on y1:τ lets the student learn teacher recovery actions a∗
+k without copying long teacher
+reasoning, while student rollouts keep reasoning concise.
+3.4
+Model Merging and Fast Inference
+Stage 2 checkpoints trade speed against recovery: multi-skill models excel at tight budgets, whereas DAgger
+models recover better on hard tasks. Stage 3 (Fig. 2, right) averages their LoRA [38] weights [39] (θ = P
+j βjθj,
+P
+j βj = 1) to combine both without extra runtime cost, then deploys θ with three optimizations that shrink
+∆tk = T (k)
+prefill + N (k)
+tok/vstu.
+Prefix-cached context (↓T (k)
+prefill). To reuse the KV cache across long episodes, we keep only the latest
+Wimg = 8 images (replacing older ones with placeholders) and, given L messages, compress old tool logs in
+fixed blocks of Bmsg = 50 while leaving the latest Ltail = 25 messages untouched:
+c(L) =
+L −Ltail
+Bmsg
+
+· Bmsg
+(Bmsg = 50, Ltail = 25),
+(10)
+so all tokens before c(L) remain identical from turn to turn and hit the prefix KV cache.
+Reasoning token limit (↓N (k)
+tok). We cap each <think> block at Bthink tokens; if reached, we inject
+</think> into the active sequence so the model outputs tool calls directly.
+Aligned speculative decoding (↑vstu). We use Qwen3.5-9B’s 6-step MTP [40] head ψ for speculative
+decoding [41] and fine-tune it [42] on merged-student rollouts Dstu (θ frozen):
+LMTP(ψ) = E(˜x,y)∼Dstu
+X
+t
+M
+X
+m=1
+λm
+DKL
+
+pθ(· | ˜x, y<t+m)
+
+
+
+ q(m)
+ψ
+(· | uθ
+t, yt:t+m−1)
+
+,
+(11)
+using full-vocabulary forward KL via the shared frozen LM head (uθ
+t, rollout tokens yt:t+m−1, λm =0.7m−1,
+M =4), with 6-step (T, top-k, top-p) rejection sampling [41].
+4
+Experiments and Results
+We examine three questions: (1) how much asynchronous scheduling improves task completion with a fixed
+DeepSeek-V4.1-Flash planner, (2) how our compact Qwen3.5-9B planner compares with API-based and local
+baselines across time budgets, and (3) how both planners transfer zero-shot to real robots.
+4.1
+Experimental Setup
+We evaluate on 40 LIBERO [31], 80 LIBERO-Pro [32], and 28 LIBERO-Plus [33] tasks in 20 Hz real-time
+simulation (1800 s wall-clock budget per task), reporting the unweighted mean success rate across benchmarks.
+Baselines include skill-based (RPent [4], AgenticRoboRL SFT/RL [23]), code-generation and self-improving
+(CaP-Agent0 [8], ASPIRE [9], RoboRSI [10]), and 3D visual agents (VIA [11]). Our agent shares RPent’s
+skill-library structure. All methods use DeepSeek-V4.1-Flash [6], except AgenticRoboRL and our Qwen3.5-9B
+student, which run locally. Each baseline starts from its native skill library and retains its planning-recovery
+loop without cross-task carryover, evaluated on one shared held-out initial state per task (seed=1) under
+uniform criteria (Fig. 4a: solved-task median; Table 2: all-task Med. and Cap. = E[min(Tπ, 1,800 s)]). For
+CaP-Agent0 and ASPIRE, the budget includes exploration time; RoboRSI uses a frozen library without
+test-time updates. Ablations cap turns at 100 per task (150 across restarts for our final student; 360 for
+1,800 s serial DeepSeek). RoboCasa [34] and RoboTwin [35] results are in the supplement due to limited
+open-source baseline support and follow the same trends.
+Real-world Experiments. We test zero-shot transfer across four setups (10 trials/pick and place, 5/knob or
+box, 60 total; Fig. 1, right; Fig. 5): single-arm Franka and RealMan (pick-and-place, knob turning), single-arm
+ReBot (adding box folding), and dual-arm RealMan (dual-knob turning, box folding). Franka-only RPent
+7
+
+
+[PDF page 8]
+and Inspect Robots [12] retain their native interfaces on DeepSeek-V4.1-Flash, while AgenticRoboRL (9B
+RL) and our serial and asynchronous variants use our hardware-safe skill set (Sections 3.1 and 3.2). Despite
+interface differences required for safety and sensing, all methods run strictly zero-shot without real-robot
+fine-tuning (local 9B models on a single RTX PRO 5000). Training and serving details are in the supplement.
+4.2
+Main Results
+Comparison with SoTA Baselines. Table 1 and Fig. 4 compare full systems across wall-clock budgets.
+CaP-Agent0, ASPIRE, and RoboRSI achieve low completion under tight budgets, confirming that long-budget
+success does not translate into fast execution. While RPent leads among external baselines, RA-RT (DeepSeek)
+completes most tasks even under tight budgets and maintains its lead as the budget expands. Compared with
+RPent, which shares the same planner model and skill-library structure, RA-RT achieves higher completion
+rates with a shorter median completion time on successful episodes (Fig. 4a).
+Table 1: Success rates (%) under execution time budgets of 200, 400, and 800 seconds in real-time
+simulation (1× real-time clock). Average is the unweighted mean across the three benchmarks. Model configurations
+and evaluation protocols are detailed in Sec. 4.1.
+Method
+LIBERO (40)
+LIBERO-Pro (80)
+LIBERO-Plus (28)
+Average
+200 s
+400 s
+800 s
+200 s
+400 s
+800 s
+200 s
+400 s
+800 s
+200 s
+400 s
+800 s
+RPent [4]
+12.5
+32.5
+57.5
+30.0
+58.8
+76.3
+21.4
+53.6
+64.3
+21.3
+48.3
+66.0
+AgenticRoboRL (Qwen3.5-9B SFT) [23]
+10.0
+27.5
+50.0
+5.0
+21.3
+41.3
+3.6
+21.4
+46.4
+6.2
+23.4
+45.9
+AgenticRoboRL (Qwen3.5-9B RL) [23]
+5.0
+27.5
+55.0
+7.5
+28.8
+51.3
+0.0
+17.9
+46.4
+4.2
+24.7
+50.9
+CaP-Agent0 [8]
+0.0
+0.0
+0.0
+0.0
+0.0
+1.3
+0.0
+0.0
+3.6
+0.0
+0.0
+1.6
+ASPIRE [9]
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+RoboRSI [10]
+0.0
+0.0
+5.0
+0.0
+0.0
+2.5
+0.0
+0.0
+0.0
+0.0
+0.0
+2.5
+VIA [11]
+2.5
+10.0
+20.0
+1.3
+11.3
+18.8
+3.6
+3.6
+14.3
+2.4
+8.3
+17.7
+RA-RT (DeepSeek)
+95.0
+100.0
+100.0
+62.5
+76.3
+80.0
+82.1
+96.4
+100.0
+79.9
+90.9
+93.3
+RA-RT (Qwen3.5-9B)
+90.0
+92.5
+97.5
+48.8
+57.5
+72.5
+82.1
+89.3
+96.4
+73.6
+79.8
+88.8
+Effect of Asynchronous Scheduling. In Table 2, † marks DeepSeek-V4.1-Flash runs without task notes,
+capped at 600 s and 100 turns per task. Later budget columns repeat the 600 s success rates. Safeguards
+raised mean serial completion from 63.3% to 80.2%. With safeguards fixed, asynchronous scheduling raised
+completion to 86.8% and reduced the all-task median time from 158.5 s to 60.0 s. The separate 1,800 s serial
+run (‡, 360-turn limit) reached 77.1%.
+Analysis of Local Planner.
+Deployed locally without external APIs, RA-RT (Qwen3.5-9B) ranks second
+across all budgets in Table 1, outperforming RPent and both AgenticRoboRL models by wide margins. Even
+without notes, cold-start RA-RT (9B) reaches 85.9% mean completion at 1,800 s (Cap. = 435.1 s; supplement),
+beating 1,800 s vanilla serial DeepSeek (77.1%, 917.7 s) in under half the expected time; with restarts and
+notes, it approaches RA-RT (DeepSeek) (Fig. 4b), trailing mainly on Pro swaps.
+4.3
+Efficiency Analysis
+By 200 s (Fig. 4b), RA-RT (9B) matches the completion that blocking RPent needs > 20 min to reach. On
+solved tasks (Fig. 4a), RA-RT (DeepSeek) and RA-RT (9B) share similar medians (35.0 s vs. 36.6 s); across all
+148 tasks, the 9B planner has a lower median completion time (46.7 vs. 59.5 s), while the DeepSeek planner
+has a lower mean capped time (253.2 vs. 343.8 s).
+4.4
+Ablation Study
+Table 2 (bottom) tracks cumulative student gains (single-factor ablations in the supplement). (1) Speculative
+decoding and quantization. On a paired 70-task subset, 6-step MTP doubles decoding speed and cuts timeouts,
+while KL-aligned drafting and 8-bit serving halve median time. On our 24-task validation set, 8-bit W8A16/FP8
+preserve accuracy, whereas 4-bit NVFP4 suffers 3D drift (supplement). (2) Action-only supervision and DAgger.
+8
+
+
+[PDF page 9]
+Table 2: Scheduling ablation (top) and student progression (bottom). Three-benchmark mean (%), all-task
+Med. (s), and Cap. (s) = E[min(Tπ, 1,800)]. †600 s cap without notes; ‡full-1,800 s vanilla serial run (63.3% / 380.7 s
+Med. at 600 s†).
+Variant
+200 s
+400 s
+800 s
+1800 s
+Med.
+Cap.
+Scheduling & runtime (DeepSeek-V4.1-Flash)
+Vanilla serial (RPent [4])
+29.5†
+57.9†
+63.3†
+77.1‡
+702.1‡
+917.7‡
++ Execution safeguards (serial)†
+57.9
+75.4
+80.2
+80.2
+158.5
+512.8
++ Asynchronous scheduling†
+79.7
+86.0
+86.8
+86.8
+60.0
+352.5
++ Restarts & notes = RA-RT (DeepSeek)
+79.9
+90.9
+93.3
+93.3
+59.5
+253.2
+Learning and inference (Qwen3.5-9B)
+SFT student + 6-step MTP
+26.0
+39.0
+53.8
+71.0
+596.0
+843.4
++ Safeguard fixes & action-only distill.
+34.9
+49.2
+69.1
+78.6
+408.2
+700.5
++ Aligned MTP & 8-bit serving
+56.5
+65.5
+76.1
+82.3
+187.9
+581.8
++ Time-aligned DAgger & weight merging
+60.0
+71.0
+82.3
+83.5
+132.0
+489.1
++ Refinement & safeguards = RA-RT (9B)
+73.6
+79.8
+88.8
+92.1
+46.7
+343.8
+30
+60
+120
+300
+600
+1200
+1800
+Median Completion Time of Solved Tasks (s, log scale)  ↓
+20
+40
+60
+80
+100
+Mean Success Rate (%)  ↑
+Ours (DeepSeek) (35.0 s, 93.3%)
+Ours (Qwen3.5-9B)
+(36.6 s, 92.1%)
+RPent
+(300 s, 79.8%)
+AgenticRoboRL (9B SFT)
+(615 s, 68.0%)
+AgenticRoboRL (9B RL)
+(450 s, 63.7%)
+ASPIRE
+(1220 s, 44.5%)
+VIA
+(870 s, 41.0%)
+RoboRSI
+(1620 s, 17.2%)
+CaP-Agent0
+(1725 s, 15.5%)
+DeepSeek (Serial)
+(494 s, 77.1%)
+←  Better (faster completion & higher success rate)
+(a) Mean success rate within 1,800 s vs. median completion
+time of successful tasks.
+0
+200
+400
+800
+1200
+1800
+Episode Wall-Clock Budget B (s)
+0
+20
+40
+60
+80
+100
+Mean Success Rate Fπ(B) (%)
+200 s
+400 s
+800 s
+Ours (DeepSeek) (93.3%)
+Ours (Qwen3.5-9B) (92.1%)
+RPent (79.8%)
+DS Serial (77.1%)
+Agentic (9B SFT) (68.0%)
+Agentic (9B RL) (63.7%)
+ASPIRE (44.5%)
+VIA (41.0%)
+RoboRSI (17.2%)
+CaP-Agent0 (15.5%)
+(b) Mean success rate under different time budgets.
+Figure 4: Time-constrained task completion and execution efficiency.
+(a) Both of our planners sit in the
+upper-left high-completion, low-latency region, well ahead of blocking baselines. (b) Cumulative completion Fπ(B)
+over B ∈[0, 1,800] s.
+Masking teacher <think> tokens (Eq. (9)) with safeguard fixes lifts unmerged completion without verbose
+CoT drift (supplement); time-aligned DAgger with weight merging boosts long-budget recovery. (3) Multi-skill
+refinement and merging.
+Short multi-skill rollouts accelerate early turns at the cost of hard recoveries
+(supplement), whereas merging with safeguards reduces capped mean time by a factor of 2.45 and median
+time by a factor of more than 12 relative to SFT.
+4.5
+Real-World Deployment
+Matched API Planner. Holding DeepSeek-V4.1-Flash fixed, RA-RT (DeepSeek, Async) outperforms
+its Serial counterpart and existing API frameworks (Inspect Robots [12], Franka-only RPent [4]; Fig. 5
+and Table 3) while lowering TTFT via compact context management. Rather than stalling after each read or
+motion, overlapping planning with execution queues predictable follow-up actions via run_if and reacts early
+to slip or alignment errors, especially on wrist-camera ReBot and bimanual RealMan.
+Zero-Shot 9B Capability and Speed. Within the 9B class, RA-RT (Qwen3.5-9B, Async) far outperforms
+AgenticRoboRL (9B RL) [23], which is trained for blocking simulation calls and adapts poorly to physical
+skills. Despite being nearly two orders of magnitude smaller than the DeepSeek teacher [6] and using zero
+real-robot data, our local 9B planner transfers zero-shot across all four setups at sub-0.4 s TTFT on one RTX
+PRO 5000. With asynchronous scheduling (whereas Serial mode drops completion), it beats cloud DeepSeek
+(Serial) overall, matches or edges RA-RT (DeepSeek, Async) on single- and dual-arm knobs, and transfers
+reliably to multi-step P&P—combining generality and speed at 9B scale.
+9
+
+
+[PDF page 10]
+Table 3: Zero-shot real-world evaluation across four robot setups and nine manipulation tasks (10 trials
+per multi-step pick-and-place task P&P, 5 trials per knob or box-folding task; 60 trials total). Cells report successful
+trials, Overall success, and single-turn TTFT (local 9B on RTX PRO 5000 vs. the DeepSeek API); RPent [4] supports
+Franka only.
+Method
+TTFT
+Franka (1-Arm)
+RealMan (1-Arm)
+ReBot (1-Arm)
+RealMan (2-Arm)
+Overall
+(ms)
+P&P
+Knob
+P&P
+Knob
+P&P
+Knob
+Box
+2-Knob
+Box
+(n = 60)
+RPent (DeepSeek) [4]
+1518
+3/10
+2/5
+—
+—
+—
+—
+—
+—
+—
+5/15 (33.3%)
+Inspect Robots (DeepSeek) [12]
+1200
+2/10
+3/5
+3/10
+1/5
+1/10
+2/5
+0/5
+1/5
+0/5
+13/60 (21.7%)
+AgenticRoboRL (9B RL) [23]
+1932
+3/10
+0/5
+1/10
+1/5
+4/10
+3/5
+0/5
+0/5
+0/5
+12/60 (20.0%)
+DeepSeek-V4.1-Flash (Serial)
+1385
+8/10
+4/5
+3/10
+2/5
+7/10
+5/5
+1/5
+0/5
+1/5
+31/60 (51.7%)
+RA-RT (DeepSeek, Async)
+938
+8/10
+5/5
+7/10
+4/5
+10/10
+5/5
+4/5
+2/5
+3/5
+48/60 (80.0%)
+RA-RT (Qwen3.5-9B, Serial)
+393
+3/10
+4/5
+4/10
+4/5
+4/10
+4/5
+0/5
+2/5
+0/5
+25/60 (41.7%)
+RA-RT (Qwen3.5-9B, Async)
+395
+7/10
+4/5
+5/10
+5/5
+7/10
+5/5
+1/5
+3/5
+0/5
+37/60 (61.7%)
+Figure 5: Zero-shot real-world deployment across four setups and nine tasks. Top: single-arm P&P, knob/cap
+turning, and box folding on Franka, RealMan, and wrist-camera ReBot. Bottom: dual-knob turning and multi-stage
+deformable box folding on bimanual RealMan.
+Long-Horizon Deformable Tasks. Conversely, our 9B planner struggles on complex long-horizon tasks
+such as deformable box folding, where RA-RT (DeepSeek, Async) succeeds via broad pretraining priors. We
+trace this gap to two causes: (i) bounded context, as multi-stage folding tracks flap states over long histories
+where our 64K cap and sliding visual/log window drop early cues; and (ii) scarce data coverage, as such tasks
+are nearly absent from our SFT, DAgger, and refinement datasets, making useful folding strategies hard to
+learn.
+5
+Conclusion and Limitations
+We present an asynchronous skill-scheduling method that allows robots to plan subsequent steps while
+executing actions and adjust to execution feedback. Experiments show that our method improves task success
+rates and reduces completion time. Our local 9B planner outperforms the serial teacher, approaches the
+asynchronous teacher, and transfers to single- and dual-arm robots without fine-tuning on real-robot data.
+Three limitations remain. First, our 3D perception relies on calibrated depth sensors and requires a fallback
+to VLA skills when reflections cause missing depth measurements. Second, motion is not smoothly connected
+across skills, so the robot arm still pauses at skill boundaries. Third, although the simulation-trained planner
+transfers to real-world pick-and-place and knob-turning tasks, its generalization to deformable-object tasks
+such as box folding remains limited by insufficient simulation coverage. Future work could test whether
+blending consecutive motions reduces pauses when the planner has already committed the next skill. For box
+folding, simulated cases in which a flap slips or reopens could help the planner learn when to repeat an earlier
+step.
+10
+
+
+[PDF page 11]
+LLM Usage Statement
+We used general-purpose large language models (Gemini and GPT models) solely as assistive tools during
+manuscript preparation and experiment development, specifically for language polishing, grammar refinement,
+LaTeX formatting, and routine code debugging. No LLMs were used to generate experimental results, fabricate
+citations, or formulate scientific claims. All text, mathematical derivations, code, and empirical findings in this
+paper were originally drafted, thoroughly verified, and approved by the authors, who take full responsibility
+for the entire submission.
+References
+[1] Brian Ichter, Anthony Brohan, Yevgen Chebotar, Chelsea Finn, Karol Hausman, Alexander Herzog, Daniel Ho,
+Julian Ibarz, Alex Irpan, Eric Jang, Ryan Julian, Dmitry Kalashnikov, Sergey Levine, Yao Lu, Carolina Parada,
+Kanishka Rao, Pierre Sermanet, Alexander T Toshev, Vincent Vanhoucke, Fei Xia, Ted Xiao, Peng Xu, Mengyuan
+Yan, Noah Brown, Michael Ahn, Omar Cortes, Nicolas Sievers, Clayton Tan, Sichun Xu, Diego Reyes, Jarek
+Rettinghouse, Jornell Quiambao, Peter Pastor, Linda Luu, Kuang-Huei Lee, Yuheng Kuang, Sally Jesmonth,
+Nikhil J. Joshi, Kyle Jeffrey, Rosario Jauregui Ruano, Jasmine Hsu, Keerthana Gopalakrishnan, Byron David,
+Andy Zeng, and Chuyuan Kelly Fu. Do As I Can, Not As I Say: Grounding Language in Robotic Affordances. In
+Conference on Robot Learning, volume 205, pages 287–318, 2023. URL https://proceedings.mlr.press/v205/
+ichter23a.html.
+[2] Wenlong Huang, Fei Xia, Ted Xiao, Harris Chan, Jacky Liang, Pete Florence, Andy Zeng, Jonathan Tompson,
+Igor Mordatch, Yevgen Chebotar, Pierre Sermanet, Tomas Jackson, Noah Brown, Linda Luu, Sergey Levine,
+Karol Hausman, and Brian Ichter. Inner Monologue: Embodied Reasoning through Planning with Language
+Models. In Conference on Robot Learning, volume 205, pages 1769–1782, 2023. URL https://proceedings.mlr.
+press/v205/huang23c.html.
+[3] Jacky Liang, Wenlong Huang, Fei Xia, Peng Xu, Karol Hausman, Brian Ichter, Pete Florence, and Andy
+Zeng. Code as Policies: Language Model Programs for Embodied Control. In IEEE International Conference
+on Robotics and Automation, pages 9493–9500, 2023. doi: 10.1109/ICRA48891.2023.10160591. URL https:
+//doi.org/10.1109/ICRA48891.2023.10160591.
+[4] Yixian Zhang, Huanming Zhang, Feng Gao, Xiao Li, Zhihao Liu, Yi Nie, Chunyang Zhu, Jiaxing Qiu, Yuchen
+Yan, Jiyuan Liu, Wenhao Tang, Jiaji Rao, Zhengru Fang, Changxu Wei, Yu Wang, Wenbo Ding, and Chao Yu.
+Harness VLA: Steering Frozen VLAs into Reliable Manipulation Primitives via Memory-Guided Agents. arXiv
+preprint arXiv:2607.08448, 2026. URL https://arxiv.org/abs/2607.08448v5.
+[5] Mengzhao Jia, Yang Lin, Xixin Zhang, Zhihan Zhang, Xiaobai Liu, and Meng Jiang. Agent as Policy for Robotic
+Manipulation. arXiv preprint arXiv:2609.12541, 2026. URL https://arxiv.org/abs/2609.12541v3.
+[6] DeepSeek-AI.
+DeepSeek-V4.1-Flash:
+Pushing the Limits of KV Cache Compression.
+arXiv preprint
+arXiv:2609.19969, 2026. URL https://arxiv.org/abs/2609.19969v1.
+[7] Stephane Ross, Geoffrey Gordon, and Drew Bagnell. A Reduction of Imitation Learning and Structured Prediction
+to No-Regret Online Learning. In International Conference on Artificial Intelligence and Statistics, volume 15,
+pages 627–635, 2011. URL https://proceedings.mlr.press/v15/ross11a.html.
+[8] Letian Fu, Justin Yu, Karim El-Refai, Ethan Kou, Haoru Xue, Huang Huang, Wenli Xiao, Li Fei-Fei, Guanya
+Shi, Jiajun Wu, S. Shankar Sastry, Yuke Zhu, Ken Goldberg, and Linxi Fan.
+CaP-X: A Framework for
+Benchmarking and Improving Coding Agents for Robot Manipulation. In International Conference on Machine
+Learning, volume 306 of Proceedings of Machine Learning Research, pages 32155–32212, 2026. URL https:
+//proceedings.mlr.press/v306/fu26u.html.
+[9] Runyu Lu, Yubo Wu, Ethan Kou, Haotian Lin, Letian Fu, Wenli Xiao, Ajay Mandlekar, Yinzhen Xu, Guanya
+Shi, Ken Goldberg, Ang Chen, Mosharaf Chowdhury, Jan Kautz, Yuke Zhu, Linxi “Jim” Fan, and Guanzhi
+Wang. ASPIRE: Agentic Skills Discovery for Robotics. arXiv preprint arXiv:2607.00272, 2026. URL https:
+//arxiv.org/abs/2607.00272v2.
+[10] Zimo Wen, Yijin Chen, Yuxuan Cao, Wendi Chen, Yanwen Zou, Wenye Yu, Fuhang Kuang, Han Xue, Jun Lv,
+Chuan Wen, and Cewu Lu. RoboRSI: Stable, Efficient, and Reusable Robot Self-Evolution in Complex Real-World
+Environments. arXiv preprint arXiv:2610.12424, 2026. URL https://arxiv.org/abs/2610.12424.
+11
+
+
+[PDF page 12]
+[11] Hengyuan Hu, Jensen Gao, Priya Sundaresan, Satvik Sharma, Jeannette Bohg, and Dorsa Sadigh. VIA: Visual
+Interface Agent for Robot Control. arXiv preprint arXiv:2607.11119, 2026. URL https://arxiv.org/abs/2607.
+11119.
+[12] Christopher Leet, Achu Menon, Sravanthi Machcha, Sabrina Zou, Aayushya Patel, Aditya Kumar Singh, Anish Kr
+Singh, Galaba Vamsi, Javin Ahuja, Sai Asish Yamani, Tushar Anand, Vedang Alle, Zihan Jack Zhang, Tzu Kit
+Chan, and Jay Chooi. Inspect Robots: Evaluating the Capabilities and Safety of Embodied AI. arXiv preprint
+arXiv:2610.06306, 2026. URL https://arxiv.org/abs/2610.06306.
+[13] Yangqing Zheng, Shunqi Mao, Dingxin Zhang, and Weidong Cai. Reflex First, Reflect Later: Latency-Aware
+Embodied LLM Agents for Dynamic Response. arXiv preprint arXiv:2506.07223, 2025. URL https://arxiv.
+org/abs/2506.07223v2.
+[14] SenseNova, Joint Research Team, Zhongang Cai, Ziang Cao, Tailai Chen, Han Chong Chua, Linjun Dai, Hanming
+Deng, Hokin Deng, Haiwen Diao, Chenjing Ding, Weichen Fan, Xiao Fu, Zerui Gong, Chenyang Gu, Zexin He,
+Zhi Hou, Bo Li, Qinyue Li, Quanzhou Li, Xiaowan Li, Zhichao Liao, Dahua Lin, Zilong Lin, Bo Liu, Chunxiao
+Liu, Pengfei Liu, Tianqi Liu, Ziwei Liu, Chen Change Loy, Lewei Lu, Jiapeng Luo, Yuexiao Ma, Liang Pan,
+Xingang Pan, Oscar Qian, Ziyi Shang, Yuyao Shao, Dawei Su, Dacheng Tao, Qingyi Tao, Quan Wang, Ruisi
+Wang, Xiaogang Wang, Ziyi Wang, Beichen Wen, Donghao Wu, Jiaxu Wu, Silei Wu, Xiaoming Wu, Zhonghua
+Wu, Hongcan Xiao, Weiye Xu, Atsushi Yamashita, Lei Yang, Zhe Yang, Baiqiao Yin, Wanqi Yin, Hanfei Zhao,
+Tianbo Zhong, Long Zhuo, and Jing Zuo. Has GPT-6-Astra Achieved Embodied Intelligence? arXiv preprint
+arXiv:2610.22471, 2026. URL https://arxiv.org/abs/2610.22471v2.
+[15] Shuaijun Liu, Feiyang You, Xingwei Chen, and Ningxin Su. When Replanning Becomes the Bottleneck: Budgeted
+Replanning for Embodied Agents. In Proceedings of the 43rd International Conference on Machine Learning,
+volume 306 of Proceedings of Machine Learning Research, pages 79500–79519, 2026. URL https://proceedings.
+mlr.press/v306/liu26fo.html.
+[16] Ted Xiao, Eric Jang, Dmitry Kalashnikov, Sergey Levine, Julian Ibarz, Karol Hausman, and Alexander Herzog.
+Thinking While Moving: Deep Reinforcement Learning with Concurrent Control. In International Conference on
+Learning Representations, 2020. URL https://openreview.net/forum?id=SJexHkSFPS.
+[17] Bingxin Xu, Wenrui Bao, Xinxin Liu, Jiawei Zhou, Yuzhang Shang, and Emilio Ferrara. ChunkAct: Action
+Chunking for Agentic Robotics. arXiv preprint arXiv:2610.18874, 2026. URL https://arxiv.org/abs/2610.
+18874.
+[18] Linfeng Zhao, Haojie Huang, Jiayuan Mao, Weiyu Liu, Lawson L. S. Wong, and Mykel J. Kochenderfer.
+Retriever: Composing the Perception-Reasoning-Action Loop for Long-Horizon Manipulation. arXiv preprint
+arXiv:2607.17213, 2026. URL https://arxiv.org/abs/2607.17213v2.
+[19] Pengfei Zhou, Yixing Ma, Zhengfeiyang Zhang, Haoyuan Chen, Zhenglin Wan, Hexin Wang, Wangbo Zhao, and
+Yang You. REA: A Routed Embodied Agent Runtime for Asynchronous Brain-Cerebellum Control. arXiv preprint
+arXiv:2610.42053, 2026. URL https://arxiv.org/abs/2610.42053.
+[20] Yanjiang Guo, Yen-Jen Wang, Lihan Zha, and Jianyu Chen. DoReMi: Grounding Language Model by Detecting
+and Recovering from Plan-Execution Misalignment. In IEEE/RSJ International Conference on Intelligent Robots
+and Systems, pages 12124–12131, 2024. doi: 10.1109/IROS58592.2024.10802284. URL https://arxiv.org/abs/
+2307.00329v4.
+[21] Guojun Chen, Alex Schott, and Lin Zhong. TypeGo: An OS Runtime for Embodied Agents. arXiv preprint
+arXiv:2607.05482, 2026. URL https://arxiv.org/abs/2607.05482v1.
+[22] Haowen Liu, Xirui Li, Shaoxiong Yao, Peng Shi, Tianyi Zhou, Jia-Bin Huang, Furong Huang, and Jiayuan Mao.
+Guava: Distilling Frontier VLMs into a Compact Agent through a Robotic Manipulation Harness. arXiv preprint
+arXiv:2606.18363, 2026. URL https://arxiv.org/abs/2606.18363v3.
+[23] Xinxin Liu, Bingxin Xu, Wenrui Bao, Ming Li, Wentao Bao, Chen Chen, and Yuzhang Shang. AgenticRoboRL:
+Bringing Coding-Agent Post-Training to Agentic Robotics.
+arXiv preprint arXiv:2610.28589, 2026.
+URL
+https://arxiv.org/abs/2610.28589v2.
+[24] Jiaming Tang, Zhuoyang Zhang, Junxian Guo, Fangzhou Zhao, Yilong Zhao, Zekai Li, Xingyang Li, Yuyang Zhao,
+Song Bian, Zhijian Liu, and Song Han. Training Reasoning Models in Simulation to Natively Use Real Robots.
+arXiv preprint arXiv:2611.18562, 2026. URL https://arxiv.org/abs/2611.18562.
+12
+
+
+[PDF page 13]
+[25] Zhixuan Zhao, Peiyan Li, Enhao Zhang, Yueran Tao, Hao Wang, Chenghao Yue, Lei Lv, Wentao Zhao, Jiahao
+Chen, Xin Liu, Kangyao Huang, Yu Luo, and Huaping Liu. TimelyDAgger: Timing-Aware Expert Querying for
+VLA Policy Improvement. arXiv preprint arXiv:2609.33157, 2026. URL https://arxiv.org/abs/2609.33157.
+[26] Zehui Chen, Kuikun Liu, Qiuchen Wang, Wenwei Zhang, Jiangning Liu, Dahua Lin, Kai Chen, and Feng Zhao.
+Agent-FLAN: Designing Data and Methods of Effective Agent Tuning for Large Language Models. In Findings
+of the Association for Computational Linguistics: ACL 2024, pages 9354–9366, 2024. doi: 10.18653/v1/2024.
+findings-acl.557. URL https://aclanthology.org/2024.findings-acl.557/.
+[27] Yizheng Wu, Jiashen Hua, Bing Deng, and Jieping Ye. VC-Tooler: Learning Compositional and Adaptive Visual
+Tool Use. arXiv preprint arXiv:2608.02217, 2026. URL https://arxiv.org/abs/2608.02217v1.
+[28] Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail, Michael Robert
+Equi, Chelsea Finn, Niccolo Fusai, Manuel Y. Galliker, Dibya Ghosh, Lachy Groom, Karol Hausman, Brian
+Ichter, Szymon Jakubczak, Tim Jones, Liyiming Ke, Devin LeBlanc, Sergey Levine, Adrian Li-Bell, Mohith
+Mothukuri, Suraj Nair, Karl Pertsch, Allen Z. Ren, Lucy Xiaoyang Shi, Laura Smith, Jost Tobias Springenberg,
+Kyle Stachowicz, James Tanner, Quan Vuong, Homer Walke, Anna Walling, Haohuan Wang, Lili Yu, and
+Ury Zhilinsky.
+π0.5: a Vision-Language-Action Model with Open-World Generalization.
+In Conference on
+Robot Learning, volume 305 of Proceedings of Machine Learning Research, pages 17–40, 2025. URL https:
+//proceedings.mlr.press/v305/black25a.html.
+[29] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail, Michael Robert Equi, Chelsea Finn, Niccolo Fusai,
+Lachy Groom, Karol Hausman, Brian Ichter, Szymon Jakubczak, Tim Jones, Liyiming Ke, Sergey Levine,
+Adrian Li-Bell, Mohith Mothukuri, Suraj Nair, Karl Pertsch, Lucy Xiaoyang Shi, Laura Smith, James Tanner,
+Quan Vuong, Anna Walling, Haohuan Wang, and Ury Zhilinsky. π0: A Vision-Language-Action Flow Model
+for General Robot Control. In Robotics: Science and Systems, 2025. doi: 10.15607/RSS.2025.XXI.010. URL
+https://roboticsproceedings.org/rss21/p010.html.
+[30] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoubhik Debnath, Ronghang Hu, Didac Suris Coll-Vinent,
+Chaitanya Ryali, Kalyan Vasudev Alwala, Haitham Khedr, Andrew Huang, Jie Lei, Tengyu Ma, Baishan Guo,
+Arpit Kalla, Markus Marks, Joseph Greer, Meng Wang, Peize Sun, Roman Rädle, Triantafyllos Afouras, Effrosyni
+Mavroudi, Katherine Xu, Tsung-Han Wu, Yu Zhou, Liliane Momeni, Rishi Hazra, Shuangrui Ding, Sagar Vaze,
+Francois Porcher, Feng Li, Siyuan Li, Aishwarya Kamath, Ho Kei Cheng, Piotr Dollár, Nikhila Ravi, Kate Saenko,
+Pengchuan Zhang, and Christoph Feichtenhofer. SAM 3: Segment Anything with Concepts. In International
+Conference on Learning Representations, 2026. URL https://proceedings.iclr.cc/paper_files/paper/2026/
+hash/e0982cbc81401df3430ee1ff780dc7a2-Abstract-Conference.html.
+[31] Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter Stone. LIBERO: Benchmarking
+Knowledge Transfer for Lifelong Robot Learning. In Advances in Neural Information Processing Systems, Datasets
+and Benchmarks Track, volume 36, pages 44776–44791, 2023. URL https://proceedings.neurips.cc/paper_
+files/paper/2023/hash/8c3c666820ea055a77726d66fc7d447f-Abstract-Datasets_and_Benchmarks.html.
+[32] Xueyang Zhou, Yangming Xu, Guiyao Tie, Yongchao Chen, Guowen Zhang, Duanfeng Chu, Pan Zhou, and
+Lichao Sun. LIBERO-PRO: Towards Robust and Fair Evaluation of Vision-Language-Action Models Beyond
+Memorization. arXiv preprint arXiv:2510.03827, 2025. URL https://arxiv.org/abs/2510.03827v2.
+[33] Senyu Fei, Siyin Wang, Junhao Shi, Zihao Dai, Jikun Cai, Pengfang Qian, Li Ji, Xinzhe He, Shiduo Zhang,
+Zhaoye Fei, Jinlan Fu, Jingjing Gong, and Xipeng Qiu. LIBERO-Plus: A Progressive Robustness Benchmark
+for Visual-Language-Action Models. In IEEE/CVF Conference on Computer Vision and Pattern Recognition,
+pages 38574–38583, 2026. URL https://openaccess.thecvf.com/content/CVPR2026/html/Fei_LIBERO-Plus_
+A_Progressive_Robustness_Benchmark_for_Visual-Language-Action_Models_CVPR_2026_paper.html.
+[34] Soroush Nasiriany, Abhiram Maddukuri, Lance Zhang, Adeet Parikh, Aaron Lo, Abhishek Joshi, Ajay Mandlekar,
+and Yuke Zhu. RoboCasa: Large-Scale Simulation of Household Tasks for Generalist Robots. In Robotics: Science
+and Systems, 2024. doi: 10.15607/RSS.2024.XX.050. URL https://roboticsproceedings.org/rss20/p050.
+html.
+[35] Yao Mu, Tianxing Chen, Zanxin Chen, Shijia Peng, Zhiqian Lan, Zeyu Gao, Zhixuan Liang, Qiaojun Yu, Yude Zou,
+Mingkun Xu, Lunkai Lin, Zhiqiang Xie, Mingyu Ding, and Ping Luo. RoboTwin: Dual-Arm Robot Benchmark with
+Generative Digital Twins. In IEEE/CVF Conference on Computer Vision and Pattern Recognition, pages 27649–
+27660, 2025. doi: 10.1109/CVPR52734.2025.02575. URL https://openaccess.thecvf.com/content/CVPR2025/
+html/Mu_RoboTwin_Dual-Arm_Robot_Benchmark_with_Generative_Digital_Twins_CVPR_2025_paper.html.
+13
+
+
+[PDF page 14]
+[36] Qwen Team. Qwen3.5: Towards native multimodal agents. https://qwen.ai/blog?id=qwen3.5, February 2026.
+[37] Songlin Yang, Jan Kautz, and Ali Hatamizadeh. Gated Delta Networks: Improving Mamba2 with Delta Rule.
+In International Conference on Learning Representations, 2025. URL https://proceedings.iclr.cc/paper_
+files/paper/2025/hash/4904fad153f6434a7bcf04465d4be2cc-Abstract-Conference.html.
+[38] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu
+Chen. LoRA: Low-Rank Adaptation of Large Language Models. In International Conference on Learning
+Representations, 2022. URL https://openreview.net/forum?id=nZeVKeeFYf9.
+[39] Mitchell Wortsman, Gabriel Ilharco, Samir Yitzhak Gadre, Rebecca Roelofs, Raphael Gontijo-Lopes, Ari S.
+Morcos, Hongseok Namkoong, Ali Farhadi, Yair Carmon, Simon Kornblith, and Ludwig Schmidt. Model Soups:
+Averaging Weights of Multiple Fine-Tuned Models Improves Accuracy without Increasing Inference Time. In
+International Conference on Machine Learning, volume 162 of Proceedings of Machine Learning Research, pages
+23965–23998, 2022. URL https://proceedings.mlr.press/v162/wortsman22a.html.
+[40] Fabian Gloeckle, Badr Youbi Idrissi, Baptiste Rozière, David Lopez-Paz, and Gabriel Synnaeve. Better & Faster
+Large Language Models via Multi-token Prediction. In International Conference on Machine Learning, volume
+235 of Proceedings of Machine Learning Research, pages 15706–15734, 2024. URL https://proceedings.mlr.
+press/v235/gloeckle24a.html.
+[41] Yaniv Leviathan, Matan Kalman, and Yossi Matias. Fast Inference from Transformers via Speculative Decoding.
+In International Conference on Machine Learning, volume 202 of Proceedings of Machine Learning Research,
+pages 19274–19286, 2023. URL https://proceedings.mlr.press/v202/leviathan23a.html.
+[42] Yuxuan Cai, Xiaozhuan Liang, Xinghua Wang, Jin Ma, Haijin Liang, Jinwen Luo, Xinyu Zuo, Lisheng Duan,
+Yuyang Yin, and Xi Chen. FastMTP: Accelerating LLM Inference with Enhanced Multi-Token Prediction. arXiv
+preprint arXiv:2509.18362, 2025. URL https://arxiv.org/abs/2509.18362v1.
+14

@@ -1,0 +1,3319 @@
+
+[PDF page 1]
+ReflexMem: Fast, Verified Memory for Agentic Vision-Language-Action Policies
+Jike Zhong1
+Yuxiang Lai2
+Ke Wang3
+Ming Li4
+Qianzhong Chen3
+Xi Xiao5
+Ethan Y. Don1
+Arpita Chowdhury6
+Shao-Yuan Lo7
+Konstantinos Psounis1
+Zheda Mai8
+1University of Southern California
+2Emory University
+3Stanford University
+4University of Florida
+5University of Alabama at Birmingham
+6Boston University
+7National Taiwan University
+8The Ohio State University
+(a)
+The deciding fact has left the view
+Which container hides
+the blue cube?
+Which mat did the
+block come from?
+Which bin holds
+the banana?
+How many times did
+the light blink?
+(b)
+Brief events fall between model calls
+Lamp signal
+real trial, 30 Hz
+3 blinks of 0.3 s
+count frozen
+at start signal
+blink seen
+lamp on
+0
+2
+4
+6
+time (s)
+(c)
+Accurate and cheap
+success rate (%)
+RoboMME
+92.9
+88.3
+RMBench M(1)
+88.0
+53.0
+Real robot: bean scooping
+100.0
+50.0
+cost of one memory update
+log scale
+VLM writer call
+521 ms
+history encoding
+50 ms
+pixel verifier
+7 ms
+perception programs
+0.16 ms
+ReflexMem
+prior best
+ReflexMem
+Mem-0
+ReflexMem
+best baseline
+VLM writer
+every call (0.5 s)
+Chunk-rate writer
+every chunk (1 s)
+ReflexMem
+every frame (30 Hz)
+blink 1
+blink 2
+blink 3
+start signal
+count 1 ✗
+count 1 ✗
+count 3 ✓
+RoboMME
+RMBench
+Real robot
+Real robot
+earlier
+earlier
+earlier
+earlier
+Figure 1. Memory should be written at the rate of the world and read only when it changes. (a) In memory-dependent manipulation,
+the fact that decides the next action is no longer visible when the robot acts (insets: the earlier moment at which it was). (b) Lamp signal
+of a real trial with three blinks and the instants at which three write schedules observe it (▼: a blink seen by the writer; pink box: lamp
+region): writing once per VLM call or once per action chunk misses blinks, whereas ReflexMem writes from every frame. (c) Success rates
+of ReflexMem against the best published result on RoboMME, the released Mem-0 on the single-fact (M(1)) tasks of RMBench, and the
+strongest of four baselines on real-robot bean scooping; measured cost of one memory update (perception programs: per camera frame of
+the real-robot task; history encoding as in [8]).
+Abstract
+Vision-language-action (VLA) policies act on the current
+observation, yet many manipulation tasks hinge on facts that
+are no longer visible: how many times a lamp blinked, which
+bin holds an object, whether the last placement succeeded.
+Existing memory-augmented VLAs either compress visual
+history into tokens that the policy must learn to decode,
+or let a vision-language model (VLM) write the memory
+once per decision, which can miss brief events between calls
+and may record what was commanded rather than what
+happened. Our key insight is that writing a memory and
+reading it have different requirements: writing must be fast
+and verified, while reading needs reasoning only when the
+memory changes. To this end, we propose ReflexMem, a
+memory layer for agentic VLA systems, in which a language-
+level planner steers a VLA policy. Lightweight perception
+programs process the observation stream on a CPU and
+detect candidate events; a verifier confirms events caused
+by the robot before they are written to an explicit, human-
+readable task state; and a subgoal writer is invoked when
+this state changes rather than at every decision, passing a
+short instruction for the next step to a VLA policy whose ar-
+chitecture is unchanged. With π0.5 as the policy, ReflexMem
+completes 60 of 60 trials on two real-robot tasks, twice the
+strongest baseline on bean scooping, and achieves 92.9%
+on RoboMME with agent-written motion routines, within
+about three points of ground-truth memory, and 88.0% on
+the single-fact tasks of RMBench. The write path costs as lit-
+tle as 0.16 ms per camera frame, orders of magnitude below
+a VLM call.
+1
+arXiv:2611.38435v1  [cs.RO]  28 Nov 2026
+
+
+[PDF page 2]
+1. Introduction
+Vision-language-action (VLA) models [2, 3, 11, 21, 45] are
+rapidly becoming the default interface for general-purpose
+robot manipulation. Most are reactive: each chunk of actions
+is predicted from the current camera images and the instruc-
+tion alone. A robot asked to scoop beans “as many times as
+the light blinked” must act on a count that is no longer visible;
+a robot asked for the banana must recall which of two closed
+bins holds it. Benchmarks for such memory-dependent ma-
+nipulation quantify the gap: the reactive π0.5 [2] succeeds in
+only 17.9% of the episodes of RoboMME [8] and in 14.4%
+on the tasks of RMBench [5] that we study.
+Two families of remedies have emerged (Sec. 2). Percep-
+tual memories feed sampled frames, compressed tokens or
+video context into the policy [29, 30, 35, 37]; the facts that
+decide the next action (the task state) stay implicit and are re-
+encoded at every decision. Symbolic memories keep the task
+state outside the policy, written by a vision-language model
+(VLM) [8, 31] or with perception tools around a VLM or
+LLM planner [9, 40, 43]; they are readable, but they keep a
+large model in the write path or call one on a fixed schedule,
+with two consequences. First, a model called once per deci-
+sion sees only a few sampled frames between calls, so brief
+events, such as a 0.3 s lamp blink, are lost (Fig. 1b). Second,
+what is written is often the commanded subgoal [8, 29], and
+commanded actions fail: a missed press that is remembered
+as a press corrupts every later decision.
+Our key insight is that a memory has two operations with
+different requirements. Writing must keep pace with the
+world and must be backed by evidence that an event actually
+occurred. Reading, that is, reasoning over the remembered
+state to decide what to do next, can use the flexibility of
+a language model, but needs to run only when the state
+changes. A memory should therefore run on two clocks.
+To this end, we present ReflexMem, a memory layer
+built on this principle for agentic VLA systems, in which a
+language-level planner steers a VLA policy (Fig. 2). Memory
+is written like a reflex and read like a plan. (1) Perception
+programs, short image-processing and kinematic routines,
+process the observation stream on a CPU and raise candidate
+events. (2) Verified commits: an event that the robot’s own
+action should cause is written to an explicit, human-readable
+task state only after a learned pixel verifier, or a test on
+measured joint states, confirms it. (3) A state-triggered
+subgoal writer, a template or a VLM, is called when the
+task state changes rather than at every decision, and hands
+the next language subgoal, a short instruction for the next
+step, to the policy through its prompt.
+With π0.5 as the policy, ReflexMem completes 60 of 60
+trials of two memory-dependent tasks on a real bimanual
+robot, where the policy executes every action and no VLM
+is called; on bean scooping the strongest of four baselines
+reaches 50%. On RoboMME it achieves a 92.9% success
+rate, 4.6 points above the best published result, and on the
+five single-fact (M(1)) tasks of RMBench 88.0%, where the
+benchmark’s own memory policy, Mem-0, reaches 53.0%
+on the same seeds. On the eleven RoboMME tasks that
+the released policy executes (a motion routine acts on the
+other five), ReflexMem reaches 93.3%, against 90.2% for the
+best published method. Removing the task state reduces the
+success rate on RMBench from 88.0% to 26.0%; committing
+on a timer instead of the verifier reduces it on RoboMME
+from 80.9% to 47.0%; and at one write per action chunk,
+even an ideal per-frame detector recovers the blink count in
+only 8.6% of cases. Our contributions are as follows:
+• We identify the coupling of memory writing to the rate of
+a large model as a limitation of symbolic memories for
+VLAs, and propose to separate fast, verified writing from
+state-triggered reading.
+• We introduce ReflexMem, which realizes this separation
+with perception programs, verified commits to an explicit
+task state, and a state-triggered subgoal writer around a
+VLA policy whose architecture is unchanged.
+• We evaluate ReflexMem on two benchmarks and two real-
+robot tasks, with memory-removed controls, ablations of
+verification and write rate, configuration by a fresh coding
+agent (94.4% on 750 RoboMME test episodes), and a
+same-hardware cost comparison.
+2. Related work
+Vision-language-action models. VLA models map images
+and language to robot actions [2, 3, 21, 45]. Recent work
+adds reasoning to this reactive core: visual subgoals [42],
+latent reasoning tokens [17], predicted affordances and
+progress [27], and subtask planners [20, 41]. ReflexMem
+instead supplies the state that the current observation lacks.
+Memory for robot manipulation. RoboMME [8] and RM-
+Bench [5] isolate tasks whose correct action depends on the
+past (see also [6, 22]). One family of methods stores the past
+inside the policy, as sampled frames, token banks, keyframes,
+video context or past reasoning [8, 23, 24, 26, 29, 30, 35, 37];
+these memories remain implicit. A second family keeps the
+state outside the policy. A VLM emits the next subgoal from
+its own past subgoals [8] or from keyframes it selects at
+about 1 Hz [31], or routes a latent summary of its context to
+the action model [7]; Statler lets one language model write
+a world state from the commanded action and another read
+it [38]. Recent systems maintain the state with perception
+tools: Ledger runs a tracker and calls an LLM planner at step
+boundaries [9], SimpleARM gates a typed state on tool evi-
+dence while its subgoal VLM is queried every 16 steps [40],
+and HyMeS advances a state held in generated code by votes
+over periodic VLM and proprioceptive queries [43]; Mem-0
+and Notes-to-Self update on a trigger that the model itself
+declares [5, 14]. Each keeps a large model in its write path
+2
+
+
+[PDF page 3]
+WRITE PATH
+perception at up to camera rate  ·  verified before commit
+READ PATH
+on state change, not at every decision
+Observations
+RGB + joint states, 30 Hz
+Perception programs
+0.16 ms / frame
+lamp color
+wrist roll
+candidate events:  blink, pour,
+start signal
+Verified commit
+7 ms / check
+pixel verifier
+pixels (simulation),
+joints (robot)
+vt = 1.00 ≥τv
+Task state
+explicit memory
+counter
+blinks = 3
+counter
+pours = 2 of 3
+cursor
+scoop 3: dig
+log
+pour 2 ✓  22.9 s
+Subgoal writer
+template / VLM
+“scoop 3: dig and carry”
+VLA executor
+architecture unchanged
+At » π0.5( ¢ j ot, l, gt)
+Robot
+acts at 30 Hz
+on change
+subgoal
+gt
+actions
+ot
+(a)
+(b)
+A recorded bean-scooping demonstration (three blinks), replayed
+0 VLM calls
+   ·
+13 subgoal changes
+   ·
+13 commits
+   ·
+1,009 frames processed
+WRITE: every
+frame (30 Hz)
+commits to
+task state
+scoop
+in hand
+pour 1
+starts
+pour 1
+verified
+pour 2
+starts
+pour 2
+verified
+pour 3 starts:
+3 of 3
+lamp on/off:
+count 1, 2, 3
+start signal:
+count frozen
+READ: subgoal
+on change
+0
+5
+10
+15
+20
+25
+30
+time (s)
+0–4.7 s: “wait for the light: no green blink yet”, then “light on/off: k green blinks so far”;   dig k = “scoop k: dig and carry”;   dump k = “scoop k: dump and return”
+“yellow go: pick up the
+scoop, scoop 3 times”
+dig 1
+dump 1
+dig 2
+dump 2
+dig 3
+“done, put down the scoop and return”
+✓ commit
+0
+2
+4 s
+10
+20
+30 s
+RoboMME
+blink 1
+start signal
+dig 1
+pour 1
+pour 2
+pour 3
+returned
+Figure 2. Overview of ReflexMem. (a) The write path runs lightweight perception programs on the observation stream; events caused by
+the robot are committed to the explicit task state only after verification (Sec. 3.2). The read path calls the subgoal writer when the task state
+changes and hands a language subgoal to the π0.5 policy through its prompt (Sec. 3.3). (b) A recorded bean-scooping demonstration with
+three blinks, replayed through both paths: the perception programs process all 1,009 frames, 13 events are committed up to the final subgoal,
+and the subgoal sent to the policy changes only at these commits. Signals, events and subgoals are recorded data; the verifier example is
+from RoboMME.
+or calls one on a fixed schedule. In ReflexMem the write
+path is a set of CPU programs that run at up to camera rate,
+robot-caused commits pass a verifier of the commanded out-
+come, and the subgoal writer is called on any change of the
+state, by the robot or the environment.
+Perception programs and verification. Language models
+plan and program robots [18, 19, 25], and vision routines
+composed into programs answer visual queries [13, 32]; Re-
+flexMem runs such programs as always-on memory writers
+whose outputs are events rather than answers. Whether a
+commanded step has happened is the question of success de-
+tectors and execution monitors: VLM success detection [10],
+constraints monitored by a VLM [12] or by generated vi-
+sual programs [44], summaries of experience that explain
+failures [28] and, within memory systems, subtask-end clas-
+sifiers, proprioceptive checks, VLM queries and progress
+estimates [5, 9, 27, 39, 41, 43]. These detect the failures
+of a plan; ReflexMem makes the check the gate of memory
+writes, decided by a small target-conditioned pixel verifier
+or by measured joint states, so that the task state records
+outcomes. Layered robot architectures have long paired a
+reactive layer with a deliberative one [4]; ReflexMem brings
+this split to the memory of a learned VLA policy, written
+from pixels and read by a language model.
+3. Method
+We formalize memory-dependent manipulation (Sec. 3.1)
+and then describe the write path (Sec. 3.2) and the read path
+(Sec. 3.3) of ReflexMem; Fig. 2 gives an overview.
+3.1. Problem formulation
+Reactive VLA policies. Given a language instruction l and
+the current observation ot, which consists of camera images
+and the proprioceptive state, a VLA policy πθ predicts a
+chunk of H future actions,
+At = [at, . . . , at+H−1] ∼πθ( · | ot, l ),
+(1)
+executes the first h ≤H of them, and is queried again; we
+call each re-query a decision and its time a chunk bound-
+ary. The policy is reactive: nothing observed before time t
+reaches it. Throughout, πθ (the executor) is π0.5 [2].
+Memory-dependent tasks. In a memory-dependent task the
+correct action is not a function of (ot, l) alone: two episodes
+3
+
+
+[PDF page 4]
+can reach the same observation and require different actions,
+because a light blinked a different number of times or a differ-
+ent object was shown before the scene was covered. We call
+the information that separates such episodes the task state st.
+As in the symbolic-memory baselines of RoboMME [8], the
+task state reaches the policy as a language subgoal gt, a short
+instruction for the next step that is appended to the prompt
+and is grounded when it carries the image coordinates of its
+target; we call W the write and R the read operation of the
+memory:
+st = W(st−1, o≤t, gt−1),
+(2)
+gt = R(l, st, ot),
+(3)
+At ∼πθ( · | ot, l, gt ).
+(4)
+Two operations, two rates. Symbolic memories written by
+a VLM implement Eqs. (2) and (3) with one model call per
+decision [8, 31], so both operations run at the rate of that
+model. Their requirements differ. W must observe the scene
+more often than its briefest event lasts, and it must be faithful:
+st should record what happened, which is not always what
+the policy was asked to do. R can use a language model and
+needs to be re-evaluated only when st changes. ReflexMem
+therefore implements W with perception programs on the
+observation stream and a verifier at every chunk boundary,
+and invokes R when st changes.
+3.2. Write path: fast perception, verified commits
+Perception programs. The write path starts from a small
+library of perception programs. A program ϕk is a short
+image-processing or kinematic routine that maps the current
+observation either to a scalar signal zk
+t = ϕk(ot), such as the
+color excess in a region around a lamp or the roll angle of a
+wrist, or to a fact about the scene, such as the centroid and
+color of each object on the table or whether a tracked object
+lies inside a container. Programs run on a CPU: on every
+camera frame on the robot, every 2–8 environment steps
+in RoboMME and every 10 actions in RMBench. A signal
+raises a candidate event through a detector with hysteresis:
+with detector state uk
+t ∈{0, 1}, uk
+0 = 0,
+uk
+t =
+
+
+
+
+
+1
+if zk
+t > τ k
+on,
+0
+if zk
+t < τ k
+off,
+uk
+t−1
+otherwise,
+(5)
+where τ k
+off < τ k
+on. An onset event fires when uk switches
+from 0 to 1 (“the green lamp turned on”) and a return event
+when it switches back. A task’s configuration is written by
+an LLM coding agent, which selects programs and sets their
+regions and thresholds on training episodes; none of it is
+written or tuned by hand.
+Task state. The task state st is a typed, human-readable
+record with four kinds of entries: counters (“2 of 3 pours
+completed”), bindings from objects to locations (“banana
+→left bin”), a cursor into the ordered steps of the instruc-
+tion, and a log of committed events with their timestamps.
+Committing an event e applies its update to the record, for
+example incrementing a counter or advancing the cursor; we
+write st = st−1 ⊕e.
+Verified commits. Events caused by the environment, such
+as a lamp or an operator rearranging the scene, are committed
+as soon as their detector fires. Other events are outcomes
+of the robot’s own action; the pending event e is then “the
+current subgoal gt−1 is complete”. Commanded actions fail
+(a grasp slips, a press misses), and a memory that records
+such an event when commanded inherits every execution
+failure. ReflexMem commits a robot-caused event only after
+verification,
+st =
+(
+st−1 ⊕e
+if vt ≥τv,
+st−1
+otherwise,
+(6)
+where vt ∈[0, 1] scores the evidence that e has occurred. A
+rejected event stays pending while the policy keeps acting
+and is scored again at the next chunk boundary.
+When completion must be read from the image, as on
+RoboMME, vt is produced by a learned pixel verifier (Fig. 3).
+It sees the front and wrist images at the start of the subgoal
+and at the three latest chunk boundaries, the robot state, and
+the subgoal’s target, drawn as Gaussian heatmaps in two
+extra image channels. A ResNet-18 [15] encodes each im-
+age into one token, and a two-layer transformer pools the
+eight image tokens with tokens for the robot state, the task,
+the verb of the subgoal and the elapsed time to predict vt.
+The verifier is trained with a binary cross-entropy loss on
+rollouts of the executor in the training scenes, for which
+the simulator provides the completion step of each subgoal.
+When completion is defined by the robot’s own motion, as
+for a release, a placement or a pour on RMBench and on
+the real robot, the evidence is the measured joint trajectory:
+a pour is committed after the measured wrist roll has left
+and re-entered its rest band, never because a pour was com-
+manded. Actions that neither source can confirm are logged
+as attempted.
+3.3. Read path: reasoning on state change
+State-triggered subgoal writer.
+The read operation of
+Eq. (3) is executed by a subgoal writer that is called only
+when a commit changes the task state or when the current
+subgoal exceeds a fixed budget of actions. Where the next
+subgoal follows from the task state alone, the writer is a
+template filled from the record. Otherwise it is a VLM,
+Qwen3-VL-4B [1] with a low-rank adapter [16], prompted
+with the instruction, the facts from the perception programs,
+the log of committed events and the current frame. The out-
+put is a language subgoal such as “press the second button at
+4
+
+
+[PDF page 5]
+step 81
+step 113
+step 129
+step 145
+0
+100
+200
+300
+400
+500
+environment step
+0.0
+0.5
+1.0
+vt
+pick 1
+place 1
+place 4
+press
+τv
+reject
+commit
+vt = 0.00  reject
+vt = 0.00  reject
+vt = 0.02  reject
+vt = 1.00  commit
+pending event: “pick up the blue cube at ⟨70, 169⟩” is complete
+verifier input at four chunk boundaries (target heatmap in yellow)
+Figure 3. Verified commits on a RoboMME episode. Top: the
+pending event is scored at successive chunk boundaries and com-
+mitted once the cube has been picked up. Bottom: score vt at every
+chunk boundary; bands mark successive subgoals.
+⟨60, 105⟩” or “scoop 2: dig and carry”. Because the writer
+is state-triggered, the number of VLM calls scales with the
+number of task steps rather than with the number of action
+chunks.
+Executor interface. The subgoal is appended to the instruc-
+tion in the prompt of the π0.5 policy (Eq. (4)); the architec-
+ture of the policy is left unchanged. Some remembered facts
+are spatial references that language expresses poorly, such
+as “the object that was on the shelf” or the original pose of a
+part. For these the writer additionally renders the fact into
+the policy’s camera image as a box or an outline (a rendered
+cue), so that memory reaches the executor through its two
+native inputs, text and pixels.
+Subgoal-conditioned fine-tuning. When we fine-tune the
+executor ourselves, every training frame carries its subgoal in
+the prompt, and frames around subgoal switches are sampled
+more often, since there the same observation must lead to
+different actions.
+4. Experiments
+We ask four questions. Q1: How does ReflexMem com-
+pare with perceptual and symbolic memories on benchmarks
+(Sec. 4.2)? Q2: Does it transfer to a real robot (Sec. 4.3)?
+Q3: Which ingredients matter (Sec. 4.4)? Q4: What does
+the memory cost at run time (Sec. 4.5)?
+4.1. Experimental setup
+Benchmarks. RoboMME [8] contains 16 tabletop tasks in
+four suites (Counting, Permanence, Reference, Imitation)
+on a Franka arm with a front and a wrist camera. We use
+its test protocol: 50 episodes per task with the benchmark’s
+seeds (800 episodes) and 20-action chunks of which 16 are
+executed. RMBench [5] contains nine bimanual tasks; we
+evaluate the five of its M(1) tier, in which one fact must be
+retained, on 10 fixed test seeds each.
+Real robot. The robot is a dual-arm YAM (14-D state and
+action) with a top camera and two wrist cameras. Demon-
+strations are teleoperated with GELLO [34]; every method
+commands 30-action chunks at 30 Hz. In hidden-object re-
+call, objects are shown in open lidded bins, the lids are
+closed, and the robot is asked for one object and must open
+its bin; we run it with a banana and a gray box in two bins
+(two-bin recall). In bean scooping, the instruction is “scoop
+the beans into the tray as many times as the green light
+blinked”: a green lamp flashes one to three times, a yellow
+lamp then gives the start signal, and the robot must scoop
+and pour exactly that many times and put the scoop down.
+Baselines. On RoboMME we compare with the reactive π0.5,
+with memories inside the policy (the benchmark’s Frame-
+Samp+Modul, EvoMem-VLA and SimpleMemVLA), and
+with memories managed by a VLM above the policy (the
+benchmark’s GroundSG+QwenVL, MemER [31], Ponder-
+Pounce, Ledger and SimpleARM). On RMBench we com-
+pare with recent methods that report its M(1) tasks and run
+Mem-0 from its released checkpoint. On the real robot we
+compare with four baselines trained on the same demon-
+strations and evaluated in the same session: π0.5, Memo-
+ryVLA [30], MemER, and a π0.5 variant that also receives
+the subtask sentences it predicted earlier (π0.5 + subtask
+history).
+Implementation.
+To measure the memory rather than
+the policy, the executor is fixed on each benchmark.
+On RoboMME the executor is the benchmark’s re-
+leased subgoal-conditioned π0.5 checkpoint, used as is;
+GroundSG+QwenVL, SimpleARM and the oracle use the
+same released policy. The pixel verifier is fitted on 4,640
+rollouts of this executor in the training scenes. The subgoal
+writer is the VLM on eight tasks and a template on the other
+eight. On nine tasks a short agent-written motion routine
+can act on the verified target; it reads only camera images
+and joint states. The policy still issues at least 98% of the
+executed action chunks on eleven tasks, where a routine is
+a rare fallback or only snaps the target. On StopCube, But-
+tonUnmaskSwap, PickHighlight and RouteStick a routine
+issues 77–93% of the chunks, and on InsertPeg it performs
+the whole insertion, guided by a keypoint model (Tab. 4); on
+these five tasks the released policy reaches 56.9% even with
+ground-truth subgoals, so execution limits it there, and the
+routine removes that limit from the measurement of memory.
+On RMBench, for the same reason, one π0.5 is fine-tuned for
+all five tasks on 2,018 demonstrations with subgoal prompts
+and rendered cues, and subgoals come from templates. The
+memory layer has no trained component on RMBench. On
+the real robot π0.5 is fine-tuned on 70 (two-bin) and 89 (bean
+5
+
+
+[PDF page 6]
+Table 1. Results on RoboMME (success rate, %). Baseline rows are means over the runs reported in each paper (50 episodes per task; 100
+for EvoMem-VLA); † marks our run of the released checkpoint. ReflexMem uses the benchmark’s released π0.5 checkpoint as executor, with
+an agent-written motion routine on nine tasks (Sec. 4.1). Gray rows are references that are not ranked. Bold: best; underline: second best.
+Method
+Memory
+Counting
+Permanence
+Reference
+Imitation
+Avg.
+Human [8]
+–
+88.5
+91.0
+93.0
+89.5
+90.5
+π0.5 + oracle subgoals [8]
+ground truth
+83.9
+93.3
+95.2
+64.0
+84.1
+π0.5 + oracle memory + our routines
+ground truth
+95.0
+98.0
+96.5
+94.5
+96.0
+π0.5 [8]
+none
+28.8
+17.0
+17.2
+8.8
+17.9
+Memory inside the policy
+FrameSamp+Modul [8]
+sampled frames
+65.2
+25.1
+36.3
+51.4
+44.5
+FrameSamp+Modul†
+sampled frames
+70.0
+27.0
+37.5
+49.5
+46.0
+EvoMem-VLA [29]
+state-change tokens
+86.5
+88.5
+74.5
+78.5
+82.0
+SimpleMemVLA [37]
+video context
+91.5
+96.0
+82.5
+83.0
+88.3
+Memory managed by a VLM above the policy
+GroundSG+QwenVL [8]
+subgoal history
+38.0
+39.3
+31.6
+21.9
+32.7
+MemER [8]
+keyframes + subgoals
+48.8
+53.2
+38.0
+29.5
+42.4
+PonderPounce [7]
+latent MLLM context
+74.7
+62.8
+72.2
+33.7
+60.8
+Ledger [9]
+object ledger + frames
+66.8
+86.7
+60.7
+43.0
+64.3
+SimpleARM [40]
+typed state
+57.0
+78.7
+78.5
+54.5
+67.2
+ReflexMem (ours)
+verified task state
+91.5
+93.0
+94.0
+93.0
+92.9
+scooping) teleoperated demonstrations, and the writer is a
+template.
+4.2. Benchmark results
+Results on RoboMME. As shown in Tab. 1, ReflexMem
+succeeds in 743 of 800 episodes (92.9%), 4.6 points above
+the best published result, SimpleMemVLA (88.3%). Re-
+flexMem is the only method above 90% in all four suites,
+also in a second full run (92.4%, 739/800). With the same
+executor and routines, ground-truth memory from the sim-
+ulator solves 768 episodes (96.0%): ReflexMem is within
+3.1 points of it. On the eleven tasks that the policy exe-
+cutes, ReflexMem reaches 93.3% (513/550), against 90.2%
+for SimpleMemVLA. Of the systems that share the re-
+leased policy and differ only in how the task state is written,
+GroundSG+QwenVL reaches 44.1% there and SimpleARM
+81.3%; ground-truth subgoals from the simulator give 96.4%.
+With that policy executing all 16 tasks, they reach 32.7%
+and 67.2%, and ReflexMem 80.9% (78.0% in a second run),
+against 84.1% for ground-truth subgoals.
+Results on RMBench. On the five M(1) tasks (Tab. 2), Re-
+flexMem succeeds in 44 of 50 episodes (88.0%), against
+53.0% for the released Mem-0 on the same seeds, and is
+second only to SimpleMemVLA, with one shared, archi-
+tecturally unchanged π0.5. There it solves every episode of
+PutBack, Swap and SwapT, in which an initial layout must
+be recalled; without the task state these fall to 20%, 20%
+and 0% (rollouts in Fig. 5). On 100 further seeds per task
+it solves 437 of 500 (87.4%). These results answer Q1: Re-
+flexMem leads on RoboMME, on the full benchmark and on
+Table 2. Results on the M(1) tasks of RMBench (success rate,
+%). Published rows use 100 episodes per task (DIM-WAM and
+MemoryWAM as listed in [37]); † rows are run in our harness on
+10 fixed test seeds per task (Mem-0†: mean of two runs). “w/o
+memory” removes the stored task state only; the last row uses 100
+further seeds per task. Bold: best; underline: second best.
+Method
+Obs. Rearr. PutB. Swap SwapT Avg.
+π0.5 [5]
+9
+13
+11
+24
+15
+14.4
+Mem-0 [5]
+4
+89
+90
+67
+14
+52.8
+Mem-0†
+0
+90
+100
+65
+10
+53.0
+EventVLA (anchors) [35]
+21
+96
+95
+96
+87
+79.0
+DIM-WAM [33]
+13
+99
+98
+96
+97
+80.6
+EvoMem-VLA [29]
+28
+100
+92
+100
+100
+84.0
+MemoryWAM [36]
+27
+100
+100
+100
+94
+84.2
+SimpleMemVLA [37]
+65
+100
+100
+100
+93
+91.6
+ReflexMem w/o memory†
+30
+60
+20
+20
+0
+26.0
+ReflexMem (ours)†
+60
+80
+100
+100
+100
+88.0
+ReflexMem, 100 further seeds
+65
+84
+100
+89
+99
+87.4
+the tasks its policy executes, and is second on RMBench.
+4.3. Real-robot experiments
+In two-bin recall, a color-based detector writes the two
+bindings while the lids are open, and a template selects
+the lid to open once the scene is confirmed covered; all 30
+consecutive trials succeed, with the query and the object
+positions varied. In bean scooping, the blink counter writes
+the count at camera rate and freezes it at the start signal, and
+each pour is committed from the measured wrist roll until
+the count is reached; all 30 trials succeed, 10 per blink count
+(Fig. 4).
+6
+
+
+[PDF page 7]
+Real robot
+Bean scooping
+“scoop the beans into the
+tray as many times as the
+green light blinked”
+3 blinks → 3 scoops
+blink seen: count = 1
+light on: 1 green blink
+so far
+blink seen: count = 3
+light on: 3 green blinks
+so far
+start signal: count
+frozen at 3
+yellow go: pick up the
+scoop, scoop 3 times
+at tray: pour 1 of 3
+scoop 1: dump and return
+at tray: pour 3 of 3
+done, put down the scoop
+and return
+pour 3 verified; scoop
+returned
+done, put down the scoop
+and return
+Real robot
+Bean scooping
+“scoop the beans into the
+tray as many times as the
+green light blinked”
+1 blink → 1 scoop
+blink seen: count = 1
+light on: 1 green blink
+so far
+start signal: count
+frozen at 1
+yellow go: pick up the
+scoop, scoop 1 time
+scoop 1 of 1
+scoop 1: dig and carry
+at tray: pour 1 of 1
+done, put down the scoop
+and return
+pour 1 verified; scoop
+returned
+done, put down the scoop
+and return
+arm home: 1 of 1 done
+done, put down the scoop
+and return
+Real robot
+Two-bin recall
+“operator shows two
+objects, covers both bins,
+then asks for one of them”
+query: banana
+observing: banana left,
+gray box right
+(policy not started)
+bindings: banana →
+left, gray box → right
+(policy not started)
+operator covers both
+bins
+(policy not started)
+covered scene confirmed
+(policy not started)
+query “banana” → left
+bin
+open left bin
+banana revealed
+open left bin
+task state in memory
+abc subgoal sent to the policy
+memory write
+acting on memory
+success
+waiting
+1.4 s
+3.2 s
+6.2 s
+17.4 s
+34.2 s
+38.8 s
+1.8 s
+4.2 s
+12.0 s
+17.2 s
+21.2 s
+23.2 s
+7.8 s
+9.8 s
+11.8 s
+16.4 s
+24.0 s
+28.8 s
+Figure 4. Rollouts of ReflexMem on the real robot (top camera). Rows 1–2: bean scooping after three blinks and after one blink (30/30
+trials succeed, 10 per blink count). The blink counter writes the count, which is frozen at the start signal, and every later subgoal depends on
+it. Row 3: two-bin recall (30/30 trials). The bindings are written while the bins are open, and the query arrives after the operator has covered
+them. Under each frame, the first line is the task state held in memory and the purple line is the language subgoal sent to the policy. Border
+colors mark memory writes (gold), actions that depend on the memory (blue), waiting (gray) and success (green). The small pink box marks
+the lamp region read by the blink counter.
+RoboMME
+ButtonUnmaskSwap
+“first press both buttons
+on the table, then pick up
+the container hiding the
+blue cube, finally pick up
+another container hiding
+the green cube”
+cubes visible: blue and
+green tracked
+press the first button at
+⟨62, 155⟩
+cubes covered; positions
+kept
+press the first button at
+⟨62, 155⟩
+press 1 verified;
+containers swap
+press the second button at
+⟨60, 105⟩
+swap tracked: blue and
+green containers known
+pick up the container at
+⟨102, 73⟩ that hides the
+blue cube
+blue cube revealed
+pick up the container at
+⟨102, 73⟩ that hides the
+blue cube
+green cube revealed
+pick up the container at
+⟨116, 128⟩ that hides the
+green cube
+RoboMME
+PickHighlight
+“first press the button,
+then pick up all cubes that
+have been highlighted with
+white areas on the table”
+three cubes, no
+highlight yet
+press the button at
+⟨68, 102⟩
+white highlight under
+the blue cube
+press the button at
+⟨68, 102⟩
+pressing; highlight
+still on
+press the button at
+⟨68, 102⟩
+highlight gone from the
+scene
+press the button at
+⟨68, 102⟩
+record: the blue cube
+was highlighted
+pick up the highlighted
+cube at ⟨103, 111⟩, which
+is blue
+remembered blue cube
+picked
+pick up the highlighted
+cube at ⟨103, 111⟩, which
+is blue
+RMBench
+PutBack
+“move the block to the
+center, press the button,
+then put the block back
+where it was”
+origin mat recorded:
+front
+R: grasp the red cube
+cube lifted off its
+origin mat
+R: place the held red cube
+onto bare center between
+the four blue mats
+cube parked at the
+center
+R: place the held red cube
+onto bare center between
+the four blue mats
+center placement
+verified
+L: press the button once
+press attempted; cube
+regrasped
+R: place the held red cube
+onto front blue mat
+cube back on the front
+mat
+R: place the held red cube
+onto front blue mat
+task state in memory
+abc subgoal sent to the policy
+memory write
+acting on memory
+success
+waiting
+step 0
+step 58
+step 146
+step 234
+step 324
+step 442
+step 0
+step 14
+step 84
+step 113
+step 183
+step 213
+0 s
+6 s
+12 s
+19 s
+28 s
+34 s
+Figure 5. Rollouts of ReflexMem in simulation. Rows 1–2: RoboMME (front camera); row 3: RMBench. Captions and border colors as in
+Fig. 4; R and L denote the right and left arm. Further rollouts are in the supplementary material.
+7
+
+
+[PDF page 8]
+Hidden-object recall
+all methods: 30 trials
+0
+50
+100
+Bean scooping
+all methods: 30 trials
+0
+50
+100
+success (%)
+π0.5
+no memory
+MemoryVLA
+memory bank
+MemER
+keyframes
+π0.5 + subtask history
+text history
+ReflexMem (ours)
+verified task state
+16.7
+3.3
+36.7
+10.0
+100.0
+40.0
+76.7
+50.0
+100.0
+100.0
+30 / 30
+30 / 30
++50
+Figure 6. Real-robot comparison. All methods use the same
+demonstrations, the same robot and session, and 30 trials per task.
+Figure 6 compares with the four baselines. On hidden-
+object recall, ReflexMem and MemER complete every trial;
+bean scooping separates the methods. There the strongest
+baselines reach 50.0% (π0.5 + subtask history) and 40.0%
+(MemER), and ReflexMem completes all 30 trials. This
+task pairs a cue of 0.3 s flashes with near-identical scoop
+cycles; ReflexMem writes the blink count from every frame
+and advances the pour count only on a measured pour. This
+answers Q2: both paths carry over.
+4.4. Ablation study
+The memory is necessary. Removing the task state while
+keeping executor, prompts and seeds reduces the success rate
+on RMBench from 88.0% to 26.0% (Tab. 2), below Mem-0
+(53.0%). On 320 RoboMME test episodes, with the motion
+routines active, success falls from 93.4% to 4.1%.
+Verification is necessary. Here the released policy executes
+every subgoal of all 16 tasks. Without verification, commit-
+ting each subgoal after the number of actions it typically
+takes in training solves 376 of the 800 episodes, and commit-
+ting after the first action chunk solves 94; the pixel verifier
+solves 647 (80.9%) and the simulator’s signal 651; in the
+full system they solve 743 and 745.
+Reading on state change. Calling the writer at every chunk,
+with the subgoal kept unless its meaning or target changes,
+solves 290 of 400 episodes of the VLM-writer tasks (state-
+triggered: 365) with 29.2 instead of 4.6 calls per episode.
+A new task is configured, not trained. A new coding agent
+receives only a task’s instruction, ten training demonstrations
+and the program library, and may validate at most eight
+revisions on held-out training episodes; no model is trained.
+The library holds none of our task logic: the agent writes
+its own, e.g. the route reading of RouteStick. On the 15
+RoboMME tasks other than InsertPeg, its configurations
+solve 708 of 750 test episodes (94.4%), against 699 for ours,
+in 2.3 rounds and 32 minutes each (Sec. E).
+The write path under image changes. On RoboMME,
+shifting the images of programs and verifier by 4 pixels,
+scaling their brightness by 0.8 or 1.2, or adding noise leaves
+0.3
+1
+3
+10
+30
+memory write rate (Hz)
+0
+25
+50
+75
+100
+blink count
+recovered (%)
+1 / blink
+duration
+ReflexMem
+(every frame)
+one write
+per chunk
+VLM
+call
+29.4%
+8.6%
+93.3%
+Figure 7. Write rate vs. remembered count. Share of the 89 bean-
+scooping demonstrations whose blink count a per-frame detector
+recovers at the given rate.
+Table 3. Run-time cost on one A100 (medians). Decision: observa-
+tion to next action chunk with unchanged task state. Mean: per de-
+cision over 80 RoboMME episodes, with VLM calls. ‡RTX 4090.
+System
+Write
+Decision
+Mean
+π0.5 (no memory)
+–
+75 ms
+87 ms
+FrameSamp+Modul
+50 ms / chunk
+144 ms
+437 ms
+VLM writer, one call
+0.52 s
+–
+–
+ReflexMem, RoboMME 9.3 ms / obs. + 7 ms / chunk
+82 ms
+195 ms
+ReflexMem, real robot‡
+0.16 ms / frame
+90 ms
+–
+440, 442, 436 and 429 of 480 episodes solved, against 448
+(Sec. G).
+The write rate decides what can be remembered. We
+replay the 89 bean-scooping demonstrations through the
+blink counter on every k-th frame (Fig. 7), an upper bound
+for any writer that sees one frame per write. The count is
+recovered down to 6 Hz and falls below it: 29% at one write
+per VLM call (0.5 s) and 8.6% at one per 30-action chunk
+(1 Hz). In closed loop on RoboMME, one program pass per
+action chunk instead of every 2–8 steps reduces success from
+448 to 381 of 480 episodes, and one per two chunks to 264.
+This answers Q3: the task state, verification, fast writing and
+state-triggered reading each matter.
+4.5. Efficiency analysis
+A decision with unchanged task state costs 82 ms (Tab. 3),
+7 ms more than the policy alone. ReflexMem calls no VLM
+on the template tasks, on RMBench, or on the real robot:
+an explicit, verified task state can be read by a template.
+Counting every writer call, ReflexMem averages 195 ms per
+decision (FrameSamp+Modul: 437 ms; SimpleMemVLA:
+0.68 s on an H100 [37]). This answers Q4: a program pass
+costs 9.3 ms on RoboMME and 0.16 ms on the robot, up to
+three orders of magnitude below a VLM call.
+5. Conclusion
+We presented ReflexMem, a memory layer for agentic VLA
+systems that writes a verified task state at the rate of the world
+and reads it on change. With an architecturally unchanged
+π0.5, it completes 60 of 60 real-robot trials, achieves 92.9%
+8
+
+
+[PDF page 9]
+on RoboMME and 88.0% on RMBench M(1), and writes
+memory up to three orders of magnitude cheaper than a
+VLM call. Limitation. Configurations are written per task,
+not yet at run time.
+LLM Usage Statement
+Language models (Claude, Anthropic) were used in
+assistance with implementation, debugging, manuscript
+editing and polishing.
+The authors checked every
+reported number against the result files, verified ev-
+ery citation against the cited paper, and are respon-
+sible for all scientific claims and the final submission.
+References
+[1] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, Wenbin Ge, Zhifang Guo, Qidong Huang,
+Jie Huang, Fei Huang, Binyuan Hui, Shutong Jiang, Zhao-
+hai Li, Mingsheng Li, Mei Li, Kaixin Li, Zicheng Lin, Jun-
+yang Lin, Xuejing Liu, Jiawei Liu, Chenglong Liu, Yang Liu,
+Dayiheng Liu, Shixuan Liu, Dunjie Lu, Ruilin Luo, Chenxu
+Lv, Rui Men, Lingchen Meng, Xuancheng Ren, Xingzhang
+Ren, Sibo Song, Yuchong Sun, Jun Tang, Jianhong Tu, Jian-
+qiang Wan, Peng Wang, Pengfei Wang, Qiuyue Wang, Yux-
+uan Wang, Tianbao Xie, Yiheng Xu, Haiyang Xu, Jin Xu,
+Zhibo Yang, Mingkun Yang, Jianxin Yang, An Yang, Bowen
+Yu, Fei Zhang, Hang Zhang, Xi Zhang, Bo Zheng, Humen
+Zhong, Jingren Zhou, Fan Zhou, Jing Zhou, Yuanzhi Zhu,
+and Ke Zhu. Qwen3-VL technical report. arXiv preprint
+arXiv:2511.21631, 2025. 4
+[2] Kevin Black, Noah Brown, James Darpinian, Karan Dha-
+balia, Danny Driess, Adnan Esmail, Michael Equi, Chelsea
+Finn, Niccolo Fusai, Manuel Y. Galliker, Dibya Ghosh, Lachy
+Groom, Karol Hausman, Brian Ichter, Szymon Jakubczak,
+Tim Jones, Liyiming Ke, Devin LeBlanc, Sergey Levine,
+Adrian Li-Bell, Mohith Mothukuri, Suraj Nair, Karl Pertsch,
+Allen Z. Ren, Lucy Xiaoyang Shi, Laura Smith, Jost Tobias
+Springenberg, Kyle Stachowicz, James Tanner, Quan Vuong,
+Homer Walke, Anna Walling, Haohuan Wang, Lili Yu, and
+Ury Zhilinsky. π0.5: A vision-language-action model with
+open-world generalization. In CoRL, pages 17–40, 2025. 2, 3
+[3] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, Lachy Groom,
+Karol Hausman, Brian Ichter, Szymon Jakubczak, Tim
+Jones, Liyiming Ke, Sergey Levine, Adrian Li-Bell, Mo-
+hith Mothukuri, Suraj Nair, Karl Pertsch, Lucy Xiaoyang Shi,
+Laura Smith, James Tanner, Quan Vuong, Anna Walling, Hao-
+huan Wang, and Ury Zhilinsky. π0: A vision-language-action
+flow model for general robot control. In RSS, 2025. 2
+[4] R. Peter Bonasso, R. James Firby, Erann Gat, David Ko-
+rtenkamp, David P. Miller, and Marc G. Slack. Experiences
+with an architecture for intelligent, reactive agents. Journal
+of Experimental & Theoretical Artificial Intelligence, 9(2–3):
+237–256, 1997. 3
+[5] Tianxing Chen, Yuran Wang, Mingleyang Li, Yan Qin, Hao
+Shi, Zixuan Li, Yifan Hu, Yingsheng Zhang, Kaixuan Wang,
+Yue Chen, Hongcheng Wang, Junjie Wang, Tianhang Yang,
+Renjing Xu, Ruihai Wu, Yao Mu, Yaodong Yang, Hao Dong,
+and Ping Luo. RMBench: Memory-dependent robotic ma-
+nipulation benchmark with insights into policy design. arXiv
+preprint arXiv:2603.01229, 2026. 2, 3, 5, 6
+[6] Egor Cherepanov, Nikita Kachaev, Alexey K. Kovalev, and
+Aleksandr I. Panov. Memory, benchmark & robots: A bench-
+mark for solving complex tasks with reinforcement learning.
+In ICLR, 2026. 2
+[7] Suhwan Choi, Jaeyoon Jung, Sungkyung Kim, Yunsung Lee,
+and Youngjae Yu. PonderPounce: A pretrained MLLM as
+an episode context engine for robot control. arXiv preprint
+arXiv:2608.24115, 2026. 2, 6
+[8] Yinpei Dai, Hongze Fu, Jayjun Lee, Yuejiang Liu, Haoran
+Zhang, Jianing Yang, Chelsea Finn, Nima Fazeli, and Joyce
+Chai. RoboMME: Benchmarking and understanding memory
+for robotic generalist policies. In ICML, 2026. 1, 2, 4, 5, 6
+[9] Tanguy Dieudonné, Jack B. Jedlicki, and Heng Yang. Where
+memory belongs: Ledger, an object ledger for memory-
+augmented VLAs. arXiv preprint arXiv:2609.34554, 2026.
+2, 3, 6
+[10] Yuqing Du, Ksenia Konyushkova, Misha Denil, Akhil Raju,
+Jessica Landon, Felix Hill, Nando de Freitas, and Serkan Cabi.
+Vision-language models as success detectors. In CoLLAs,
+pages 120–136, 2023. 3
+[11] Dibya Ghosh, Homer Rich Walke, Karl Pertsch, Kevin Black,
+Oier Mees, Sudeep Dasari, Joey Hejna, Tobias Kreiman,
+Charles Xu, Jianlan Luo, You Liang Tan, Lawrence Yunliang
+Chen, Quan Vuong, Ted Xiao, Pannag R. Sanketi, Dorsa
+Sadigh, Chelsea Finn, and Sergey Levine. Octo: An open-
+source generalist robot policy. In RSS, 2024. 2
+[12] Yanjiang Guo, Yen-Jen Wang, Lihan Zha, Zheyuan Jiang,
+and Jianyu Chen. DoReMi: Grounding language model by
+detecting and recovering from plan-execution misalignment.
+arXiv preprint arXiv:2307.00329, 2023. 3
+[13] Tanmay Gupta and Aniruddha Kembhavi. Visual program-
+ming: Compositional visual reasoning without training. In
+CVPR, pages 14953–14962, 2023. 3
+[14] Sanjay Haresh, Daniel Dijkman, Apratim Bhattacharyya, and
+Roland Memisevic. Notes-to-self: Scratchpad augmented
+VLAs for memory dependent manipulation tasks. In ICRA,
+2026. 2
+[15] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+Deep residual learning for image recognition. In CVPR, pages
+770–778, 2016. 4
+[16] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. In
+ICLR, 2022. 4
+[17] Chi-Pin Huang, Yunze Man, Zhiding Yu, Min-Hung Chen,
+Jan Kautz, Yu-Chiang Frank Wang, and Fu-En Yang. Fast-
+ThinkAct: Efficient vision-language-action reasoning via ver-
+balizable latent planning. In CVPR, pages 5070–5081, 2026.
+2
+[18] Wenlong Huang, Fei Xia, Ted Xiao, Harris Chan, Jacky Liang,
+Pete Florence, Andy Zeng, Jonathan Tompson, Igor Mor-
+datch, Yevgen Chebotar, Pierre Sermanet, Tomas Jackson,
+9
+
+
+[PDF page 10]
+Noah Brown, Linda Luu, Sergey Levine, Karol Hausman,
+and Brian Ichter. Inner monologue: Embodied reasoning
+through planning with language models. In CoRL, pages
+1769–1782, 2022. 3
+[19] Brian Ichter, Anthony Brohan, Yevgen Chebotar, Chelsea
+Finn, Karol Hausman, Alexander Herzog, Daniel Ho, Julian
+Ibarz, Alex Irpan, Eric Jang, Ryan Julian, Dmitry Kalash-
+nikov, Sergey Levine, Yao Lu, Carolina Parada, Kanishka
+Rao, Pierre Sermanet, Alexander T. Toshev, Vincent Van-
+houcke, Fei Xia, Ted Xiao, Peng Xu, Mengyuan Yan, Noah
+Brown, Michael Ahn, Omar Cortes, Nicolas Sievers, Clayton
+Tan, Sichun Xu, Diego Reyes, Jarek Rettinghouse, Jornell
+Quiambao, Peter Pastor, Linda Luu, Kuang-Huei Lee, Yuheng
+Kuang, Sally Jesmonth, Nikhil J. Joshi, Kyle Jeffrey, Rosario
+Jauregui Ruano, Jasmine Hsu, Keerthana Gopalakrishnan,
+Byron David, Andy Zeng, and Chuyuan Kelly Fu. Do as I
+can, not as I say: Grounding language in robotic affordances.
+In CoRL, pages 287–318, 2022. 3
+[20] Yuheng Ji, Huajie Tan, Jiayu Shi, Xiaoshuai Hao, Yuan Zhang,
+Hengyuan Zhang, Pengwei Wang, Mengdi Zhao, Yao Mu,
+Pengju An, Xinda Xue, Qinghang Su, Huaihai Lyu, Xiao-
+long Zheng, Jiaming Liu, Zhongyuan Wang, and Shanghang
+Zhang. RoboBrain: A unified brain model for robotic manip-
+ulation from abstract to concrete. In CVPR, pages 1724–1734,
+2025. 2
+[21] Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti, Ted Xiao,
+Ashwin Balakrishna, Suraj Nair, Rafael Rafailov, Ethan Fos-
+ter, Grace Lam, Pannag Sanketi, Quan Vuong, Thomas Kollar,
+Benjamin Burchfiel, Russ Tedrake, Dorsa Sadigh, Sergey
+Levine, Percy Liang, and Chelsea Finn. OpenVLA: An open-
+source vision-language-action model. In CoRL, pages 2679–
+2713, 2024. 2
+[22] Huashuo Lei, Wenxuan Song, Huarui Zhang, Jieyuan Pei,
+Jiayi Chen, Haodong Yan, Han Zhao, Pengxiang Ding,
+Zhipeng Zhang, Lida Huang, Donglin Wang, Yan Wang,
+and Haoang Li. RoboMemArena: A comprehensive and
+challenging robotic memory benchmark.
+arXiv preprint
+arXiv:2605.10921, 2026. 2
+[23] Xiang Li, Ya-Li Li, Yuan Wang, and Shengjin Wang. TRM-
+VLA: Temporal-aware chain-of-thought reasoning and mem-
+orization for vision-language-action models. In CVPR, pages
+10943–10953, 2026. 2
+[24] Zaijing Li, Bing Hu, Rui Shao, Gongwei Chen, Dongmei
+Jiang, Pengwei Xie, Jianye Hao, and Liqiang Nie. Global
+prior meets local consistency: Dual-memory augmented
+vision-language-action model for efficient robotic manipula-
+tion. In CVPR, pages 35135–35145, 2026. 2
+[25] Jacky Liang, Wenlong Huang, Fei Xia, Peng Xu, Karol Haus-
+man, Brian Ichter, Pete Florence, and Andy Zeng. Code as
+policies: Language model programs for embodied control. In
+ICRA, pages 9493–9500, 2023. 3
+[26] Minghui Lin, Pengxiang Ding, Shu Wang, Zifeng Zhuang,
+Yang Liu, Xinyang Tong, Wenxuan Song, Shangke Lyu,
+Siteng Huang, and Donglin Wang. HiF-VLA: Hindsight,
+insight and foresight through motion representation for vision-
+language-action models. In CVPR, pages 20732–20742, 2026.
+2
+[27] Yuanzhe Liu, Jingyuan Zhu, Yuchen Mo, Gen Li, Xu Cao,
+Jin Jin, Yifan Shen, Zhengyuan Li, Tianjiao Yu, Wenzhen
+Yuan, Fangqiang Ding, and Ismini Lourentzou.
+PALM:
+Progress-aware policy learning via affordance reasoning for
+long-horizon robotic manipulation. In CVPR, pages 28096–
+28110, 2026. 2, 3
+[28] Zeyi Liu, Arpit Bahety, and Shuran Song. REFLECT: Summa-
+rizing robot experiences for failure explanation and correction.
+In CoRL, pages 3468–3484, 2023. 3
+[29] Yuheng Na, Zhide Zhong, Junjie He, Junfeng Li, Haodong
+Yan, Jiaan Wang, Jiaguan Zhu, Yangyang Zheng, Tianyu
+Huang, and Haoang Li.
+EvoMem-VLA: State-evolution
+memory for long-horizon robot manipulation. arXiv preprint
+arXiv:2610.05418, 2026. 2, 6
+[30] Hao Shi, Bin Xie, Yingfei Liu, Lin Sun, Fengrong Liu, Tian-
+cai Wang, Erjin Zhou, Haoqiang Fan, Xiangyu Zhang, and
+Gao Huang. MemoryVLA: Perceptual-cognitive memory in
+vision-language-action models for robotic manipulation. In
+ICLR, 2026. 2, 5
+[31] Ajay Sridhar, Jennifer Pan, Satvik Sharma, and Chelsea Finn.
+Scaling up memory for robotic control via experience retrieval.
+In ICLR, 2026. 2, 4, 5
+[32] Dídac Surís, Sachit Menon, and Carl Vondrick. ViperGPT:
+Visual inference via Python execution for reasoning. In ICCV,
+pages 11888–11898, 2023. 3
+[33] Kai Wang, Zhaopeng Gu, Yixiang Chen, Yuan Xu, Qisen
+Ma, Jiabing Yang, Zhaowen Li, Yan Huang, Liang Wang, and
+Peng Su. DIM-WAM: World-action modeling with diverse
+historical event memory. arXiv preprint arXiv:2606.27677,
+2026. 6
+[34] Philipp Wu, Yide Shentu, Zhongke Yi, Xingyu Lin, and Pieter
+Abbeel. GELLO: A general, low-cost, and intuitive teleop-
+eration framework for robot manipulators. In IROS, pages
+12156–12163, 2024. 5
+[35] Ganlin Yang, Zhangzheng Tu, Yuqiang Yang, Sitong Mao,
+Junyi Dong, Tianxing Chen, Jiaqi Peng, Jing Xiong, Jiafei
+Cao, Jifeng Dai, Wengang Zhou, Yao Mu, and Tai Wang.
+EventVLA: Event-driven visual evidence memory for long-
+horizon vision-language-action policies. In CoRL, 2026. 2,
+6
+[36] Sizhe Yang, Juncheng Mu, Tianming Wei, Chenhao Lu, Xiao-
+fan Li, Linning Xu, Zhengrong Xue, Zhecheng Yuan, Dahua
+Lin, Jiangmiao Pang, and Huazhe Xu. MemoryWAM: Effi-
+cient world action modeling with persistent memory. arXiv
+preprint arXiv:2606.20562, 2026. 6
+[37] Cheng Yin, Wang Xu, Junpeng Yang, Sikyuen Tam, Hanyu
+Liu, Yuan Yao, Xiangrui Zeng, Junbo Cui, Yequan Wang,
+Zhouping Yin, and Yankai Lin. SimpleMemVLA: A simple
+but effective native-video memory for vision-language-action
+models. arXiv preprint arXiv:2609.05533, 2026. 2, 6, 8
+[38] Takuma Yoneda, Jiading Fang, Peng Li, Huanyu Zhang,
+Tianchong Jiang, Shengjie Lin, Ben Picker, David Yunis,
+Hongyuan Mei, and Matthew R. Walter.
+Statler: State-
+maintaining language models for embodied reasoning. In
+ICRA, 2024. 2
+[39] Yuelin Zhang, Sijie Cheng, Chen Li, Zongzhao Li, Yuxin
+Huang, Yang Liu, and Wenbing Huang. Recurrent reasoning
+10
+
+
+[PDF page 11]
+with vision-language models for estimating long-horizon em-
+bodied task progress. In CVPR, pages 41150–41159, 2026.
+3
+[40] Yuyou Zhang, Yunbei Zhang, Miao Li, Janet Wang, Zijian
+Jin, Shilong Liu, and Ding Zhao. Simple agentic memory for
+generalist robot policies. arXiv preprint arXiv:2609.36595,
+2026. 2, 6
+[41] Zhuoyang Zhang, Shang Yang, Qinghao Hu, Luke J. Huang,
+James Hou, Yufei Sun, Yao Lu, and Song Han. ForeAct:
+Steering your VLA with efficient visual foresight planning.
+In CVPR, pages 37195–37205, 2026. 2, 3
+[42] Qingqing Zhao, Yao Lu, Moo Jin Kim, Zipeng Fu, Zhuoyang
+Zhang, Yecheng Wu, Zhaoshuo Li, Qianli Ma, Song Han,
+Chelsea Finn, Ankur Handa, Tsung-Yi Lin, Gordon Wetzstein,
+Ming-Yu Liu, and Donglai Xiang. CoT-VLA: Visual chain-
+of-thought reasoning for vision-language-action models. In
+CVPR, pages 1702–1713, 2025. 2
+[43] Yunhao Zhao, Zhenyang Ni, Haoyang Chen, Ruohan Zhang,
+and Qi Zhu. Skills in weights, memory in code: Hybrid
+learning for memory-dependent robot manipulation. arXiv
+preprint arXiv:2608.09410, 2026. 2, 3
+[44] Enshen Zhou,
+Qi Su,
+Cheng Chi,
+Zhizheng Zhang,
+Zhongyuan Wang, Tiejun Huang, Lu Sheng, and He Wang.
+Code-as-monitor: Constraint-aware visual programming for
+reactive and proactive robotic failure detection. In CVPR,
+pages 6919–6929, 2025. 3
+[45] Brianna Zitkovich, Tianhe Yu, Sichun Xu, Peng Xu, Ted
+Xiao, Fei Xia, Jialin Wu, Paul Wohlhart, Stefan Welker,
+Ayzaan Wahid, Quan Vuong, Vincent Vanhoucke, Huong
+Tran, Radu Soricut, Anikait Singh, Jaspiar Singh, Pierre
+Sermanet, Pannag R. Sanketi, Grecia Salazar, Michael S.
+Ryoo, Krista Reymann, Kanishka Rao, Karl Pertsch, Igor
+Mordatch, Henryk Michalewski, Yao Lu, Sergey Levine, Lisa
+Lee, Tsang-Wei Edward Lee, Isabel Leal, Yuheng Kuang,
+Dmitry Kalashnikov, Ryan Julian, Nikhil J. Joshi, Alex Ir-
+pan, Brian Ichter, Jasmine Hsu, Alexander Herzog, Karol
+Hausman, Keerthana Gopalakrishnan, Chuyuan Fu, Pete Flo-
+rence, Chelsea Finn, Kumar Avinava Dubey, Danny Driess,
+Tianli Ding, Krzysztof Marcin Choromanski, Xi Chen, Yev-
+gen Chebotar, Justice Carbajal, Noah Brown, Anthony Bro-
+han, Montserrat Gonzalez Arenas, and Kehang Han. RT-2:
+Vision-language-action models transfer web knowledge to
+robotic control. In CoRL, pages 2165–2183, 2023. 2
+11
+
+
+[PDF page 12]
+ReflexMem: Fast, Verified Memory for Agentic Vision-Language-Action Policies
+Supplementary Material
+This document provides per-task results and configurations
+(Sec. A), details of the perception programs and the task
+state (Sec. B), the pixel verifier (Sec. C), the subgoal writer
+(Sec. D), the configuration by a fresh agent (Sec. E), the
+real-robot protocol (Sec. F), the measurement protocol of the
+efficiency analysis (Sec. G), and additional rollouts (Sec. H).
+Citation numbers refer to the reference list of the main paper.
+A. Per-task results and configuration
+RoboMME. Table 4 lists per-task success rates, a second run,
+the results on unseen scene seeds, and the configuration of
+each task. The second run repeats the 800 test episodes with
+the unchanged system: 739 succeed (suites: 93.5, 91.5, 93.0
+and 91.5%), and 730 episodes succeed in both runs. The pol-
+icy issues at least 98% of the executed chunks on eleven tasks
+(all but SC, BUS, PH, IP and RS), which are those of the
+comparison in the main paper: 513 of 550 episodes succeed
+(512 in the second run). On these tasks the mean of the ora-
+cle row is 96.4%, that of GroundSG+QwenVL 44.1%, and
+that of SimpleARM 81.3%, and SimpleMemVLA reports
+90.2% [37]; the three rows use the benchmark’s released
+subgoal-conditioned π0.5 policy (the benchmark’s own rows
+average its last three checkpoints). On the seven tasks with-
+out any routine (PX, SX, VU, BU, VPB, VPO, PL), 333
+of 350 episodes succeed. In the oracle-memory row, the
+subgoal and its target, the press time of StopCube, the grasp
+facts of InsertPeg and the completion of each subgoal come
+from the simulator, and the executor and the routines are
+those of ReflexMem: 768 of 800 episodes succeed. With
+only the verifier’s decision replaced by the simulator’s com-
+pletion signal, 745 succeed. No routine reads simulator state:
+each uses the camera images and the joint state; a guard that
+blocks reads of simulator objects during decisions recorded
+none in the 800 test episodes. The episodes with unseen
+seeds are fresh scenes for which the benchmark’s demonstra-
+tion generator produced a valid demonstration. All learned
+components of ReflexMem are fitted on the training split
+only; the motion routine of each task is part of its configu-
+ration and is listed in Tab. 4. The memory-removed control
+of the main paper (episodes 0–19 of every task) removes the
+commit log, the stored facts and the cursor and keeps the
+executor, the verifier and the routines: 13 of 320 episodes
+succeed, against 299 for the full system.
+RMBench. Table 5 gives the raw counts behind the main
+table. On 100 further seeds per task, seeds that the bench-
+mark’s expert solves from ranges never used before, Re-
+flexMem succeeds in 65, 84, 100, 89 and 99 episodes (Ob-
+serve&PickUp, Rearrange, PutBack, Swap, SwapT), 437 of
+500. The two memory-removed rows use the executor and
+seeds of the full system; the write path re-perceives from
+the current frame at every decision, and in the second row
+the rendered cue is recomputed from the current frame. The
+RMBench executor is one π0.5, fine-tuned from the public
+base checkpoint with full fine-tuning for 24,000 updates
+(batch size 32, EMA 0.99, cosine learning rate with a peak
+of 2.5×10−5) on 2,018 demonstrations of the five tasks, all
+from training seeds. The π0.5 and Mem-0 rows of the main
+table are taken directly from the RMBench paper. The mem-
+ory layer contains no trained model: subgoals follow a stage
+library mined from training demonstrations; placements and
+releases are confirmed from measured joint states.
+B. Perception programs and task state
+Every program maps an image region or the joint state to a
+signal or a fact (main paper, Sec. 3.2). The main programs
+are the following.
+• Blink counter: mean green and yellow color excess in a
+region around the lamp, relative to a baseline from the
+first frames, with on and off thresholds for a blink; the
+start signal fires on sustained yellow excess and freezes
+the count.
+• Blob tracker: connected components per color on the ta-
+ble region after subtracting an image of the empty table,
+with centroid and pixel count; a containment test reports
+whether a tracked blob lies inside a container footprint.
+• Histogram matcher:
+color-histogram intersection be-
+tween an exemplar (e.g., the object on the shelf in Ob-
+serve&PickUp) and each table blob, used to re-identify a
+remembered object.
+• Bin-content detector: color rules for the objects inside
+each bin region; a binding is committed after consistent
+observations, and the scene must be confirmed covered
+before a query is accepted.
+• Pour detector: the wrist-roll excursion relative to its value
+at the start of the current scoop must exceed an upper
+threshold and return below a lower one.
+• Phase detector: distance of the arm to recorded reference
+poses, with a speed-based settle test, and a release detector
+on the gripper opening.
+On the real robot the programs run on every camera frame
+(30 Hz); on RoboMME they run on sampled observations
+between chunk boundaries (every 2 to 8 environment steps),
+and on RMBench at every decision (every 10 actions). The
+task state holds counters, bindings, a cursor into the instruc-
+tion and a log of commits; Figs. 9 to 11 print the state next
+to each frame.
+12
+
+
+[PDF page 13]
+Table 4. Per-task results on RoboMME (success rate, %; “unseen seeds”: successes out of 20 episodes with unseen scene seeds).
+Task abbreviations: BinFill (BF), PickXtimes (PX), SwingXtimes (SX), StopCube (SC), VideoUnmask (VU), ButtonUnmask (BU),
+VideoUnmaskSwap (VUS), ButtonUnmaskSwap (BUS), PickHighlight (PH), VideoRepick (VR), VideoPlaceButton (VPB), VideoPlaceOrder
+(VPO), MoveCube (MC), InsertPeg (IP), PatternLock (PL), RouteStick (RS). The rows above ReflexMem are the systems that share the
+benchmark’s released subgoal-conditioned policy, as reported by their authors; the oracle-memory row is our run. The three bottom rows
+give the configuration of ReflexMem per task: writer type (V: VLM, T: template), the routine that is added to the released policy (–: none),
+and the share of executed action chunks that a routine issues in the 800 test episodes.
+Counting
+Permanence
+Reference
+Imitation
+Method
+BF
+PX
+SX
+SC
+VU
+BU
+VUS BUS
+PH
+VR
+VPB VPO
+MC
+IP
+PL
+RS
+Avg.
+π0.5 + oracle subgoals [8]
+85.8
+100
+100
+49.7 98.8 95.0
+99.2
+80.2
+83.3 97.3
+100
+100
+87.8 15.6 97.0 55.6
+84.1
+π0.5 + oracle memory + our routines
+82
+100
+98
+100
+98
+100
+100
+94
+98
+92
+100
+96
+94
+88
+98
+98
+96.0
+GroundSG+QwenVL [8]
+52.0 92.7
+7.3
+0.0
+88.7 24.0
+30.7
+14.0
+15.1 25.3
+54.0
+31.8
+71.6
+3.3
+6.7
+6.0
+32.7
+SimpleARM [40]
+60.0 91.3 76.7
+0.0
+96.0 82.0
+80.0
+56.7
+66.0 78.0
+82.0
+88.0
+67.3
+4.0
+93.3 53.3
+67.2
+ReflexMem
+90
+100
+88
+88
+100
+90
+94
+88
+98
+90
+94
+94
+86
+88
+100
+98
+92.9
+ReflexMem, second run
+90
+100
+96
+88
+98
+90
+92
+86
+94
+90
+94
+94
+82
+88
+98
+98
+92.4
+ReflexMem, unseen seeds (/20)
+15
+19
+17
+19
+20
+18
+20
+19
+18
+20
+17
+18
+16
+18
+20
+20
+294/320
+Writer
+V
+V
+V
+T
+T
+V
+T
+V
+V
+V
+T
+T
+V
+T
+T
+T
+Added routine
+a
+–
+–
+b
+–
+–
+a
+c
+c
+d
+–
+–
+a
+e
+–
+c
+Routine chunks (%)
+2
+0
+0
+81
+0
+0
+1
+89
+77
+0
+0
+0
+0
+100
+0
+93
+a: one programmed pick/place/press on the verified target if the policy has not completed the subgoal within its action budget; b: timing rule for the press and a hover gate;
+c: programmed primitive on the verified target; d: target coordinates snapped to the tracked object; e: keypoint model and programmed insertion (no policy calls).
+All routines are written by the coding agent.
+Table 5. RMBench M(1): additional runs in our harness (suc-
+cesses out of 10 fixed seeds per task).
+Run
+Obs. Rearr. PutB. Swap SwapT Total
+Mem-0, released (2 runs)
+0
+9
+10
+6.5
+1
+26.5
+w/o memory
+3
+6
+2
+2
+0
+13
+w/o memory, current-frame cue
+3
+6
+2
+3
+0
+14
+ReflexMem
+6
+8
+10
+10
+10
+44
+Table 6. Verification ablation on RoboMME: successes on the
+800 test episodes with the released policy executing every subgoal
+of all 16 tasks.
+Completion signal
+Success / 800
+Simulator (oracle)
+651
+None (commit on command)
+94
+Timer
+376
+Pixel verifier (ours)
+647
+C. Pixel verifier
+Without verification. In the configuration of Tab. 6, we
+discard the verifier’s decision in two ways. Commit on com-
+mand commits a subgoal as soon as its first action chunk
+has been executed: 94 of the 800 episodes succeed (38 and
+27 of them on VideoUnmask and VideoUnmaskSwap, none
+on nine tasks), and the verifier would have withheld 18,886
+of the 18,984 commits. The timer commits a subgoal after
+the median number of actions that subgoals of the same task
+and verb take to complete in the training rollouts, rounded
+up to a multiple of 16. On the 800 episodes the timer solves
+376 and the pixel verifier 647; 366 episodes are solved by
+both, 10 by the timer only and 281 by the verifier only. The
+largest differences are on PickXtimes (0 against 49), Vide-
+oRepick (0 against 45), SwingXtimes (11 against 47) and
+PickHighlight (10 against 40).
+Architecture. A ResNet-18 trunk (ImageNet initialization)
+encodes 160×160 images with five channels: RGB and two
+Gaussian target heatmaps (σ ≈6 pixels) on the front view;
+wrist images receive empty heatmaps. Eight image tokens
+(the start of the current subgoal and the three most recent
+chunk boundaries, for two cameras) carry learned camera
+and time embeddings and are pooled with a few context
+tokens by a two-layer transformer (width 256, four heads).
+One head predicts completion; an auxiliary head predicts the
+color of the held object. The model has 12.4M parameters.
+Data and training. We roll out the released executor on
+the training scenes (4,640 rollouts, 290 per task) and label
+every chunk boundary with the simulator’s completion sig-
+nal, which yields 91,348 checks (12,227 positive). Scenes
+are split 966/244 for training and validation. We train for
+12 epochs with AdamW (learning rate 10−4 for the trunk
+and 3×10−4 for the heads), binary cross-entropy plus 0.3
+times the cross-entropy of the auxiliary head, task-balanced
+sampling with one positive per four negatives, in bf16; one
+model takes 0.4 GPU-hours. On held-out scenes (18,149
+checks from 244 scenes) it recalls 95.2% of the completed
+subgoals at a threshold that keeps premature commits at or
+below 2% of subgoal segments; at the operating point the
+precision is 97.3%. A forward pass takes 2.5 ms at batch
+size 1 on an L40S, and 7 ms in the loop on the A100 of the
+efficiency analysis, where two evaluation streams share the
+13
+
+
+[PDF page 14]
+Table 7. Configurations written by a fresh coding agent on the
+15 RoboMME tasks other than InsertPeg: successes on the 50 test
+episodes (one run of the frozen configuration) next to those of the
+configurations of Tab. 4 on the same episodes; validation rounds
+used (of eight allowed).
+Task
+Agent
+Ours
+Rounds
+BinFill
+49
+45
+2
+PickXtimes
+50
+50
+2
+SwingXtimes
+47
+44
+1
+StopCube
+50
+44
+4
+VideoUnmask
+49
+50
+3
+ButtonUnmask
+50
+45
+3
+VideoUnmaskSwap
+50
+47
+1
+ButtonUnmaskSwap
+48
+44
+4
+PickHighlight
+45
+49
+2
+VideoRepick
+48
+45
+1
+VideoPlaceButton
+34
+47
+2
+VideoPlaceOrder
+44
+47
+4
+MoveCube
+44
+43
+2
+PatternLock
+50
+50
+1
+RouteStick
+50
+49
+2
+Total (750)
+708
+699
+34
+GPU. Table 6 gives the closed-loop ablation of the comple-
+tion signal discussed in the main paper.
+D. Subgoal writer
+VLM writer. The VLM writer is Qwen3-VL-4B with a
+low-rank adapter trained for one epoch on the training split
+(instruction, facts, log of commits and current frame as input;
+the next grounded subgoal as output). It is called after a com-
+mit or when the current subgoal exceeds its action budget;
+on the eight tasks that use it this amounts to 4.6 calls per
+episode on average, against 26.9 chunk boundaries.
+Reading at every chunk. In this control the writer is also
+called after every verifier check that does not commit, with
+the same request as at a state change (current frame, goal,
+verified history, facts). Its output replaces the current sub-
+goal only if the verb or the object changes or a target moves
+by more than 12 pixels, a rule fixed before the run; commits
+and motion routines are unchanged. On the 400 episodes
+of the eight VLM-writer tasks, 290 succeed, against 365
+for state-triggered reading (BinFill 14 against 45, ButtonUn-
+mask 41/45, ButtonUnmaskSwap 43/44, MoveCube 40/43,
+PickHighlight 47/49, PickXtimes 45/50, SwingXtimes 46/44,
+VideoRepick 14/45), with 29.2 instead of 4.6 writer calls per
+episode. About a quarter of the additional calls replace the
+subgoal, more than half of them with another verb: called
+before the current subgoal is verified, the writer alternates
+between consecutive steps, such as picking up and putting
+down in VideoRepick.
+E. Configuration by a fresh agent
+For each of the 15 tasks, a new instance of the coding agent
+(Claude Opus 5.5) receives the task instruction, ten training
+demonstrations with the benchmark’s annotations, and the
+task-independent program library with its documentation:
+perception primitives, camera geometry, the task-state store,
+the interfaces of the subgoal writer and the verifier, and mo-
+tion primitives. The library does not contain the task logic of
+our configurations: each agent writes its own, for example
+the route reading of RouteStick, the pattern order of Pattern-
+Lock, the press timing of StopCube and the tracking through
+swaps of VideoRepick and VideoUnmaskSwap. None of our
+configurations and no test seed is in this material, and the
+agent reaches the cluster only through a broker restricted to
+its task. It writes one program for the task and may submit
+at most eight revisions for validation on ten held-out training
+episodes. A validation report contains camera frames and
+the system’s own logs, and a revision replaces the incumbent
+only if it scores higher. The final configuration is frozen and
+run once on the 50 test episodes.
+Table 7 lists the results. The agent’s configurations solve
+708 of 750 test episodes (94.4%), against 699 (93.2%) for
+ours; fourteen reach 10 of 10 on validation and VideoPlace-
+Button 8 of 10. No agent uses more than four rounds, and a
+task takes 32 minutes of wall-clock time on average.
+F. Real-robot protocol
+Platform. All hardware experiments use a dual-arm YAM
+robot; each arm has six joints and a gripper (seven actuated
+DoF) and is driven at 30 Hz with joint-position targets. We
+teleoperate demonstrations with GELLO. Three cameras
+(one fixed top view and one on each wrist) deliver images
+that are letterboxed to 224×224 (from 640×480 in our runs).
+Every policy predicts 30-action chunks; the policy of Re-
+flexMem runs on a workstation with one RTX 4090 (about
+0.09 s per inference); the perception programs and the task
+state run on the CPU of the same machine.
+Tasks and training. In two-bin recall the operator’s query
+gives the object and never the side, so the lid can only be
+chosen from what was seen while the bins were open. The
+policy is fine-tuned for 2,000 steps on 70 demonstrations.
+In bean scooping the lamp flashes one, two or three times,
+which fixes how many scoops are required; the number never
+appears in the instruction, and the scene after the start signal
+looks the same for every count. The policy is fine-tuned for
+6,000 steps on 89 demonstrations.
+Evaluation. A trial counts only if the robot carries out the
+whole instruction; partial progress earns no credit. Two-
+bin recall is evaluated in 30 consecutive trials with a fresh
+process per trial, with the queried object varied and the object
+positions exchanged before some trials. Bean scooping is
+14
+
+
+[PDF page 15]
+Table 8. Real-robot comparison: successes / trials behind the
+figure of the main paper.
+Method
+Hidden-object recall
+Bean scooping
+π0.5
+5 / 30
+1 / 30
+MemoryVLA
+11 / 30
+3 / 30
+MemER
+30 / 30
+12 / 30
+π0.5 + subtask history
+23 / 30
+15 / 30
+ReflexMem (ours)
+30 / 30
+30 / 30
+Table 9. Latency measurements behind the efficiency table of the
+main paper (one A100-80GB, batch size 1, bf16, after warm-up;
+perception programs on a CPU).
+Component
+Median
+p10 / p90
+N
+Released π0.5 policy, one chunk
+74.6 ms
+74.2 / 75.8
+40
+FrameSamp+Modul, encode 16 frames
+50.3 ms
+48.0 / 54.1
+40
+FrameSamp+Modul, one chunk
+93.6 ms
+93.2 / 95.3
+40
+VLM writer, one call
+0.52 s
+0.29 / 0.73
+400
+Pixel verifier, in loop
+7.1 ms
+6.5 / 10.4
+11,230
+Programs, RoboMME, per observation
+9.3 ms
+7.9 / 11.6
+6,020
+Programs, bean scooping, per frame
+0.16 ms
+–
+2,366
+evaluated in 30 trials, 10 for each number of blinks. Figure 8
+shows the remaining trial types.
+Baselines. Table 8 lists the counts behind the real-robot
+comparison. All methods are evaluated in the same session
+on the same robot. π0.5, MemoryVLA, MemER and π0.5 +
+subtask history (a π0.5 variant that also receives the subtask
+sentences it predicted earlier) are each trained per task on
+the same teleoperated demonstrations as ReflexMem (70 for
+hidden-object recall, 89 for bean scooping), executed with
+the same 30-action chunks, and scored over 30 trials per task
+with the same success criterion. Hidden-object recall uses
+two lidded bins for every method.
+G. Efficiency measurements
+Table 9 lists the measurements. All models are served from
+their released checkpoints with the official serving code
+and queried through the official client. FrameSamp+Modul
+follows the benchmark’s evaluator: before each chunk the
+16 newly executed frames are added to its history buffer and
+encoded. The VLM writer replays 400 requests recorded
+during our RoboMME evaluation, each with one image, at
+a median of 0.52 s per call. Over 80 RoboMME episodes
+(five per task, one stream on an otherwise idle A100) and
+counting every writer call, the mean time per decision is
+195 ms for ReflexMem, 87 ms for π0.5 alone and 437 ms for
+FrameSamp+Modul. GroundSG+QwenVL, run as released
+in the benchmark’s evaluator, takes 10.1 s per decision (22.2
+VLM calls per episode at a median of 3.28 s). Verifier and
+program timings on RoboMME are taken from the logs of
+the test episodes, and the bean-scooping program timing
+from a replay of recorded demonstrations.
+Table 10. Write rate in closed loop on RoboMME: successes on
+episodes 0–29 with one perception pass per S environment steps or
+video frames. The four tasks in the last rows have no observation
+stream to thin and are counted from the final system.
+Task
+Final
+S=16
+S=32
+S=64
+StopCube
+28
+0
+0
+0
+ButtonUnmask
+26
+25
+11
+13
+ButtonUnmaskSwap
+27
+23
+7
+9
+PickHighlight
+30
+29
+28
+7
+VideoUnmask
+30
+30
+30
+29
+VideoUnmaskSwap
+28
+23
+6
+6
+VideoRepick
+26
+13
+7
+9
+VideoPlaceButton
+29
+23
+10
+8
+VideoPlaceOrder
+28
+22
+7
+7
+MoveCube
+27
+27
+18
+7
+PatternLock
+30
+29
+30
+14
+RouteStick
+29
+27
+0
+0
+BinFill, PickXtimes, SwingXtimes
+84
+84
+84
+84
+InsertPeg
+26
+26
+26
+26
+All 16 tasks (480)
+448
+381
+264
+219
+Image perturbations. Every image handed to the percep-
+tion programs and to the pixel verifier is perturbed, and
+the configuration, the policy and the subgoal writer are un-
+changed; the policy and the writer receive the original image.
+The four perturbations are a shift by 4 pixels to the right and
+down with edge padding, brightness scaled by 0.8 and by
+1.2, and Gaussian noise with σ=5/255 drawn per frame. On
+episodes 0–29 of all 16 tasks, 440, 442, 436 and 429 of 480
+episodes succeed, against 448 without perturbation.
+Write rate in closed loop. On RoboMME the perception
+programs of the final system run every five environment
+steps on the live stream (every two for the motion program
+of StopCube) and on every eighth frame of the condition-
+ing video. In this control they run once per S environment
+steps or video frames, and nothing else changes. Table 10
+reports episodes 0–29 of every task. With one pass per ex-
+ecuted chunk (S=16), 67 of the 448 solved episodes are
+lost: the crossing counter of StopCube cannot follow the
+moving cube, and the tracks through the swaps of Video-
+Repick, VideoUnmaskSwap and ButtonUnmaskSwap and
+the order of the demonstrated events of VideoPlaceButton
+and VideoPlaceOrder break. With one pass per two chunks,
+184 are lost, and with one per four chunks, 229.
+Write-rate experiment. For each of the 89 bean-scooping
+demonstrations we compute the lamp signals on all frames
+up to the start signal. A per-frame detector with the thresh-
+olds and the baseline of the deployed blink counter then
+sees only the frames φ, φ+k, φ+2k, . . . , for every stride
+k ∈{1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 45, 60, 83} and ev-
+ery phase φ < k. A blink is counted when at least one
+sampled frame is lit and consecutive blinks are separated by
+a sampled dark frame, which is the most that any writer can
+15
+
+
+[PDF page 16]
+Real robot
+Bean scooping
+“scoop the beans into the
+tray as many times as the
+green light blinked”
+2 blinks → 2 scoops
+blink seen: count = 1
+light on: 1 green blink
+so far
+blink seen: count = 2
+light on: 2 green blinks
+so far
+start signal: count
+frozen at 2
+yellow go: pick up the
+scoop, scoop 2 times
+at tray: pour 1 of 2
+scoop 1: dump and return
+at tray: pour 2 of 2
+done, put down the scoop
+and return
+pour 2 verified; scoop
+returned
+done, put down the scoop
+and return
+Real robot
+Two-bin recall
+“operator shows two
+objects, covers both bins,
+then asks for one of them”
+query: gray box
+observing: banana left,
+gray box right
+(policy not started)
+bindings: banana →
+left, gray box → right
+(policy not started)
+operator covers both
+bins
+(policy not started)
+covered scene confirmed
+(policy not started)
+query “gray box” →
+right bin
+open right bin
+gray box revealed
+open right bin
+task state in memory
+abc subgoal sent to the policy
+memory write
+acting on memory
+success
+waiting
+1.0 s
+2.0 s
+4.0 s
+15.6 s
+24.0 s
+28.0 s
+2.6 s
+4.8 s
+6.8 s
+10.8 s
+17.8 s
+21.6 s
+Figure 8. Further real-robot trials: bean scooping after two blinks, and two-bin recall with the other query.
+detect frame by frame at that rate. The count is recovered
+in all demonstrations and phases for k ≤5, and in 99.4,
+93.3, 69.2, 49.3, 29.4, 12.9, 8.6, 5.7, 4.3 and 3.1% of the
+demonstration-phase pairs for the remaining strides. For
+k ≥20 only demonstrations with a single blink (27 of 89)
+are ever counted correctly, and all errors are under-counts.
+Blinks last 5 to 10 frames (median 9) and are separated by 9
+to 23 dark frames.
+H. Additional rollouts
+Figures 9 to 11 show one rollout of ReflexMem for each of
+the 16 RoboMME tasks, Figs. 12 and 13 two rollouts for
+each of four RMBench tasks, and Fig. 8 further real-robot
+trials. For tasks that begin with a demonstration video, the
+rollout starts after the demonstration, and the first caption
+states the facts that the perception programs extracted from
+it.
+16
+
+
+[PDF page 17]
+RoboMME
+BinFill
+“put one green cube into
+the bin, then press the
+button to stop”
+count: 0 of 1 in bin
+pick up the first green
+cube at ⟨82, 75⟩
+first pick in progress;
+0 of 1
+pick up the first green
+cube at ⟨82, 75⟩
+first green cube pick
+verified
+put it into the bin at
+⟨116, 152⟩
+holding cube above bin;
+0 of 1
+put it into the bin at
+⟨116, 152⟩
+count: 1 of 1 in bin
+(verified)
+press the button at
+⟨66, 167⟩
+bin count met; button
+pressed
+press the button at
+⟨66, 167⟩
+RoboMME
+PickXtimes
+“pick up the green cube and
+place it on the target,
+repeating this action three
+times, then press the
+button to stop”
+count: 0 of 3 placed
+pick up the green cube at
+⟨78, 169⟩ for the first
+time
+first pick in progress;
+0 of 3
+pick up the green cube at
+⟨78, 169⟩ for the first
+time
+count: 1 of 3 placed
+pick up the green cube at
+⟨56, 155⟩ for the second
+time
+second pick verified; 1
+of 3 placed
+place the green cube onto
+the target at ⟨67, 155⟩
+count: 2 of 3 placed;
+third pick
+pick up the green cube at
+⟨55, 154⟩ for the third
+time
+count: 3 of 3 placed;
+button pressed
+press the button at
+⟨70, 122⟩ to stop
+RoboMME
+SwingXtimes
+“pick up the green cube,
+move it to the top of the
+right-side target, then
+move it to the top of the
+left-side target, repeating
+this back-and-forth motion
+two times, finally press
+the button to stop”
+swings: 0 of 2
+pick up the green cube at
+⟨61, 88⟩
+right-side target
+reached, first time
+move to the top of the
+right-side target at
+⟨93, 77⟩ for the first
+time
+heading to left-side
+target, first time
+move to the top of the
+left-side target at
+⟨73, 184⟩ for the first
+time
+swings: 1 of 2; right
+target again
+move to the top of the
+right-side target at
+⟨92, 77⟩ for the second
+time
+swings: 2 of 2 verified
+put the green cube on the
+table
+cube on table; button
+pressed
+press the button at
+⟨61, 112⟩
+RoboMME
+StopCube
+“press the button to stop
+the cube just as it reaches
+the target for the fourth
+time”
+passes: 0 of 4; cube
+approaching
+move to the top of the
+button at ⟨58, 87⟩ to
+prepare
+pass 1 of 4: cube on
+target
+move to the top of the
+button at ⟨58, 87⟩ to
+prepare
+about pass 2 of 4
+remain static
+about pass 3 of 4
+remain static
+pass 4 approaching; arm
+waiting
+remain static
+pass 4: button pressed,
+cube stopped
+press the button at
+⟨58, 87⟩ to stop the cube
+on the target
+RoboMME
+VideoUnmask
+“watch the video carefully,
+then pick up the container
+hiding the green cube”
+green cube under
+container at ⟨86, 104⟩
+pick up the container at
+⟨86, 104⟩ that hides the
+green cube
+approaching the
+remembered container
+pick up the container at
+⟨86, 104⟩ that hides the
+green cube
+grasping the remembered
+container
+pick up the container at
+⟨86, 104⟩ that hides the
+green cube
+lifting the remembered
+container
+pick up the container at
+⟨86, 104⟩ that hides the
+green cube
+green cube revealed
+under lifted container
+pick up the container at
+⟨86, 104⟩ that hides the
+green cube
+RoboMME
+ButtonUnmask
+“first press the button,
+then pick up the container
+hiding the red cube”
+cubes visible; observer
+awaiting evidence
+press the button at
+⟨62, 121⟩
+cubes covered by three
+containers
+press the button at
+⟨62, 121⟩
+press verified; red
+under ⟨92, 85⟩
+pick up the container at
+⟨94, 84⟩ that hides the
+red cube
+moving to the
+remembered container
+pick up the container at
+⟨94, 84⟩ that hides the
+red cube
+grasping the remembered
+container
+pick up the container at
+⟨94, 84⟩ that hides the
+red cube
+red cube revealed under
+lifted container
+pick up the container at
+⟨94, 84⟩ that hides the
+red cube
+task state in memory
+abc subgoal sent to the policy
+memory write
+acting on memory
+success
+step 0
+step 92
+step 148
+step 168
+step 224
+step 280
+step 0
+step 106
+step 321
+step 357
+step 427
+step 535
+step 0
+step 176
+step 204
+step 265
+step 323
+step 441
+step 0
+step 36
+step 112
+step 205
+step 261
+step 281
+step 0
+step 69
+step 103
+step 119
+step 129
+step 0
+step 32
+step 98
+step 165
+step 229
+step 247
+Figure 9. RoboMME rollouts (1/3): Counting suite and two Permanence tasks.
+17
+
+
+[PDF page 18]
+RoboMME
+VideoUnmaskSwap
+“watch the video carefully,
+then pick up the container
+hiding the green cube,
+finally pick up another
+container hiding the blue
+cube”
+green under ⟨102, 85⟩;
+blue under ⟨77, 120⟩
+pick up the container at
+⟨102, 85⟩ that hides the
+green cube
+approaching green's
+container
+pick up the container at
+⟨102, 85⟩ that hides the
+green cube
+green revealed; first
+pickup verified
+put down the container
+container put down;
+next: blue's container
+pick up the container at
+⟨77, 120⟩ that hides the
+blue cube
+approaching blue's
+container
+pick up the container at
+⟨77, 120⟩ that hides the
+blue cube
+blue revealed under
+second container
+pick up the container at
+⟨77, 120⟩ that hides the
+blue cube
+RoboMME
+ButtonUnmaskSwap
+“first press both buttons
+on the table, then pick up
+the container hiding the
+blue cube, finally pick up
+another container hiding
+the green cube”
+cubes visible: blue and
+green tracked
+press the first button at
+⟨62, 155⟩
+cubes covered;
+positions kept
+press the first button at
+⟨62, 155⟩
+press 1 verified;
+containers swap
+press the second button
+at ⟨60, 105⟩
+swap tracked: blue and
+green containers known
+pick up the container at
+⟨102, 73⟩ that hides the
+blue cube
+blue cube revealed
+pick up the container at
+⟨102, 73⟩ that hides the
+blue cube
+green cube revealed
+pick up the container at
+⟨116, 128⟩ that hides the
+green cube
+RoboMME
+PickHighlight
+“first press the button,
+then pick up all cubes that
+have been highlighted with
+white areas on the table”
+three cubes, no
+highlight yet
+press the button at
+⟨68, 102⟩
+white highlight under
+the blue cube
+press the button at
+⟨68, 102⟩
+pressing; highlight
+still on
+press the button at
+⟨68, 102⟩
+highlight gone from the
+scene
+press the button at
+⟨68, 102⟩
+record: the blue cube
+was highlighted
+pick up the highlighted
+cube at ⟨103, 111⟩, which
+is blue
+remembered blue cube
+picked
+pick up the highlighted
+cube at ⟨103, 111⟩, which
+is blue
+RoboMME
+VideoRepick
+“watch the video carefully,
+then repeatedly pick up and
+put down the same block
+that was previously picked
+up for three times, finally
+put it down and press the
+button to stop”
+demo cube now at
+⟨108, 86⟩
+pick up the correct cube
+at ⟨108, 86⟩ for the
+first time
+first pick of the
+remembered cube
+pick up the correct cube
+at ⟨108, 86⟩ for the
+first time
+pick 1 of 3 verified
+put it down
+pick 2 of 3 verified
+put it down
+pick 3 of 3 verified
+put it down
+3 of 3 done; button
+pressed
+press the button at
+⟨63, 133⟩ to finish
+RoboMME
+VideoPlaceButton
+“watch the video carefully,
+then place the green cube
+on the target right after
+the button was pressed”
+after button press:
+target at ⟨101, 113⟩
+pick up the cube at
+⟨81, 135⟩
+approaching the green
+cube
+pick up the cube at
+⟨81, 135⟩
+grasping the cube
+pick up the cube at
+⟨81, 135⟩
+pick verified; carrying
+to remembered target
+place the cube onto the
+correct target at
+⟨101, 113⟩
+lowering onto target
+⟨101, 113⟩
+place the cube onto the
+correct target at
+⟨101, 113⟩
+cube on the post-button
+target
+place the cube onto the
+correct target at
+⟨101, 113⟩
+task state in memory
+abc subgoal sent to the policy
+memory write
+acting on memory
+success
+waiting
+step 0
+step 56
+step 112
+step 169
+step 243
+step 281
+step 0
+step 58
+step 146
+step 234
+step 324
+step 442
+step 0
+step 14
+step 84
+step 113
+step 183
+step 213
+step 0
+step 82
+step 102
+step 142
+step 185
+step 309
+step 0
+step 52
+step 93
+step 125
+step 145
+step 157
+Figure 10. RoboMME rollouts (2/3): Permanence and Reference suites.
+18
+
+
+[PDF page 19]
+RoboMME
+VideoPlaceOrder
+“watch the video carefully,
+then place the red cube on
+the first target it was
+previously placed on”
+demo order logged;
+first target ⟨98, 164⟩
+pick up the cube at
+⟨82, 127⟩
+reaching for the red
+cube
+pick up the cube at
+⟨82, 127⟩
+grasping the cube
+pick up the cube at
+⟨82, 127⟩
+pick verified; carrying
+to first target
+place the cube onto the
+correct target at
+⟨99, 164⟩
+lowering onto target
+⟨99, 164⟩
+place the cube onto the
+correct target at
+⟨99, 164⟩
+cube on first
+demonstrated target
+place the cube onto the
+correct target at
+⟨99, 164⟩
+RoboMME
+MoveCube
+“watch the video carefully,
+then move the cube to the
+target in the same manner
+as before”
+demo manner: hook cube
+with the peg
+pick up the peg at
+⟨79, 69⟩
+grasping the peg
+pick up the peg at
+⟨79, 69⟩
+peg pickup verified
+hook the cube at
+⟨102, 128⟩ to the target
+at ⟨99, 112⟩ with the peg
+peg brought to the cube
+hook the cube at
+⟨102, 128⟩ to the target
+at ⟨99, 112⟩ with the peg
+hooking cube toward
+target
+hook the cube at
+⟨102, 128⟩ to the target
+at ⟨99, 112⟩ with the peg
+cube hooked onto target
+hook the cube at
+⟨102, 128⟩ to the target
+at ⟨99, 112⟩ with the peg
+RoboMME
+InsertPeg
+“insert the peg as
+demonstrated”
+three pegs and a box in
+view
+scripted insertion guided
+by the keypoint model
+arm moves to the peg
+scripted insertion guided
+by the keypoint model
+peg grasped at its pink
+end
+scripted insertion guided
+by the keypoint model
+peg carried beside the
+box
+scripted insertion guided
+by the keypoint model
+green end aligned with
+the box
+scripted insertion guided
+by the keypoint model
+peg inserted
+scripted insertion guided
+by the keypoint model
+RoboMME
+PatternLock
+“watch the video carefully,
+then use the stick attached
+to the robot to retrace the
+same pattern”
+right, forward-left,
+backward-left
+move right
+move 1 of 3 in progress
+move right
+move 1 of 3 verified
+move forward-left
+move 2 of 3 in progress
+move forward-left
+move 2 of 3 verified
+move backward-left
+3 of 3 moves retraced
+move backward-left
+RoboMME
+RouteStick
+“watch the video carefully,
+then use the stick attached
+to the robot to navigate
+around the sticks on the
+table, following the same
+path”
+route: right cw, right
+ccw, left ccw
+move to the nearest right
+target by circling around
+the stick clockwise
+move 1 of 3: circling
+clockwise
+move to the nearest right
+target by circling around
+the stick clockwise
+move 1 of 3 verified
+move to the nearest right
+target by circling around
+the stick
+counterclockwise
+move 2 of 3: circling
+counterclockwise
+move to the nearest right
+target by circling around
+the stick
+counterclockwise
+move 2 of 3 verified
+move to the nearest left
+target by circling around
+the stick
+counterclockwise
+3 of 3 moves done
+move to the nearest left
+target by circling around
+the stick
+counterclockwise
+task state in memory
+abc subgoal sent to the policy
+memory write
+acting on memory
+success
+step 0
+step 96
+step 124
+step 166
+step 194
+step 208
+step 0
+step 84
+step 136
+step 170
+step 220
+step 256
+frame 1
+frame 2
+frame 3
+frame 4
+frame 5
+frame 6
+step 0
+step 18
+step 36
+step 61
+step 73
+step 93
+step 0
+step 34
+step 68
+step 91
+step 137
+step 171
+Figure 11. RoboMME rollouts (3/3): VideoPlaceOrder and the Imitation suite (wrist camera for PatternLock and RouteStick).
+19
+
+
+[PDF page 20]
+RMBench
+PutBack
+“move the block to the
+center, press the button,
+then put the block back
+where it was”
+origin mat recorded:
+front
+R: grasp the red cube
+cube lifted off its
+origin mat
+R: place the held red
+cube onto bare center
+between the four blue
+mats
+cube parked at the
+center
+R: place the held red
+cube onto bare center
+between the four blue
+mats
+center placement
+verified
+L: press the button once
+press attempted; cube
+regrasped
+R: place the held red
+cube onto front blue mat
+cube back on the front
+mat
+R: place the held red
+cube onto front blue mat
+RMBench
+PutBack
+“move the block to the
+center, press the button,
+then put the block back
+where it was”
+origin mat recorded:
+right
+R: grasp the red cube
+cube grasped on its
+origin mat
+R: place the held red
+cube onto bare center
+between the four blue
+mats
+cube parked at bare
+center
+R: place the held red
+cube onto bare center
+between the four blue
+mats
+center placement
+verified; pressing
+L: press the button once
+press attempted;
+carrying cube back
+R: place the held red
+cube onto right blue mat
+cube back on right mat
+R: place the held red
+cube onto right blue mat
+RMBench
+Rearrange
+“move the cube to the empty
+mat, press the button, then
+move the other cube to the
+middle”
+initial layout
+recorded: type A
+R: grasp the right red
+cube
+bare-middle cube
+carried to empty mat
+R: place the held red
+cube onto right blue mat
+placement verified;
+both cubes on mats
+L: press the button once
+both cubes on mats;
+pressing button
+L: press the button once
+press attempted;
+grasping second cube
+R: grasp the left red
+cube
+that cube now on bare
+middle
+R: place the held red
+cube onto bare middle
+between the two blue mats
+RMBench
+Rearrange
+“move the cube to the empty
+mat, press the button, then
+move the other cube to the
+middle”
+initial layout
+recorded: type B
+R: grasp the left red
+cube
+bare-middle cube
+carried to empty mat
+R: place the held red
+cube onto left blue mat
+placement verified;
+both cubes on mats
+L: press the button once
+both cubes on mats;
+pressing button
+L: press the button once
+press attempted;
+grasping second cube
+R: grasp the right red
+cube
+that cube now on bare
+middle
+R: place the held red
+cube onto bare middle
+between the two blue mats
+task state in memory
+abc subgoal sent to the policy
+memory write
+acting on memory
+success
+0 s
+6 s
+12 s
+19 s
+28 s
+34 s
+0 s
+6 s
+13 s
+19 s
+32 s
+35 s
+0 s
+7 s
+14 s
+17 s
+31 s
+38 s
+0 s
+8 s
+15 s
+19 s
+34 s
+42 s
+Figure 12. RMBench rollouts (1/2): PutBack and Rearrange, two seeds each.
+20
+
+
+[PDF page 21]
+RMBench
+Swap
+“exchange the two blocks
+using the free tray, then
+press the button”
+occupied trays: left,
+right (middle free)
+R: grasp the right red
+cube
+first cube parked on
+free middle tray
+R: place the held red
+cube onto middle tray
+next: left cube to
+right tray
+R: grasp the left red
+cube
+second cube carried to
+right tray
+R: place the held red
+cube onto right tray
+parked cube carried to
+left tray
+L: place the held red
+cube onto left tray
+cubes exchanged;
+pressing button
+L: press the button once
+RMBench
+Swap
+“exchange the two blocks
+using the free tray, then
+press the button”
+occupied trays: middle,
+right (left free)
+L: grasp the left red
+cube
+first cube parked on
+free left tray
+L: place the held red
+cube onto left tray
+second cube placed on
+middle tray
+R: place the held red
+cube onto middle tray
+grasping the parked
+cube
+R: grasp the left red
+cube
+parked cube placed on
+right tray
+R: place the held red
+cube onto right tray
+cubes exchanged;
+pressing button
+L: press the button once
+RMBench
+SwapT
+“swap the poses of the two
+T-blocks, including both
+position and orientation”
+both T poses recorded
+as outline cue
+swap the poses of the two
+T-blocks
+both arms grasp the
+T-blocks
+swap the poses of the two
+T-blocks
+both Ts lifted: poses
+no longer visible
+swap the poses of the two
+T-blocks
+red T to the recorded
+pose of blue
+swap the poses of the two
+T-blocks
+red T placed; blue T
+still held
+swap the poses of the two
+T-blocks
+poses exchanged
+swap the poses of the two
+T-blocks
+RMBench
+SwapT
+“swap the poses of the two
+T-blocks, including both
+position and orientation”
+both T poses recorded
+as outline cue
+swap the poses of the two
+T-blocks
+both arms grasp the
+T-blocks
+swap the poses of the two
+T-blocks
+both Ts lifted; table
+empty
+swap the poses of the two
+T-blocks
+red T going to blue's
+original pose
+swap the poses of the two
+T-blocks
+red T down; blue T
+still held
+swap the poses of the two
+T-blocks
+poses swapped: red and
+blue exchanged
+swap the poses of the two
+T-blocks
+task state in memory
+abc subgoal sent to the policy
+memory write
+acting on memory
+success
+0 s
+11 s
+16 s
+27 s
+44 s
+60 s
+0 s
+11 s
+28 s
+38 s
+50 s
+60 s
+0 s
+2 s
+10 s
+18 s
+21 s
+28 s
+0 s
+3 s
+11 s
+19 s
+21 s
+30 s
+Figure 13. RMBench rollouts (2/2): Swap and SwapT, two seeds each. In SwapT the language subgoal is constant and the remembered
+poses reach the policy as outlines rendered into its image.
+21
