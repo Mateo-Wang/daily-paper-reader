@@ -1,0 +1,2773 @@
+
+[PDF page 1]
+RETAIN: Online Visual Query Localisation with Bounded Object-Level Memory
+Sparsh Rastogi1
+Toan Nguyen1
+Chinmaya Panigrahy2
+Jatin Bedi2
+Flora D. Salim1*
+1University of New South Wales, Sydney, Australia
+2Thapar Institute of Engineering and Technology, Patiala, India
+Abstract
+With the growing adoption of smart glasses, wearable cam-
+eras and embodied agents such as autonomous robots, an
+increasing amount of egocentric video is becoming avail-
+able, powering applications such as lost-object retrieval,
+personalised assistance and robot navigation. Many of these
+applications rely on visual query localisation (VQL), which
+involves localising the most recent occurrence of a given
+object in previously observed video. However, existing VQL
+methods mostly operate offline, storing the entire recording
+and searching it for every query, which causes storage and
+latency to grow with the video length and makes their deploy-
+ment on edge devices impractical. To address this, we pro-
+pose RETAIN, an online, memory-based VQL framework that
+condenses the video stream into a bounded object-level mem-
+ory containing a fixed number of slots. As the video streams,
+each object either updates its existing slot or occupies a new
+one, thereby maintaining the track of its latest occurrence. At
+inference time, queries are answered solely from these slots
+using lightweight learned components, without revisiting the
+video. On the Ego4D VQ2D benchmark, RETAIN achieves
+relative gains of 30% in temporal AP25 and 5% in spatio-
+temporal AP25 over the best offline method, while keep-
+ing its storage fixed regardless of video length and answer-
+ing queries 10–44× faster on average. Our code is avail-
+able at https://github.com/SparshRastogi/
+RETAIN alongside an interactive demo at https://
+sparshrastogi.github.io/RETAIN.
+1. Introduction
+With the growing adoption of devices such as smart glasses,
+wearable cameras and autonomous robots, egocentric video
+is becoming an increasingly prevalent data modality [13,
+16, 17]. Such video captures activity from a first-person
+perspective, reflecting the observer’s interactions with the
+environment. As the observer carries out everyday tasks, it
+*For correspondence,
+please reach out to Flora D. Salim at
+flora.salim@unsw.edu.au.
+0
+15
+30
+45
+60
+Video length (min)
+0.1
+1
+10
+100
+1000
+Storage (GB)
+RELOCATE
+382 GB (≈1,000×), 0.35 stAP25
+VQLoC / PRVQL
+7.5 GB (≈20×), 0.21 / 0.25 stAP25
+RETAIN (ours)
+0.37 GB, 0.44 stAP25
+median clip (5 min)
+Figure 1. Storage requirements of RETAIN and offline VQL meth-
+ods as a function of video length.
+Table 1. Comparison of RETAIN with existing VQL methods in
+terms of operational settings and complexity for an arbitrary video
+containing T frames.
+Method
+Bounded
+Online
+Query-
+agnostic
+Space
+compl.
+Time
+compl.
+VQLoC
+×
+×
+×
+O(T)
+O(T)
+PRVQL
+×
+×
+×
+O(T)
+O(T)
+HERO-VQL
+×
+×
+×
+O(T)
+O(T)
+EAGLE
+×
+×
+×
+O(T)
+O(T)
+RELOCATE
+×
+×
+✓
+O(T)
+O(T)
+ESOM
+×
+✓
+✓
+O(T)
+O(T)
+RETAIN (ours)
+✓
+✓
+✓
+O(1)
+O(1)
+records where objects are placed, moved and used, providing
+a detailed visual record of the surroundings. These record-
+ings enable a wide variety of applications [28], such as lost-
+object retrieval [3], personalised wearable intelligence [13],
+and task planning and navigation for autonomous robots [1].
+However, these devices operate at the edge with limited
+memory and compute while recording continuously, so en-
+abling such applications requires solutions that are efficient
+in both storage and latency.
+These applications share a common requirement, namely
+localising a specific object instance within previously ob-
+served video, such as a set of misplaced keys or a tool re-
+quired for a task. Visual query localisation (VQL) [16] for-
+malises this requirement, where, given an image crop of an
+1
+arXiv:2612.00920v1  [cs.CV]  1 Dec 2026
+
+
+[PDF page 2]
+Online write
+Bounded memory
+K=2048 slots
+Query-time read
+written frames
+REN +
+DINOv3
+c≥θ
+yes
+update aj
+τj←t
+moving average
+no: add slot
+all frames
+rolling buffer B, last B=20 s
+SAM 3 track
+SAM 3
+observation ended
+(no update for g s):
+track once
+Yj
+Cj
++
+· · ·
+· · ·
+if full, evict the least
+recently updated (×)
+slot j
+aj
+last seen τj 8:52.0
+track Yj
+crops Cj
+Query Q
+read
+top N by
+cosine rj
+re-ranked, top 3
+last seen
+scorer
+2
+1
+8:52.0
+1
+2
+7:39.0
+7
+3
+9:15.4
+verifier
+crops vs Q
+chooser
+j⋆
+confidence
+κ 0.70
+tracked box
+refiner
+refined box
+Response track ˆ
+R
+8:51.0
+8:51.6
+8:52.2
+learned
+frozen
+RETAIN prediction
+annotated occurrence
+Figure 2. Architectural overview of the RETAIN framework, showcasing its three key components: the online write (left), the bounded
+memory (middle) and the query-time read (right).
+object, referred to as the visual query, the goal is to localise
+the object in space and time at its most recent occurrence
+in the video. Existing approaches to VQL either detect and
+track the object frame by frame [16, 39, 40], relate the query
+to the video in a single stage [4, 8, 14, 19], or retrieve the
+object from precomputed per-frame features [21, 22]. How-
+ever, all these approaches assume an offline setting, in which
+the entire recording remains available and can be revisited
+once the query is known. This requires storing everything
+the device has observed and revisiting it whenever a query is
+issued, rendering these approaches unsuitable for practical
+deployment on edge devices.
+A memory-based online setting addresses this limitation
+by processing the video in a single pass as it streams, be-
+fore any query is known, and answering each query from a
+memory constructed during observation. Although this is
+an active area of research [26], the solutions proposed so far
+fall considerably short of the accuracy of offline methods,
+which limits their practical deployment. An effective online
+solution must therefore reconcile efficiency with accuracy,
+maintaining a memory whose size is independent of the
+length of the video and answering queries with low latency,
+while remaining competitive with offline methods.
+To address these requirements, we propose RETAIN, an
+online VQL framework that condenses the video stream into
+a compact, object-level memory of fixed size. Rather than
+storing video frames, RETAIN maintains a fixed number of
+object slots in memory, each holding only the most recent
+observation of a single object, which is precisely what a
+query requires. As the video streams, every observed object
+either refreshes its slot or claims a new one, and each obser-
+vation is tracked over a short buffer of recent frames before
+these are discarded. At query time, the most relevant slot
+is retrieved and refined by lightweight learned components
+to answer the query from the memory alone, without ever
+revisiting the video.
+We evaluate RETAIN on the validation split of the Ego4D
+VQ2D benchmark [16], where it outperforms all offline
+methods on most metrics, improving tAP25 by 30% (rel-
+ative), while remaining competitive on the others (Table 2).
+Furthermore, its memory remains bounded irrespective of the
+video length (Table 1), requiring 20–1000× less storage than
+offline methods for one hour of video, while being 10–44×
+faster on average (Fig. 1, Table 3). The key contributions of
+this work can be summarised as follows:
+• We propose RETAIN, to the best of our knowledge the
+first online VQL framework with a fixed-size memory.
+Despite never revisiting the video, RETAIN outperforms
+offline methods on the Ego4D VQ2D benchmark with
+substantially lower storage and latency.
+• We design an object-level memory that retains only the
+most recent observation of each object, which preserves
+precisely the information a query requires while remaining
+bounded irrespective of the video length.
+• We introduce lightweight write and read operators for
+this memory, which track each observation as it ends and
+resolve ambiguous candidates at query time, and analyse
+the role of each component through extensive ablations.
+2
+
+
+[PDF page 3]
+2. Related Work
+Object localisation in video.
+Localising a specific ob-
+ject in video was first studied as instance retrieval, using
+hand-crafted local descriptors [25, 35] and later learned
+convolutional features [30] combined with object detec-
+tors [31] and trackers [41]. These approaches, however, gen-
+eralised poorly to unseen objects [20] and domains [9]. Self-
+supervised foundation models [7, 27, 34] and the promptable
+segmentation models built upon them [6, 23, 29] have since
+largely addressed this limitation. On their own, however,
+they remain insufficient for VQL. Their features capture vi-
+sual similarity rather than instance identity, which makes it
+difficult to separate the queried object from similar-looking
+distractors [21, 24]. Moreover, their dense patch features
+lack an object-level organisation [22, 33], so small or briefly
+visible objects are easily overlooked in long recordings [24],
+motivating the development of specialised methods for VQL.
+Visual query localisation.
+Specialised methods for VQL
+follow two lines of work. The first relates the query to the
+video directly, which helps to distinguish the queried in-
+stance from similar-looking objects. These methods either
+detect the query in every frame and track it around the most
+recent detection [16, 39, 40], or establish query-to-video cor-
+respondences in a single stage [4, 8, 14, 19]. Since this pro-
+cessing depends on the query, it must be repeated for every
+query. The second line avoids this by encoding each frame
+once into query-independent region tokens, from which the
+object is retrieved [21, 22], at the cost of additional refine-
+ment to separate the queried instance from similar candidates.
+However, both lines operate offline, storing the entire record-
+ing and searching it for every query, so that storage and
+latency grow with the length of the video, thus making them
+infeasible for practical deployment and motivating research
+into online methods.
+Memory-based methods.
+ESOM [26] proposes the online
+setting for VQL. However, its memory remains unbounded,
+and its performance falls far below that of offline methods.
+Bounded memories for streaming video have also been ex-
+plored beyond VQL, yet they either serve a single object
+specified in advance [10, 11, 29] or compress past frames
+by time [36, 43], and therefore do not retain the location of
+arbitrary objects. In contrast, RETAIN condenses the stream
+into a memory of fixed size, in which region tokens are as-
+sociated by appearance into object slots and only the latest
+observation of each object is tracked and retained. It thereby
+bounds both storage and query time independently of the
+video length, while matching or surpassing offline methods
+in accuracy.
+3. Method
+RETAIN localises visual queries from a bounded memory
+that is constructed online, through a write and a read stage,
+as shown in Fig. 2. During observation, the write stage
+condenses the incoming video stream into a fixed number of
+object slots. Each frame is encoded into object-level region
+tokens that update their corresponding slots, and the most
+recent observation of each object is tracked once and stored
+in its slot. At query time, the read stage retrieves candidate
+slots for the visual query, re-ranks them with a learned scorer,
+and selects, refines and scores one candidate to produce the
+response track, without revisiting the video. Both stages are
+described in detail in Secs. 3.1 and 3.2, after the problem
+formulation below.
+Problem formulation.
+Let V = (ft)T
+t=1 denote a video
+observed as a stream of frames, and let Q denote a visual
+query, specified as a bounding box around an object in a
+reference image and issued at time tq ≤T. The objective is
+to predict a response track R = {bt}te
+t=ts with te < tq, which
+localises the most recent occurrence of the queried object
+before tq by a bounding box bt in each of its frames. In the
+online setting, each frame is accessible only at the time it is
+observed and cannot be revisited. The information required
+to answer queries is therefore maintained in a memory Mt
+whose size is independent of t. This memory is updated
+at every time step by a write operator Mt = W(Mt−1, ft),
+which additionally has access to a small rolling buffer of the
+frames from the last B seconds, and is accessed at query
+time by a read operator ˆR = R(Mtq, Q), which predicts the
+required response track from the memory alone.
+3.1. Online Memory Construction
+The write operator W writes and updates the slots of the
+memory. It operates in two stages, object-level encoding
+and online tracking (Fig. 2, left), which are described in the
+following paragraphs. Since the query object is not known in
+advance, both stages are applied to every object encountered
+in the video.
+Object-level encoding.
+The memory stores object-level
+representations, which are used both to associate observa-
+tions of the same object over time and to compare stored
+objects with the visual query. Dense patch features are ill-
+suited to this purpose, since a single frame yields thousands
+of patch tokens, none of which corresponds to a distinct
+object [21, 33]. We therefore encode each frame sampled
+for writing with region tokens [22]. A grid of point prompts
+is grouped into regions, each with a bounding box bi and
+a representative point pi, and each token xi is obtained by
+pooling the features of a frozen visual backbone E over its
+region. Each written frame ft is thus represented by a set
+of region tokens Xt = {(xi, bi, pi)}Nt
+i=1, examples of which
+are shown in the appendix.
+3
+
+
+[PDF page 4]
+Object-slot memory.
+The memory consists of at most
+K slots, each of which represents one object instance and
+retains its most recent appearance. Since an object may leave
+the view and reappear later, we divide the updates of a slot
+into observations. An observation is a period in which the
+slot is updated at intervals of at most g seconds, and a longer
+gap ends it. Slot j stores a unit-norm appearance vector aj,
+the time τj of its most recent update, the start time sj of its
+current observation and the writes Hj of that observation.
+Once the observation has ended, the slot additionally holds
+its track and a small set of image crops of the object, which
+are obtained by the tracking stage described below. When
+frame ft is written, each of its tokens is normalised, ˆxi =
+xi/∥xi∥, and associated with its most similar slot,
+ji = arg max
+j
+a⊤
+j ˆxi,
+ci = a⊤
+ji ˆxi.
+(1)
+If ci ≥θ, the token is regarded as a re-observation of that
+object, and the slot is updated as
+aj ←
+(1 −µ) aj + µ ¯xj
+∥(1 −µ) aj + µ ¯xj∥,
+τj ←t,
+(2)
+where ¯xj denotes the mean of the normalised tokens assigned
+to slot j and µ controls the update rate. If the previous update
+lies more than g seconds in the past, a new observation starts
+and sj ←t. If instead ci < θ, the token initialises a new
+slot with a = ˆxi and s = τ = t, and once all K slots
+are occupied, the least recently updated slot, arg minj τj,
+is evicted. Since τj is overwritten at every update, each
+slot records when its object was last observed, which is
+precisely the quantity required to answer a query, while
+earlier observations of the same object are absorbed rather
+than stored separately.
+Online tracking of observations.
+The slot memory lo-
+calises an object only in the sparsely sampled frames that
+are written, whereas a response track requires a bounding
+box in every frame of the occurrence. To obtain such dense
+localisation, each observation is tracked once it has ended.
+Since past frames are not stored, the write operator keeps a
+rolling buffer B of the frames from the last B seconds. When
+a slot has not been updated for g seconds, its observation is
+considered complete, and a frozen promptable video tracker
+T [6] is applied to the buffer, prompted with a point on
+the object from the slot’s best-matching write. The tracker
+follows the object backward through the buffered frames
+and forward on incoming frames until the object is lost, so
+that each track lies within the buffer. The resulting track
+Yj is stored in the slot and replaces the track of any earlier
+observation. While its frames are still in the buffer, the slot
+also keeps a small set Cj of image crops of the object, cut
+out around the tracked boxes in a few frames spread along
+the track. As frames leave the buffer once they are older
+than B seconds, these crops are the only visual record of the
+object’s latest appearance, and they allow the read operator
+to verify a candidate and to refine its boxes (Sec. 3.2). An
+observation that is still in progress when a query is issued is
+tracked at that moment.
+3.2. Retrieval and Localisation
+The read operator R is responsible for identifying the slot in
+memory that corresponds to the most recent occurrence of
+the queried object. Candidate slots are first retrieved by their
+appearance similarity to the query. As look-alike objects
+and earlier observations of the queried object may score as
+high as the correct slot, the candidates are re-ranked by a
+learned scorer that also exploits temporal information, and
+the top candidates are verified against their stored crops. The
+track of the selected candidate is then refined and assigned a
+confidence score to form the final response (Fig. 2, right).
+Candidate retrieval.
+The visual query is encoded with
+the same frozen backbone E by pooling its features over
+the query box, which yields a unit-norm descriptor ¯q in the
+same space as the slot appearance vectors. Each slot updated
+before the query, τj < tq, is scored by its cosine similarity
+to the query,
+rj = a⊤
+j ¯q.
+(3)
+Since slots updated at nearly the same time often describe the
+same object, a temporal non-maximum suppression, similar
+to [21], discards slots whose last update lies close in time
+to that of a higher-scoring slot, and the N highest-scoring
+remaining slots form the candidate set JN. Each candidate j
+proposes the interval wj = [sj, τj+δ], that is, its most recent
+observation extended by a small margin δ, as an estimate of
+the occurrence.
+Learned re-ranking.
+The similarity rj only captures ap-
+pearance while disregarding the temporal evidence stored
+in memory. We therefore use a learned scorer to re-rank
+the candidates in JN. Operating solely on the stored slot
+state, the scorer describes each candidate by a feature vector
+ϕj that comprises its similarity and rank, the recency and
+frequency of its updates, its spatial position, its relation to
+the other candidates and properties of the query, such as its
+size and the elapsed time. A shared multilayer perceptron h
+embeds each candidate, and its score combines this embed-
+ding with the mean embedding of the candidate set, which
+provides context [42],
+uj = v⊤h
+h(ϕj) ;
+1
+N
+P
+k∈JN h(ϕk)
+i
+.
+(4)
+The scorer is trained to minimise the expected temporal cost
+of its selection,
+L =
+1
+|Q|
+X
+q∈Q
+X
+j∈JN
+πj
+1 −tIoU(wj, Rq)
+
+,
+(5)
+4
+
+
+[PDF page 5]
+where π = softmax(u) over JN and Rq denotes the ground-
+truth response track of training query q. Unlike a cross-
+entropy loss on a single correct candidate, this objective
+credits each candidate in proportion to its temporal overlap
+with the ground truth, consistent with the temporal evaluation
+metrics. The M highest-scoring candidates form the set JM,
+which is passed to localisation.
+Candidate choice.
+As every observation is tracked once
+it has ended, each candidate in JM is associated with a
+complete track Yj and a set of crops Cj. Instead of directly
+accepting the highest-ranked candidate, the final selection
+is therefore made by comparing these candidate responses.
+To this end, a learned verifier estimates whether the crops
+of each candidate depict the queried instance. For every
+crop c ∈Cj, a shared multilayer perceptron f embeds the
+similarities between the query and the crop, and the resulting
+embeddings are aggregated over the crops of the candidate,
+zj = ω⊤h
+mean
+c∈Cj f(Q, c) ; max
+c∈Cj f(Q, c)
+i
+.
+(6)
+The final selection is performed by a chooser γ, implemented
+as a gradient-boosted tree classifier [15], which scores each
+candidate based on a feature vector xj comprising the verifier
+score zj, the rank of the candidate and descriptors of its track
+and of the retrieval, each additionally expressed relative to
+the best candidate in JM,
+j⋆= arg max
+j∈JM γ(xj),
+(7)
+To avoid unnecessary deviations from the re-ranker, the
+highest-ranked candidate is replaced only if γ prefers an-
+other candidate by more than a margin. In this way, the
+verifier resolves ambiguities between look-alike objects that
+a single appearance vector cannot distinguish, while the
+chooser weighs this evidence against the quality of each
+candidate’s track.
+Response refinement and confidence.
+The response is
+given by the stored track of the selected slot up to the query
+time, ˆR = {(t, bt) ∈Yj⋆: t < tq}, whose temporal extent,
+rather than the candidate interval wj⋆, defines the predicted
+occurrence. Since the boxes produced by the tracker are
+often loose, typically extending beyond the object, they are
+refined using the stored crops. A small refinement head
+Φ takes each crop of Cj⋆together with the query, both
+encoded by a frozen backbone, and predicts a correction
+∆= (δx, δy, δw, δh) of the box in that frame, with centre
+(x, y) and size (w, h), following the parameterisation of [31],
+(x, y, w, h) 7→
+x + w δx, y + h δy, w eδw, h eδh
+. (8)
+Frames between stored crops receive the correction inter-
+polated in time from their nearest refined frames, and no
+frame features need to be stored, as the crops are encoded
+Algorithm 1 Online memory construction.
+Require: video stream (ft)T
+t=1; memory size K; buffer length B
+Ensure: memory M with at most K slots
+1: M ←∅; B ←∅
+2: for t = 1, . . . , T do
+3:
+Step 1 (Buffer). Add ft to B, drop frames older than B, and extend
+the open tracks to ft.
+4:
+if ft is sampled for writing then
+5:
+Step 2 (Encode). Xt ←region tokens of ft.
+6:
+Step 3 (Write).
+7:
+for each token i of Xt do
+8:
+if ci ≥θ then update slot ji (Eq. 2)
+9:
+else add a new slot, evicting the least recently updated one
+if |M| = K
+10:
+end if
+11:
+end for
+12:
+Step 4 (Track).
+13:
+for each slot j whose observation has ended do
+14:
+Yj, Cj ←track j through B and select its crops
+15:
+end for
+16:
+end if
+17: end for
+18: return M
+Algorithm 2 Retrieval and localisation for a visual query.
+Require: memory M; visual query Q; buffer B
+Ensure: response track ˆR; confidence κ
+1: Step 1 (Retrieve). JN ←the N slots most similar to Q after temporal
+NMS.
+2: Step 2 (Re-rank). JM ←the M highest-scoring candidates of JN
+under the re-ranker.
+3: Step 3 (Track). Track every candidate in JM whose observation is
+still in progress.
+4: Step 4 (Select). j⋆←the candidate chosen from the verifier scores.
+5: Step 5 (Refine). ˆR ←the track of j⋆, refined with its stored crops.
+6: Step 6 (Score). κ ←the confidence of the unrefined track of j⋆.
+7: return ( ˆR, κ)
+only at query time. Finally, since the average-precision met-
+rics rank the responses to all queries by their confidence,
+each response is assigned a confidence score. As the ap-
+pearance similarity of the selected slot is a poor indicator
+of correctness, we learn this score from features ψ available
+in memory, which describe the retrieval, the track and the
+agreement between the track and the boxes stored at the
+writes of the slot. Two classifiers, a multilayer perceptron
+η1 and a gradient-boosted tree ensemble η2, each predict
+whether the response reaches a spatio-temporal overlap of
+0.25 with the ground truth, and the confidence averages their
+calibrated scores,
+κ = 1
+2
+F1(η1(ψ)) + F2(η2(ψ))
+
+,
+(9)
+where Fm denotes the empirical distribution function of the
+scores of model m on its training predictions.
+5
+
+
+[PDF page 6]
+4. Experiments and Results
+4.1. Experimental Setup
+Datasets.
+We train and evaluate RETAIN on the Visual
+Queries 2D (VQ2D) task of the Ego4D Episodic Memory
+benchmark [16], and compare it with existing VQL meth-
+ods. VQ2D comprises egocentric clips recorded with head-
+mounted cameras in everyday environments, which are typi-
+cally five minutes long, with the longest lasting 16 minutes,
+and are annotated at five frames per second. Each query
+specifies an object by a bounding box in a reference im-
+age, a query time tq and a ground-truth response track that
+delineates the most recent occurrence of the object before
+tq, typically lasting about two seconds. The benchmark is
+divided into training (3,538 clips, 13,607 queries), valida-
+tion (1,159 clips, 4,507 queries) and test (1,127 clips, 4,461
+queries) splits. Although VQ2D was designed for the offline
+setting, its queries and metrics apply unchanged to the online
+setting.
+Metrics.
+We report the official VQ2D metrics [16]. The
+temporal and spatio-temporal average precisions tAP25 and
+stAP25 count a response as correct if its temporal or spatio-
+temporal IoU (tIoU, stIoU) with the annotated response track
+is at least 0.25, with stAP25 being the primary metric of
+the benchmark. Success is the fraction of queries whose
+response reaches an stIoU of at least 0.05, and recovery is
+the fraction of annotated frames whose box is recovered with
+an IoU of at least 0.5. Since our aim is a bounded memory,
+we additionally report storage and query time. Full formal
+definitions of all metrics are given in Sec. B of the appendix.
+Implementation details.
+All learned components are
+trained on the VQ2D training split, with 5% of the clips
+held out for model selection. As the test annotations are
+not public and the official evaluation server no longer ac-
+cepts submissions, we report results on the validation split,
+which remains unseen during development. Prior methods
+that report both splits perform similarly on validation and
+test [16, 19, 21, 40], indicating that validation results trans-
+fer to the test split. Only the re-ranker, the verifier, the
+chooser, the refinement head and the confidence models are
+learned, while all other modules are frozen. Region tokens
+are computed from REN regions [22] and DINOv3 ViT-L/16
+features [34], and SAM 3 [6] serves as the tracker. Unless
+stated otherwise, frames are written at two frames per second
+into a memory of K = 2048 slots with a buffer of B = 20 s.
+All methods are scored with the official evaluation code on
+the same 4,507 validation queries, and further details are
+provided in Sec. A of the appendix.
+4.2. Results and Discussion
+Table 2 compares RETAIN with recent VQL methods on the
+VQ2D validation split, which are described in Sec. C of the
+Table 2. Comparison of RETAIN with existing VQL methods on
+the Ego4D VQ2D validation split. Bold indicates the best result,
+while underline denotes the second-best.
+Method
+tAP25 stAP25 Succ. Rec.
+VQLoC [19]
+0.28
+0.21
+51.9 42.8
+PRVQL [14]
+0.33
+0.25
+55.6 43.3
+HERO-VQL [8]∗
+0.38
+0.28
+61.1 44.9
+RELOCATE [21]
+0.47
+0.35
+57.8 47.3
+EAGLE [4]∗†
+0.47
+0.42
+61.3 52.1
+ESOM [26]∗†‡
+0.00
+0.00
+4.0
+–
+Ours, K=2048
+0.61
+0.44
+62.5 49.8
+Ours, K=4096
+0.62
+0.44
+63.1 50.4
+Ours, K=8192
+0.61
+0.45
+63.1 50.4
+appendix. We rerun VQLoC, PRVQL and RELOCATE with
+the authors’ released code and weights, which also allows us
+to measure their storage and query time.1 Despite processing
+each video online and retaining only a fixed-size memory,
+RETAIN achieves the highest tAP25, stAP25 and success
+of all methods, with 0.61, 0.44 and 62.5% respectively at
+K = 2048 slots and 0.37 GB of storage. This corresponds
+to relative gains of 30% in tAP25 and 5% in stAP25 over
+EAGLE, the strongest prior method, even though EAGLE
+is trained with additional data. RETAIN also outperforms
+RELOCATE, which uses an object-level encoding similar
+to ours with REN region tokens but stores the tokens of
+every frame instead of a bounded memory. Enlarging the
+memory to K = 4096 slots further improves tAP25 and
+success, and K = 8192 yields the highest stAP25. Only
+recovery remains slightly below that of EAGLE. Fig. 3 shows
+qualitative results under diverse conditions alongside those
+of other baselines, together with typical failure cases, and
+further examples are provided in Fig. 5 of the appendix.
+Efficiency.
+A central requirement of the online setting is
+that neither the storage nor the cost of answering a query
+grows with the length of the video. As the memory of RE-
+TAIN holds at most K slots, its size is fixed by K rather than
+by the length of the video, and with K = 2048 it occupies
+0.37 GB together with the rolling buffer. A query is answered
+from this memory alone, without revisiting the video. Ta-
+ble 3 compares storage and query time with the methods that
+we rerun.2 On average, RETAIN answers a query 10–44×
+faster than these methods, and most queries take only 0.19 s.
+In contrast, the offline methods store either the video itself or
+the region tokens of every frame and process them anew for
+1In Table 2, ∗denotes results taken from the original papers, since their
+code or weights are not publicly available for re-implementation, † denotes
+training with additional data, and ‡ denotes results on a 450-query subset of
+the validation split, for which recovery has not been reported.
+2In Table 3, ∗denotes the memory bound together with the 20 s rolling
+buffer, and † denotes the mean including the 29% of queries whose candi-
+date is still being tracked at query time.
+6
+
+
+[PDF page 7]
+query 3:38
+0.00 ×
+2:17/16:00
+0.00 ×
+1:33/16:00
+0.00 ×
+2:42/16:00
+0.64 ✓
+0:27/16:00
+0:27/16:00
+(a) Long temporal gap
+Although the object was last seen more than 3 minutes
+before the query, RETAIN retrieves it from memory,
+whereas all baselines wrongly select later frames.
+query 2:05
+0.00 ×
+1:59/4:59
+0.00 ×
+1:43/4:59
+0.00 ×
+2:03/4:59
+0.72 ✓
+0:38/4:59
+0:38/4:59
+(b) Motion blur
+RETAIN tracks the object through the blurred frames,
+while every baseline responds at a different time.
+query 1:14
+0.00 ×
+0:34/4:57
+0.00 ×
+0:34/4:57
+0.00 ×
+0:34/4:57
+0.51 ✓
+1:04/4:57
+1:04/4:57
+(c) Brief appearance
+Although the object appears briefly, for only 0.6 s,
+RETAIN captures it well, whereas the other baselines
+overlook it and return an older occurrence.
+query 4:56
+0.00 ×
+4:41/16:00
+0.00 ×
+4:20/16:00
+0.00 ×
+4:32/16:00
+0.64 ✓
+4:49/16:00
+4:49/16:00
+(d) Long video
+Even in a 16-minute video, RETAIN finds the most
+recent occurrence, which none of the baselines does.
+query 1:19
+0.76 ✓
+1:02/5:00
+0.85 ✓
+1:02/5:00
+0.90 ✓
+1:02/5:00
+0.00 ×
+1:15/5:00
+1:02/5:00
+(e) Candidate selection error
+The relevant candidate is retrieved, but a similar-looking
+one is selected instead.
+query 3:13
+0.00 ×
+2:29/5:00
+0.00 ×
+3:09/5:00
+0.00 ×
+2:29/5:00
+0.00 ×
+3:03/5:00
+1:36/5:00
+(f) Retrieval miss
+The relevant candidate is not among the retrieved ones.
+Query
+VQLoC
+PRVQL
+RELOCATE
+RETAIN (ours)
+Ground Truth ✓Successes
+× Failures
+VQLoC
+PRVQL
+RELOCATE
+RETAIN (ours)
+Ground Truth
+Figure 3. Qualitative comparison of RETAIN with existing VQL methods, covering successes (a–d) and failures (e, f) of RETAIN. Each
+response shows its stIoU, success (✓) or failure (×), and each frame its timestamp and the video length, while the query shows the time at
+which it is issued. All frames are shown as 4× close-ups for better visibility.
+Table 3. Comparison of RETAIN with existing VQL methods in
+terms of storage and latency. Values in parentheses denote factors
+relative to RETAIN.
+Storage (GB)
+Query (s)
+GPU
+Method
+5 min
+1 h
+median
+mean (GB)
+VQLoC
+0.62 (1.7×)
+7.5 (20×) 50.8 (267×) 55.5 (12×)
+15.5
+PRVQL
+0.62 (1.7×)
+7.5 (20×) 41.3 (217×) 47.0 (10×)
+18.6
+RELOCATE
+31.8 (85×) 382 (1,021×) 97.5 (513×)
+200 (44×)
+11.8
+Ours, K=2048
+0.37∗
+0.37∗
+0.19
+≈4.5†
+3.7
+every query, so that their storage and query time grow with
+the length of the video, reaching 20–1,021× our storage for
+an hour-long video.
+4.3. Ablations
+We analyse the contribution of each component of RETAIN
+and its key design choices through several ablations. Unless
+stated otherwise, every variant uses the complete pipeline
+with K = 2048 slots. Whenever a variant changes the
+memory or the retrieval, the learned read components are
+retrained, so that each variant is evaluated fairly. Additional
+ablations and detailed results are provided in the appendix
+Table 4. Component-wise ablation of RETAIN, removing one
+component at a time from the full pipeline. Values in parentheses
+denote differences relative to the full pipeline.
+Pipeline
+tAP25
+stAP25
+Succ.
+Rec.
+Full (default)
+0.613
+0.441
+62.5
+49.8
+w/o tracking
+0.507 (−0.106)
+0.020 (−0.421)
+40.6 (−21.9)
+7.2 (−42.6)
+w/o choice
+0.601 (−0.012)
+0.425 (−0.016)
+59.6 (−2.9)
+47.4 (−2.4)
+w/o verifier
+0.612 (−0.001)
+0.436 (−0.005)
+61.5 (−1.0)
+49.1 (−0.7)
+w/o refinement
+0.613 (0.000)
+0.428 (−0.013)
+61.9 (−0.6)
+50.9 (+1.1)
+w/o re-ranker
+0.601 (−0.012)
+0.429 (−0.012)
+61.0 (−1.5)
+49.0 (−0.8)
+w/o confidence
+0.515 (−0.098)
+0.321 (−0.120)
+62.5 (0.0)
+49.8 (0.0)
+(Sec. D).
+Component-wise analysis.
+We remove one component at
+a time from the full pipeline to analyse its effect, with the
+results presented in Table 4. Tracking is by far the most
+important component, since the memory localises an object
+only in the written frames, whereas a response track requires
+a box in every frame of the occurrence. Without it, stAP25
+falls to 0.020 and recovery to 7.2%. The learned confidence
+is the second most important, as average precision depends
+on how the predictions are ranked across queries. Replacing
+it with cosine similarity lowers tAP25 by 0.098 and stAP25
+7
+
+
+[PDF page 8]
+512
+0.23
+1024
+0.28
+2048
+0.37
+4096
+0.57
+8192
+0.97
+20%
+30%
+40%
+50%
+60%
+K
+GB
+default
+51.7
+60.2
+62.5
+63.1
+63.1
+42.7
+48.7
+49.8
+50.4
+50.4
+Success
+Recovery
+512
+0.23
+1024
+0.28
+2048
+0.37
+4096
+0.57
+8192
+0.97
+0.2
+0.3
+0.4
+0.5
+0.6
+default
+0.521
+0.596
+0.613
+0.615
+0.614
+0.360
+0.421
+0.441
+0.444
+0.445
+tAP25
+stAP25
+Memory slots K and storage
+Figure 4. Effect of the number of memory slots (K) on storage and
+different performance metrics.
+by 0.120, even though the predicted tracks are unchanged.
+The remaining components contribute smaller but consistent
+gains. The candidate choice and the verifier mainly improve
+success by helping to distinguish visually similar objects, the
+re-ranker improves both AP and success, and box refinement
+raises stAP25 at a small cost in recovery.
+Object-level versus frame-level memory.
+RETAIN stores
+the stream at the level of objects rather than frames. To
+isolate this choice, we replace the slots with a frame-level
+memory of the same storage, which keeps whole frames and
+is read with the same learned components. We consider two
+ways of selecting the stored frames: keeping the most recent
+ones, which densely covers a short window before the query,
+and keeping evenly spaced ones, which sparsely covers the
+whole stream. As shown in Table 5, the object-level mem-
+ory outperforms both by a large margin, reaching an stAP25
+of 0.441 against 0.290 and 0.131 and a success of 62.5%
+against 41.6% and 26.8%. A store of recent frames can only
+answer queries about objects seen within the last few sec-
+onds, whereas a store of evenly spaced frames misses most
+occurrences that fall between the sampled frames. Storing
+objects instead of frames thus allows a fixed budget to cover
+minutes of video at the granularity of individual objects.
+Write policy.
+The write policy (Sec. 3.1) rests on two de-
+sign choices, merging and eviction. To isolate the impact
+of each, we remove them one at a time (Table 6). As ob-
+served, merging is the most important choice, without which
+stAP25 drops from 0.441 to 0.301 and success from 62.5% to
+43.2%. This is because, without merging, every sighting of
+an object claims a new slot, so the objects currently in view
+quickly fill the memory and evict everything seen earlier.
+Our experiments further indicate that, without merging, a
+slot survives a median of only 6 s instead of 64 s, and the
+queried object remains in memory for only 56.6% of queries
+instead of 88.8%. In contrast, the eviction order matters
+little: objects that are seen repeatedly keep refreshing their
+slots, so the least recently updated slots are largely the oldest
+ones, and first-in, first-out eviction lowers stAP25 by only
+0.012. Finally, we replace the threshold policy with a policy
+Table 5. Comparison of the object-level memory of RETAIN with
+frame-level memories at the same storage.
+Memory
+tAP25
+stAP25
+Succ.
+Rec.
+Object slots (default)
+0.613
+0.441
+62.5
+49.8
+Frames, most recent
+0.409
+0.290
+41.6
+33.9
+Frames, evenly spaced
+0.193
+0.131
+26.8
+31.1
+Table 6. Ablation of the write policy, removing or replacing one
+design choice at a time. Values in parentheses denote differences
+relative to the full write policy, and coverage denotes the share of
+queries whose object occupies a slot at query time.
+Write policy
+tAP25
+stAP25
+Succ.
+Rec.
+Coverage
+Full (default)
+0.613
+0.441
+62.5
+49.8
+88.8
+w/o merging
+0.433 (−0.180)
+0.301 (−0.140)
+43.2 (−19.3)
+32.8 (−17.0)
+56.6
+w/o recency eviction (FIFO)
+0.607 (−0.006)
+0.429 (−0.012)
+61.9 (−0.6)
+49.1 (−0.7)
+88.6
+Learned policy (GRPO)
+0.610 (−0.003)
+0.439 (−0.002)
+62.0 (−0.5)
+50.2 (+0.4)
+87.3
+learned with group-relative policy optimisation [32], which
+decides for each token whether to discard it, merge it into a
+slot or add it as a new slot, and which slot to evict (details in
+Sec. D.2). The learned policy stays within 0.5 points of the
+threshold policy on every metric. Since the threshold policy
+already keeps the queried object in memory for 88.8% of
+queries, little room remains for better write decisions, and
+we therefore retain the simpler policy.
+Memory size.
+The number of slots K determines how
+many objects the memory can retain before older ones are
+evicted. As shown in Fig. 4, success rises steeply from 51.7%
+with 512 slots to 62.5% with 2048 and saturates beyond that
+point, while storage keeps growing. With K = 2048, the
+queried object is still present in memory for 88.8% of queries,
+so most of the remaining errors arise after retrieval rather
+than from eviction (Sec. F). We therefore adopt K = 2048
+as the best trade-off between accuracy and storage.
+Long video streams.
+VQ2D clips last only a few minutes,
+making it harder to test the performance of the memory over
+longer videos. We therefore join the clips of each Ego4D
+video into a single stream of up to 51 minutes and write
+one memory over it without resetting between clips, reusing
+all learned components unchanged. A single memory per
+video leaves stAP25 and success unchanged within the 95%
+bootstrap interval (0.439 vs. 0.441 and 62.3% vs. 62.5%),
+while tAP25 decreases slightly from 0.613 to 0.596. The loss
+is concentrated in queries preceded by 15 to 30 minutes of
+video, which are all answered from a full memory (Table 17
+in Sec. E). A fixed memory of 2,048 slots thus maintains its
+overall accuracy over streams many times longer than the
+benchmark clips.
+Region token encoder.
+Since both writing and retrieval
+rely on appearance similarity, the region tokens must distin-
+guish individual object instances rather than only semantic
+categories. Table 7 compares encoders on identical REN
+8
+
+
+[PDF page 9]
+Table 7. Evaluation results for different backbones and pooling
+strategies used to compute the region tokens. Values in parentheses
+denote differences relative to the default settings.
+Backbone, pooling
+tAP25
+stAP25
+Succ.
+Rec.
+DINOv3, mean (default)
+0.613
+0.441
+62.5
+49.8
+DINOv2, REN encoder [22]
+0.590 (−0.023)
+0.420 (−0.021)
+60.8 (−1.7)
+49.2 (−0.6)
+DINOv2, mean
+0.524 (−0.089)
+0.345 (−0.096)
+53.6 (−8.9)
+43.8 (−6.0)
+SigLIP2, attention
+0.452 (−0.161)
+0.275 (−0.166)
+45.4 (−17.1)
+36.7 (−13.1)
+OpenCLIP, mean
+0.433 (−0.180)
+0.244 (−0.197)
+43.2 (−19.3)
+35.1 (−14.7)
+Table 8. Ablation analysing the effect of the training objective of
+the re-ranker. Values in parentheses denote differences relative to
+the default settings.
+Objective
+tAP25
+stAP25
+Succ.
+Rec.
+Expected cost, 1 −tIoU (default)
+0.613
+0.441
+62.5
+49.8
+Expected cost, time gap
+0.613 (0.000)
+0.441 (0.000)
+62.6 (+0.1)
+49.7 (−0.1)
+Listwise cross-entropy
+0.609 (−0.004)
+0.436 (−0.005)
+61.7 (−0.8)
+49.0 (−0.8)
+Cosine similarity
+0.601 (−0.012)
+0.429 (−0.012)
+61.0 (−1.5)
+49.0 (−0.8)
+regions, varying the backbone and how its patch features
+are pooled within each region, either by the learned re-
+gion encoder of REN [22] or by averaging. Self-supervised
+backbones clearly outperform language-aligned ones. Our
+default, which averages DINOv3 [34] features over each
+REN region, performs best, whereas SigLIP2 [38] and Open-
+CLIP [12] reach only 45.4% and 43.2% success. This is
+in line with prior findings that the features of language-
+aligned models capture fine-grained visual detail and corre-
+spondence across views considerably worse than those of
+self-supervised models [2, 37]. The pooling matters mainly
+for the weaker backbone. With DINOv2 [27], the learned
+REN encoder clearly outperforms averaging, whereas DI-
+NOv3 features are discriminative enough for simple averag-
+ing over REN regions to perform best.
+Re-ranker objective.
+Table 8 examines how the training
+objective of the re-ranker affects its ability to identify the
+most recent occurrence among visually similar candidates.
+All learned objectives improve upon ranking by cosine sim-
+ilarity, and minimising the expected cost of Eq. (5) yields
+higher accuracy than a listwise cross-entropy [5], which
+regards a single candidate as correct and all remaining candi-
+dates as equally incorrect. Substituting the temporal distance
+to the annotated occurrence for 1 −tIoU as the cost leads
+to nearly identical results. This suggests that the improve-
+ment arises from assigning graded credit to the candidates
+according to their proximity to the correct occurrence rather
+than from the definition of the cost, consistent with the es-
+tablished benefit of graded over binary relevance in learning
+to rank [18].
+5. Limitations and Future Work
+RETAIN is currently trained and evaluated for 2D VQL.
+However, the same principle could naturally be extended to
+the 3D setting [16] by lifting the stored track of each slot
+to 3D using depth and camera pose. Similarly, the current
+evaluation is limited to the Ego4D VQ2D benchmark, which,
+to the best of our knowledge, is the only benchmark avail-
+able for this task. As its clips last at most 16 minutes, we
+test longer recordings by joining the clips of each video into
+streams of up to 51 minutes (Sec. 4.3), but datasets with
+longer continuous recordings would allow a more thorough
+evaluation of RETAIN as they emerge. Furthermore, the
+same setup could also be extended to tasks such as stream-
+ing video question answering [36, 43] and Ego4D natural
+language queries [16] by integrating it with language mod-
+els, broadening its applicability beyond VQL. Lastly, as its
+storage and query time remain constant irrespective of the
+video length, RETAIN is well suited to deployment on edge
+devices such as smart glasses, which we consider an exciting
+avenue for future work.
+6. Conclusion
+We propose RETAIN, the first memory-bounded online VQL
+framework, which processes the video as it streams, retains
+the key observations of each object in memory, and answers
+every query from this memory alone, without revisiting the
+video. Evaluations on the Ego4D VQ2D benchmark show
+that RETAIN outperforms offline methods on most metrics
+while maintaining constant storage and query time. We fur-
+ther perform extensive ablations and qualitative analyses,
+providing detailed insights into the role and working of each
+component of the architecture. These findings suggest that
+an object-level memory constructed online is a viable alter-
+native to storing and searching the raw video, and this work
+will motivate further research on online memory for video
+understanding and its deployment on edge devices.
+LLM Usage Statement
+We used Anthropic Claude Code to assist with code de-
+velopment, experiment scripting, and manuscript polishing,
+including the polishing of figures, charts and tables. All
+core research ideas, methodological designs, and scientific
+contributions were developed by the authors. We carefully
+reviewed and verified the outputs and take full responsibility
+for the methodology, experimental results, analysis, conclu-
+sions, and accuracy of the paper.
+Code and Data Availability
+This work uses the videos and visual query annotations of
+the Ego4D VQ2D benchmark [16], which are available from
+the Ego4D consortium under the Ego4D license agreement
+(https://ego4d-data.org). We thank the creators
+of Ego4D for making this data available, which made this
+research possible. The code of this work is publicly avail-
+able at https://github.com/SparshRastogi/
+9
+
+
+[PDF page 10]
+RETAIN, and an interactive demo is available at https:
+//sparshrastogi.github.io/RETAIN.
+Acknowledgements
+The authors gratefully acknowledge the research infrastruc-
+ture and computational facilities, including but not limited
+to GPU and storage resources, provided by Thapar Insti-
+tute of Engineering and Technology, Patiala, India, which
+enabled this work. We also thank Prof. Maninder Singh,
+Sahil Sharma and Vishal for their support in accessing and
+operating these resources.
+References
+[1] Abrar Anwar, John Welsh, Joydeep Biswas, Soha Pouya, and
+Yan Chang. ReMEmbR: Building and reasoning over long-
+horizon spatio-temporal memory for robot navigation. In
+IEEE International Conference on Robotics and Automation
+(ICRA), 2025. 1
+[2] Mohamed El Banani, Amit Raj, Kevis-Kokitsi Maninis, Ab-
+hishek Kar, Yuanzhen Li, Michael Rubinstein, Deqing Sun,
+Leonidas Guibas, Justin Johnson, and Varun Jampani. Probing
+the 3D awareness of visual foundation models. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), 2024. 9
+[3] Leonard Bärmann and Alex Waibel. Where did I leave my
+keys? – episodic-memory-based question answering on ego-
+centric videos. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition Workshops
+(CVPRW), 2022. 1
+[4] Yifei Cao, Yu Liu, Guolong Wang, Zhu Liu, Kai Wang,
+Xianjie Zhang, Jizhe Yu, and Xun Tu. EAGLE: Episodic
+appearance- and geometry-aware memory for unified 2D-3D
+visual query localization in egocentric vision. In Proceedings
+of the AAAI Conference on Artificial Intelligence, 2026. 2, 3,
+6, 12
+[5] Zhe Cao, Tao Qin, Tie-Yan Liu, Ming-Feng Tsai, and Hang
+Li. Learning to rank: From pairwise approach to listwise
+approach. In Proceedings of the International Conference on
+Machine Learning (ICML), 2007. 9
+[6] Nicolas Carion et al. SAM 3: Segment anything with concepts.
+arXiv preprint arXiv:2511.16719, 2025. 3, 4, 6
+[7] Mathilde Caron, Hugo Touvron, Ishan Misra, Hervé Jégou,
+Julien Mairal, Piotr Bojanowski, and Armand Joulin. Emerg-
+ing properties in self-supervised vision transformers. In Pro-
+ceedings of the IEEE/CVF International Conference on Com-
+puter Vision (ICCV), 2021. 3
+[8] Joohyun Chang et al. HERO-VQL: Hierarchical, egocentric
+and robust visual query localization.
+In British Machine
+Vision Conference (BMVC), 2025. 2, 3, 6, 12
+[9] Yuhua Chen, Wen Li, Christos Sakaridis, Dengxin Dai, and
+Luc Van Gool. Domain adaptive Faster R-CNN for object
+detection in the wild. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+2018. 3
+[10] Ho Kei Cheng and Alexander G. Schwing. XMem: Long-
+term video object segmentation with an Atkinson-Shiffrin
+memory model. In European Conference on Computer Vision
+(ECCV), 2022. 3
+[11] Ho Kei Cheng, Seoung Wug Oh, Brian Price, Joon-Young
+Lee, and Alexander Schwing. Putting the object back into
+video object segmentation. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2024. 3
+[12] Mehdi Cherti, Romain Beaumont, Ross Wightman, Mitchell
+Wortsman, Gabriel Ilharco, Cade Gordon, Christoph Schuh-
+mann, Ludwig Schmidt, and Jenia Jitsev. Reproducible scal-
+ing laws for contrastive language-image learning. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), 2023. 9
+[13] Jakob Engel, Kiran Somasundaram, Michael Goesele, et al.
+Project Aria: A new tool for egocentric multi-modal AI re-
+search. arXiv preprint arXiv:2308.13561, 2023. 1
+[14] Bing Fan, Yunhe Feng, Yapeng Tian, James Chenhao Liang,
+Yuewei Lin, Yan Huang, and Heng Fan. PRVQL: Progressive
+knowledge-guided refinement for robust egocentric visual
+query localization. arXiv preprint arXiv:2502.07707, 2025.
+2, 3, 6, 12
+[15] Jerome H. Friedman. Greedy function approximation: A
+gradient boosting machine. The Annals of Statistics, 29(5):
+1189–1232, 2001. 5
+[16] Kristen Grauman, Andrew Westbury, Eugene Byrne, Zachary
+Chavis, Antonino Furnari, Rohit Girdhar, Jackson Hamburger,
+Hao Jiang, Miao Liu, Xingyu Liu, Miguel Martin, Tushar Na-
+garajan, et al. Ego4D: Around the world in 3,000 hours of
+egocentric video. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+2022. 1, 2, 3, 6, 9, 12
+[17] Kristen Grauman, Andrew Westbury, Lorenzo Torresani, Kris
+Kitani, Jitendra Malik, et al. Ego-Exo4D: Understanding
+skilled human activity from first- and third-person perspec-
+tives. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 2024. 1
+[18] Kalervo Järvelin and Jaana Kekäläinen. Cumulated gain-
+based evaluation of IR techniques. ACM Transactions on
+Information Systems, 20(4):422–446, 2002. 9
+[19] Hanwen Jiang, Santhosh Kumar Ramakrishnan, and Kristen
+Grauman. Single-stage visual query localization in egocen-
+tric videos. In Advances in Neural Information Processing
+Systems (NeurIPS), 2023. 2, 3, 6, 12
+[20] K J Joseph, Salman Khan, Fahad Shahbaz Khan, and Vi-
+neeth N Balasubramanian. Towards open world object de-
+tection. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), 2021. 3
+[21] Savya Khosla, Sethuraman T, Alexander Schwing, and Derek
+Hoiem. RELOCATE: A simple training-free baseline for
+visual query localization using region-based representations.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2025. 2, 3, 4, 6, 12
+[22] Savya Khosla, Sethuraman TV, Barnett Lee, Alexander
+Schwing, and Derek Hoiem. REN: Fast and efficient region
+encodings from patch-based image encoders. In Advances in
+Neural Information Processing Systems (NeurIPS), 2025. 2,
+3, 6, 9, 12
+10
+
+
+[PDF page 11]
+[23] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao,
+Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-
+head, Alexander C. Berg, Wan-Yen Lo, Piotr Dollár, and Ross
+Girshick. Segment anything. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), 2023.
+3
+[24] Giorgos Kordopatis-Zilos, Vladan Stojni´c, Anna Manko,
+Pavel Šuma, Nikolaos-Antonios Ypsilantis, Nikos Efthymi-
+adis, Zakaria Laskar, Jiˇrí Matas, Ondˇrej Chum, and Giorgos
+Tolias. ILIAS: Instance-level image retrieval at scale. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), 2025. 3
+[25] David G. Lowe.
+Distinctive image features from scale-
+invariant keypoints. International Journal of Computer Vision,
+2004. 3
+[26] Zaira Manigrasso, Matteo Dunnhofer, Antonino Furnari,
+Moritz Nottebaum, Antonio Finocchiaro, Davide Marana,
+Rosario Forte, Giovanni Maria Farinella, and Christian Mich-
+eloni. Online episodic memory visual query localization with
+egocentric streaming object memory. In Proceedings of the
+IEEE/CVF Winter Conference on Applications of Computer
+Vision (WACV), 2026. 2, 3, 6, 13
+[27] Maxime Oquab et al. DINOv2: Learning robust visual fea-
+tures without supervision. arXiv preprint arXiv:2304.07193,
+2023. 3, 9, 12
+[28] Chiara Plizzari, Gabriele Goletto, Antonino Furnari, Siddhant
+Bansal, Francesco Ragusa, Giovanni Maria Farinella, Dima
+Damen, and Tatiana Tommasi. An outlook into the future of
+egocentric vision. International Journal of Computer Vision,
+132:4880–4936, 2024. 1
+[29] Nikhila Ravi et al. SAM 2: Segment anything in images and
+videos. In International Conference on Learning Representa-
+tions (ICLR), 2025. 3
+[30] Ali Sharif Razavian, Hossein Azizpour, Josephine Sullivan,
+and Stefan Carlsson. CNN features off-the-shelf: An as-
+tounding baseline for recognition. In Proceedings of the
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion Workshops (CVPRW), 2014. 3
+[31] Shaoqing Ren, Kaiming He, Ross Girshick, and Jian Sun.
+Faster R-CNN: Towards real-time object detection with re-
+gion proposal networks. In Advances in Neural Information
+Processing Systems (NeurIPS), 2015. 3, 5
+[32] Zhihong Shao et al. DeepSeekMath: Pushing the limits of
+mathematical reasoning in open language models. arXiv
+preprint arXiv:2402.03300, 2024. 8
+[33] Michal Shlapentokh-Rothman, Ansel Blume, Yao Xiao,
+Yuqun Wu, Sethuraman T V, Heyi Tao, Jae Yong Lee, Wil-
+fredo Torres, Yu-Xiong Wang, and Derek Hoiem. Region-
+based representations revisited.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2024. 3
+[34] Oriane Siméoni et al.
+DINOv3.
+arXiv preprint
+arXiv:2508.10104, 2025. 3, 6, 9
+[35] Josef Sivic and Andrew Zisserman. Video Google: A text re-
+trieval approach to object matching in videos. In Proceedings
+of the IEEE International Conference on Computer Vision
+(ICCV), 2003. 3
+[36] Enxin Song, Wenhao Chai, et al. MovieChat: From dense
+token to sparse memory for long video understanding. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), 2024. 3, 9
+[37] Shengbang Tong, Zhuang Liu, Yuexiang Zhai, Yi Ma, Yann
+LeCun, and Saining Xie. Eyes wide shut? exploring the
+visual shortcomings of multimodal LLMs. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2024. 9
+[38] Michael Tschannen et al. SigLIP 2: Multilingual vision-
+language encoders with improved semantic understand-
+ing, localization, and dense features.
+arXiv preprint
+arXiv:2502.14786, 2025. 9
+[39] Mengmeng Xu, Cheng-Yang Fu, Yanghao Li, Bernard
+Ghanem, Juan-Manuel Perez-Rua, and Tao Xiang. Nega-
+tive frames matter in egocentric visual query 2D localization.
+arXiv preprint arXiv:2208.01949, 2022. 2, 3
+[40] Mengmeng Xu, Yanghao Li, Cheng-Yang Fu, Bernard
+Ghanem, Tao Xiang, and Juan-Manuel Perez-Rua. Where
+is my wallet? modeling object proposal sets for egocentric
+visual query localization. arXiv preprint arXiv:2211.10528,
+2022. 2, 3, 6
+[41] Bin Yan, Houwen Peng, Jianlong Fu, Dong Wang, and
+Huchuan Lu. Learning spatio-temporal transformer for vi-
+sual tracking. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision (ICCV), 2021. 3
+[42] Manzil Zaheer, Satwik Kottur, Siamak Ravanbakhsh, Barn-
+abás Póczos, Ruslan Salakhutdinov, and Alexander J. Smola.
+Deep sets. In Advances in Neural Information Processing
+Systems (NeurIPS), 2017. 4
+[43] Haoji Zhang et al. Flash-VStream: Efficient real-time un-
+derstanding for long video streams. In Proceedings of the
+IEEE/CVF International Conference on Computer Vision
+(ICCV), 2025. 3, 9
+11
+
+
+[PDF page 12]
+A. Implementation Details
+Training and selection.
+All design choices, including the
+number of training epochs, the training objectives and the
+thresholds, are made on held-out training clips, grouped
+by video so that no video contributes to both training and
+selection. The memory itself has no learned parameters, and
+each learned component trains within minutes to a few hours
+on a single GPU.
+Write.
+Regions are obtained with the region encoder of
+REN [22], prompted with a 48 × 48 point grid, and each
+region token is the average of the DINOv3 features within
+the region, yielding about 160 tokens per frame. A token
+updates its best-matching slot if their similarity is at least
+θ = 0.725, with update rate µ = 0.5, and a gap of more than
+g = 1 s starts a new observation (Sec. 3.1). Tracking stops
+after 8 consecutive frames without the object in the forward
+direction and after 2 in the backward direction, since a longer
+backward limit tends to drift onto earlier, similar-looking
+content.
+Read.
+Queries are answered from the N = 10 highest-
+scoring slots after temporal suppression, each proposing its
+most recent observation extended by δ = 0.8 s, and the
+chooser selects among the M = 3 highest re-ranked candi-
+dates (Sec. 3.2). Each slot keeps up to C = 8 JPEG crops of
+112 × 112 pixels, which the refinement head encodes with
+DINOv2 [27].
+B. Evaluation Metrics
+We report the official VQ2D metrics [16]. For a ground-
+truth response track R = {(t, bt)}te
+t=ts and a prediction
+ˆR = {(t,ˆbt)}
+ˆte
+t=ˆts, the temporal IoU (tIoU) measures the
+overlap of their time intervals, whereas the spatio-temporal
+IoU (stIoU) also compares their boxes frame by frame, so
+that it is high only if the prediction finds the object both at
+the right time and in the right place,
+tIoU(R, ˆR) =
+[ts, te] ∩[ˆts, ˆte]
+
+[ts, te] ∪[ˆts, ˆte]
+,
+stIoU(R, ˆR) =
+P
+t |bt ∩ˆbt|
+P
+t |bt ∪ˆbt|
+.
+(10)
+Let APt
+ϑ and APst
+ϑ denote the average precision over all
+queries, where predictions are ranked by their confidence
+and a prediction counts as correct if its tIoU or stIoU, re-
+spectively, is at least ϑ. The temporal and spatio-temporal
+average precisions are then tAP25 = APt
+0.25 and stAP25 =
+APst
+0.25. Of these, stAP25 is the primary metric of the bench-
+mark, whereas tAP25 measures whether the correct occur-
+rence is retrieved in time. Success is the fraction of the |Q|
+queries whose prediction overlaps the ground truth in space
+and time, and recovery is the fraction of ground-truth frames,
+pooled over all queries, whose box is recovered, where a
+frame without a predicted box counts as not recovered,
+Succ =
+1
+|Q|
+X
+q∈Q
+1
+
+stIoU(Rq, ˆRq) ≥0.05
+
+,
+Rec =
+P
+q
+{t ∈Rq : IoU(bt,ˆbt) ≥0.5}
+
+P
+q |Rq|
+.
+(11)
+C. Baseline Methods
+We rerun VQLoC, PRVQL and RELOCATE using the au-
+thors’ released code and weights. For HERO-VQL, EAGLE
+and ESOM, the code or weights are not publicly available,
+and we therefore report the results from the original papers.
+All methods except ESOM are offline, i.e., they store the
+entire video and process it again once the query is known.
+VQLoC [19].
+VQLoC is a single-stage model trained end-
+to-end for VQL. It encodes the query and every frame with
+a shared, frozen DINOv2 backbone and relates the query
+to each frame with a cross-attention transformer. A spatio-
+temporal transformer then propagates these correspondences
+across neighbouring frames, and a prediction head outputs,
+for every frame, a bounding box and the probability that the
+object is present. The response track is obtained from the
+most recent peak of these probabilities.
+PRVQL [14].
+PRVQL builds on VQLoC with a multi-
+stage refinement. In each stage, it predicts likely target
+regions in the video and extracts appearance and spatial
+knowledge from them, i.e., features of the most confident
+regions and target-aware attention maps. This knowledge
+refines the query and video features for the next stage, and
+the final stage predicts boxes and presence probabilities,
+from which the response track is obtained as in VQLoC.
+RELOCATE [21].
+RELOCATE is a training-free method.
+It segments every frame into regions, encodes each region as
+a token, and retrieves the region tokens most similar to the
+query. The retrieved candidates are re-encoded from crops
+centred on them to improve their precision, and the most
+recent candidate is tracked bidirectionally with SAM 2 to
+obtain the response track. Views of the object from this track
+are then added as further queries, and the search is repeated
+on the subsequent video. We use its variant with the region
+encoder of REN [22].
+HERO-VQL [8].
+HERO-VQL is a query-conditioned
+transformer whose decoder attention is guided by the class
+token of the query and by principal-component maps of its
+parts. It is trained with egocentric augmentations, namely
+query replacement and frame reordering, and a consistency
+loss.
+EAGLE [4].
+EAGLE combines a segmentation branch,
+whose meta-learned appearance memory is initialised from
+12
+
+
+[PDF page 13]
+Table 9. Effect of the number of memory slots (K) on storage,
+query time and performance. Read and query times denote the
+mean time of the memory read and re-ranking and of a complete
+query, respectively, excluding the tracking of observations that are
+still open.
+Slots K
+Storage (GB)
+Read (ms)
+Query (ms)
+tAP25
+stAP25
+Succ.
+Rec.
+512
+0.23
+2.9
+189
+0.521
+0.360
+51.7
+42.7
+1024
+0.28
+3.7
+190
+0.596
+0.421
+60.2
+48.7
+2048 (default)
+0.37
+5.2
+192
+0.613
+0.441
+62.5
+49.8
+4096
+0.57
+6.6
+193
+0.615
+0.444
+63.1
+50.4
+8192
+0.97
+8.4
+195
+0.614
+0.445
+63.1
+50.4
+SAM masks, with a correlation-filter tracking branch that
+maintains a geometry memory. Both memories are specific
+to the query and are updated during inference. EAGLE is
+trained with additional EgoTracks and VISOR data.
+ESOM [26].
+ESOM is an online method that discovers
+objects with a detector, tracks them with single-object track-
+ers and writes their tracks and frames into a memory, from
+which queries are answered. It is trained with additional
+EgoTracks and EgoObjects data.
+D. Additional Ablations
+To assess the robustness of RETAIN and the contribution of
+each of its design choices, we conduct several ablations in
+addition to those in Sec. 4.3. We analyse the write proto-
+col, including the storage and query time of different mem-
+ory sizes, the training of the learned write policy, and the
+write rate (Tables 9–10). We further analyse the tracking of
+observations, including the tracker backbone, the tracking
+limits and the tracking extent (Tables 11–13), and the read
+mechanism, namely what each slot stores for box refinement
+(Table 14).
+Unless stated otherwise, all rows use the full pipeline with
+K=2048 slots, including box refinement, on the 4,507 vali-
+dation queries, where unanswered queries count as misses.
+In each table, the default setting is marked, the best value in
+each column is shown in bold and the second best is under-
+lined, and a dash marks a measure that was not obtained.
+D.1. Memory Size and Query Time
+Table 9 extends the analysis of the memory size in Sec. 4.3
+with storage and query time. Storage grows linearly with K,
+from 0.23 GB at K=512 to 0.97 GB at K=8192, whereas
+the time of the memory read and re-ranking grows only from
+2.9 to 8.4 ms for a 16-fold increase in slots. The remaining
+stages of a query do not depend on K and take about 186 ms,
+so the query time grows only from 189 to 195 ms. The further
+gain of K=4096 and K=8192 over K=2048 (0.6 points of
+success) is comparable to the variation across training runs
+and within the bootstrap interval (Sec. E).
+D.2. Learned Write Policy
+Sec. 4.3 shows that a learned write policy performs on par
+with the threshold policy (Table 6). Here we describe how
+this policy is trained.
+Alternative write policy implementations.
+We further
+replace the threshold policy with a learned policy trained
+using GRPO. Given the current state of the memory, a small
+policy network decides for each token whether to discard it,
+merge it into a slot or add it as a new slot, and which slot to
+evict when the memory is full. Rather than learning these de-
+cisions from scratch, the network predicts corrections to the
+decision scores of the threshold policy, which are initialised
+to zero so that training starts from the threshold policy. Dur-
+ing training, we sample G=8 write rollouts for each clip and
+read the memory of each rollout at the time of every query q.
+Each rollout is rewarded by the temporal overlap between
+the observation window ˆwq of the top-ranked slot and the
+ground-truth occurrence Rq,
+rq = tIoU( ˆwq, Rq),
+(12)
+with rq = 0 if no slot is retrieved, which favours writes
+that keep the queried object in a single slot whose most
+recent observation matches the occurrence. Advantages are
+computed relative to the other rollouts for the same query and
+credited to the write decisions that involve the retrieved slot.
+The learned policy matches the threshold policy within 0.5
+points on every metric, with slightly higher recovery (50.2%
+vs. 49.8%) but lower success (62.0% vs. 62.5%). This is
+consistent with the high query coverage of the threshold
+policy (88.8%), which leaves little room for better write
+decisions, and we therefore retain the simpler policy.
+D.3. Write Rate and Prompt Grid
+We further analyse the effect of the write rate and the density
+of the prompt grid of the region encoder. These parameters
+affect which objects are written to the memory: a higher
+write rate enables capturing objects that are only briefly
+visible, whereas a denser prompt grid places prompt points
+on small objects that a coarser grid would miss. As shown
+in Table 10, each parameter substantially improves every
+metric on its own. With a 32 × 32 grid, doubling the write
+rate raises stAP25 from 0.340 to 0.394 and success by 4.6
+points, and at 1 fps, the denser grid raises stAP25 to 0.393
+and success by 6.0 points. Combining both yields our setting,
+which further raises stAP25 to 0.441 and success to 62.5%.
+The combined gain is smaller than the sum of the individual
+gains, since both factors primarily recover objects that are
+small or only briefly visible. The only exception is recovery,
+which with the dense grid is 0.6 points higher at 1 fps than at
+2 fps. However, these improvements come at a proportionally
+higher encoding cost, since region extraction dominates the
+computation of the write path (Sec. G), so that the write rate
+13
+
+
+[PDF page 14]
+Table 10. Effect of the write rate, i.e., the number of frames written
+to memory per second, and of the density of the point grid with
+which the region encoder is prompted.
+Rate
+Grid
+tAP25
+stAP25
+Succ.
+Rec.
+1 fps
+32 × 32
+0.504
+0.340
+53.2
+42.8
+2 fps
+32 × 32
+0.557
+0.394
+57.8
+49.5
+1 fps
+48 × 48
+0.562
+0.393
+59.2
+50.4
+2 fps
+48 × 48 (default)
+0.613
+0.441
+62.5
+49.8
+Table 11. Effect of the tracking extent of a selected observation,
+comparing tracking restricted to the frames in which the observation
+was written with tracking until the object is lost.
+Extent
+tAP25
+stAP25
+Succ.
+Rec.
+Within the candidate interval
+0.517
+0.355
+57.9
+31.4
+Until the object is lost (default)
+0.613
+0.441
+62.5
+49.8
+and the grid density trade accuracy against efficiency. Higher
+write rates or denser grids may improve accuracy further, but
+we did not explore them given their computational cost.
+D.4. Tracking Policy
+The tracking policy propagates each observation through the
+buffered frames once it has ended, to obtain a dense response
+track. The performance of the tracking policy depends on
+three factors, which we analyse in turn: the extent of tracking,
+the tracker backbone, and the tracking limits together with
+the buffer length (Tables 11–13).
+Tracking extent.
+An observation in the memory covers
+only the frames in which the object was written and matched
+to its slot, i.e., sampled frames in which its appearance was
+close enough to the slot. The actual occurrence, however, is
+usually longer. The object is often already visible before it
+is first matched and remains visible after it was last matched,
+for instance when it is partially occluded, blurred by motion
+or seen from a different viewpoint. Tracking only within
+the matched interval therefore truncates the response track.
+Instead, we let the tracker follow the object from its matched
+frames until it is lost, which extends the track to the full
+extent of the occurrence. As shown in Table 11, this substan-
+tially improves every metric, raising stAP25 from 0.355 to
+0.441 and success from 57.9% to 62.5%. The largest gain is
+in recovery, from 31.4% to 49.8%, as a much larger part of
+the response track is localised.
+Tracker backbone.
+The tracker backbone localises the
+object in each frame of a tracked observation, whereas the
+memory determines which observation is retrieved for a
+query. The backbone should therefore mainly affect the
+quality of the boxes rather than the retrieved occurrence.
+To verify this, we replace the SAM 3 tracker of our archi-
+Table 12. Effect of the tracking backbone used to localise the se-
+lected observation in every frame, comparing SAM 2 with SAM 3.
+Tracker
+tAP25
+stAP25
+Succ.
+Rec.
+SAM 2
+0.610
+0.424
+62.3
+47.1
+SAM 3 (default)
+0.613
+0.441
+62.5
+49.8
+Table 13. Effect of the tracking limits, i.e., the number of lost
+frames tolerated in the forward and backward direction, and of the
+buffer length.
+Buffer
+Limits (fwd / bwd)
+tAP25
+stAP25
+Succ.
+Rec.
+10 s
+3 / 3
+0.607
+0.438
+61.4
+46.4
+8 / 8
+0.582
+0.416
+62.6
+47.7
+8 / 2
+0.614
+0.439
+62.6
+46.9
+20 s
+3 / 3
+0.606
+0.438
+61.3
+48.9
+8 / 8
+0.564
+0.411
+61.9
+50.6
+8 / 2 (default)
+0.613
+0.441
+62.5
+49.8
+tecture with SAM 2. As shown in Table 12, the retrieval
+metrics remain largely unchanged (tAP25 0.610 vs. 0.613,
+success 62.3% vs. 62.5%), indicating that RETAIN is largely
+independent of the tracker backbone in finding the correct
+occurrence. Only the quality of the boxes declines slightly,
+with stAP25 decreasing from 0.441 to 0.424 and recovery
+from 49.8% to 47.1%, as both metrics measure the spatial
+accuracy of the predicted boxes.
+Tracking limits and buffer length.
+A higher tolerance for
+lost frames before tracking stops allows the tracker to bridge
+brief occlusions, but also risks extending the track beyond
+the actual occurrence. This risk is particularly pronounced
+in the backward direction, where the object has often not
+yet entered the view and the tracker may drift onto earlier,
+similar-looking content. Table 13 confirms this asymme-
+try. With a 10 s buffer, increasing the limit from 3 to 8 lost
+frames in both directions improves success by 1.2 points, but
+reduces stAP25 from 0.438 to 0.416 and tAP25 from 0.607
+to 0.582, as the predicted interval begins too early. Restrict-
+ing the backward limit to 2 frames while retaining 8 in the
+forward direction avoids this degradation and preserves the
+higher success (62.6%) without compromising the AP met-
+rics. Finally, extending the buffer from 10 s to 20 s increases
+recovery from 46.9% to 49.8%, since a larger part of the
+response track preceding the first write becomes reachable,
+while the remaining metrics are nearly unaffected.
+D.5. Box Refinement
+We further analyse which visual evidence each slot needs to
+retain for box refinement. Boxes produced by the tracker are
+frequently loose, and correcting them at query time requires
+14
+
+
+[PDF page 15]
+Table 14. Effect of the content stored in each slot for box refinement,
+together with the resulting memory size for K=2048.
+Stored per slot
+tAP25
+stAP25
+Succ.
+Rec.
+Memory
+Nothing (no refinement)
+0.613
+0.428
+61.9
+50.9
+0
+Crop features of every tracked frame
+0.613
+0.442
+62.7
+49.8
+unbounded
+Up to 8 JPEG crops, 112 px (default)
+0.613
+0.441
+62.5
+49.8
+≤136 MB
+visual evidence of the object, although its frames are no
+longer available at that point. Since the required correction
+varies smoothly along a track, storing a small number of
+crops per slot and interpolating the corrections between them
+is expected to suffice, rather than retaining evidence for every
+tracked frame. As shown in Table 14, storing at most eight
+JPEG crops of 112 px per slot, which amounts to at most
+136 MB for 2,048 slots, achieves nearly the same accuracy
+as storing crop features for every tracked frame, whose size
+grows with the length of the video (stAP25 0.441 vs. 0.442,
+success 62.5% vs. 62.7%). Compared with no refinement,
+both variants improve stAP25 from 0.428 to 0.441 and 0.442,
+respectively, while leaving tAP25 unchanged, but slightly
+reduce recovery from 50.9% to 49.8%. This indicates that
+refinement tightens loose boxes, but occasionally perturbs
+boxes that were already well aligned.
+E. Robustness Analysis
+We further analyse the robustness of RETAIN with respect
+to sampling noise, training randomness, the time elapsed
+before the query, the recency of the queried object, and
+object categories unseen during training.
+Statistical significance.
+Since queries on the same video
+are not independent, we estimate confidence intervals with a
+video-level bootstrap, resampling the 414 validation videos
+with replacement 2,000 times and recomputing every metric
+on each resample. Table 15 reports the 95% intervals of the
+metrics of RETAIN and of its paired difference to each rerun
+baseline. All differences are significant, with the exception
+of the gain in recovery over RELOCATE (+2.5 points, in-
+terval −0.2 to +5.0). In particular, RETAIN improves over
+RELOCATE by 0.091 in stAP25 (0.067 to 0.113) and by
+4.7 points in success (2.7 to 6.8). Applying the same boot-
+strap to the ablations of Sec. D, removing any component
+or using fewer slots significantly reduces success, whereas
+the gains of larger memories (K=4096 and 8192) and the
+difference between SAM 3 and SAM 2 are not significant,
+which supports our choice of K=2048 and the independence
+of retrieval from the tracker backbone.
+Variation across training runs.
+To assess the effect of
+training randomness, we retrain the learned read compo-
+nents that follow the re-ranker, i.e., the confidence model,
+the verifier and chooser, and the box refiner, with three
+further seeds, while keeping the memory and the tracks
+Table 15. Performance of RETAIN and its paired differences to
+each baseline. ± denotes half the width of the 95% confidence
+interval of a video-level bootstrap.
+tAP25
+stAP25
+Succ.
+Rec.
+Ours
+0.613 ±0.025
+0.441 ±0.023
+62.5 ±2.0
+49.8 ±2.5
+Ours −RELOCATE
++0.147 ±0.024
++0.091 ±0.023
++4.7 ±2.1
++2.5 ±2.6
+Ours −VQLoC
++0.335 ±0.023
++0.236 ±0.022
++10.6 ±1.9
++7.0 ±2.6
+Ours −PRVQL
++0.288 ±0.024
++0.192 ±0.023
++6.9 ±1.8
++6.4 ±2.6
+Table 16. Variation of RETAIN across four training runs of the read
+components following the re-ranker.
+tAP25
+stAP25
+Succ.
+Rec.
+Default run
+0.613
+0.441
+62.5
+49.8
+Mean ± std
+0.615 ± 0.003
+0.440 ± 0.004
+62.5 ± 0.2
+48.9 ± 1.5
+Min–max
+0.611–0.619
+0.435–0.443
+62.3–62.8
+47.2–50.5
+fixed. The re-ranker itself is kept fixed, since retraining it
+would change which candidates are tracked. As shown in
+Table 16, stAP25 and success vary only slightly across the
+four runs (0.440 ± 0.004 and 62.5 ± 0.2%), far below the
+margins over RELOCATE in Table 15. Recovery varies most
+(48.9 ± 1.5%), almost entirely due to the box refiner, and
+remains comparable to that of RELOCATE (47.3%).
+Longer video streams.
+VQ2D clips last only a few min-
+utes, which is too short to test whether a memory of fixed
+size holds up over long videos. We therefore join the clips of
+each Ego4D video in temporal order into a single stream and
+write one memory over the whole stream, without resetting
+it between clips. Each query is answered from the memory
+as it is when the stream reaches the query. Since the memory
+now also holds objects from earlier clips, it fills up sooner,
+and the queried object may have been evicted before the
+query is issued. The benchmark provides each clip only up
+to its last query, so the stream contains only this footage, and
+the gaps between clips are treated as cuts. This yields 413
+streams with up to 51 minutes of video before a query’s clip,
+covering the same 4,507 queries, and all learned components
+are reused unchanged. Queries in the first clip of a video
+receive the same input as before and serve as a control.
+As shown in Table 17, a single memory per video leaves
+stAP25 and success unchanged within the 95% interval of a
+video-level bootstrap (0.439 against 0.441 and 62.3% against
+62.5%), while tAP25 decreases slightly, from 0.613 to 0.596.
+The loss grows with the amount of video streamed before
+the query’s clip and is largest after 15 to 30 minutes, where
+every query is answered from a full memory and stAP25
+drops from 0.42 to 0.35. Queries after more than 30 minutes
+show no loss, but they come from only nine videos and are
+too few to draw a conclusion.
+Elapsed time, recency and memory occupancy.
+Table 18
+splits the validation queries by the time elapsed in the clip
+15
+
+
+[PDF page 16]
+query 2:55
+0.00 ×
+2:04/5:00
+0.00 ×
+2:54/5:00
+0.03 ×
+2:48/5:00
+0.52 ✓
+2:48/5:00
+2:48/5:00
+(a) Small object
+Although the object covers only 0.21% of the frame,
+RETAIN localises it precisely, whereas all baselines fail
+to localise it.
+query 2:52
+0.00 ×
+2:47/5:00
+0.01 ×
+2:29/5:00
+0.00 ×
+2:29/5:00
+0.69 ✓
+2:29/5:00
+2:29/5:00
+(b) Poor lighting
+Despite the dark scene, RETAIN finds the object,
+whereas all baselines respond with the wrong location or
+time.
+query 3:44
+0.00 ×
+3:43/5:00
+0.00 ×
+3:43/5:00
+0.76 ✓
+3:38/5:00
+0.80 ✓
+3:38/5:00
+3:38/5:00
+(c) Cluttered scene
+Although the frames contain more than 200 candidate
+regions, RETAIN singles out the object, as does
+RELOCATE, whereas VQLoC and PRVQL fail.
+query 4:18
+0.00 ×
+4:03/5:00
+0.00 ×
+4:15/5:00
+0.00 ×
+0:23/5:00
+0.78 ✓
+4:08/5:00
+4:08/5:00
+(d) Change of scale
+Although the object appears at a more than six-fold
+different scale than in the query, RETAIN localises it,
+whereas all baselines fail.
+query 2:30
+0.30 ✓
+2:20/5:00
+0.44 ✓
+2:20/5:00
+0.94 ✓
+2:19/5:00
+0.00 ×
+2:19/5:00
+2:19/5:00
+(e) Box localisation error
+The correct occurrence is retrieved, but the predicted
+boxes miss the object.
+query 4:09
+0.00 ×
+3:00/5:00
+0.00 ×
+2:50/5:00
+0.00 ×
+3:49/5:00
+0.02 ×
+3:45/5:00
+3:45/5:00
+(f) Temporal extent error
+The correct occurrence is retrieved, but the predicted
+track extends far beyond it.
+Query
+VQLoC
+PRVQL
+RELOCATE
+RETAIN (ours)
+Ground Truth ✓Successes
+× Failures
+VQLoC
+PRVQL
+RELOCATE
+RETAIN (ours)
+Ground Truth
+Figure 5. Further qualitative comparison of RETAIN with existing VQL methods, covering successes (a–d) and failures (e, f) of RETAIN.
+Each response shows its stIoU, success (✓) or failure (×), and each frame its timestamp and the video length, while the query shows the
+time at which it is issued. All frames are shown as 4× close-ups for better visibility.
+Table 17. Comparison of RETAIN with one memory per clip
+(Clip) and one memory per video stream (Stream) on the same
+4,507 queries, grouped by the amount of video streamed before the
+query’s clip. Full denotes the share of queries answered from a full
+memory in the stream.
+tAP25
+stAP25
+Succ.
+Footage before the clip
+Queries
+Full
+Clip
+Stream
+Clip
+Stream
+Clip
+Stream
+None (control)
+1,952
+37%
+0.599
+0.599
+0.433
+0.433
+61.5
+61.5
+0–5 min
+1,026
+76%
+0.653
+0.643
+0.481
+0.490
+65.2
+66.3
+5–15 min
+1,059
+95%
+0.616
+0.574
+0.437
+0.438
+62.2
+61.9
+15–30 min
+366
+100%
+0.597
+0.538
+0.419
+0.347
+60.9
+56.3
+>30 min
+104
+100%
+0.535
+0.561
+0.375
+0.453
+63.5
+62.5
+All
+4,507
+0.613
+0.596
+0.441
+0.439
+62.5
+62.3
+before the query, by the time since the queried object was
+last seen, by the number of occupied slots, and by clip length.
+Both methods lose accuracy as more time elapses before the
+query and on objects seen longer ago, but RETAIN degrades
+less: from the shortest to the longest fifth of elapsed times, its
+success falls by 11.0 points, compared with 12.9 points for
+RELOCATE. RETAIN outperforms RELOCATE in success
+and stAP25 in every bin of these attributes, and its advantage
+is largest for objects seen long ago, with a success of 46.9%
+on the least recent fifth of queries against 42.4% for RELO-
+CATE. Accuracy also decreases as the memory fills, from
+66.5% success with less than half of the slots occupied to
+59.6% with a full memory. RELOCATE, which stores the
+whole video, declines similarly on the same queries (from
+61.3% to 55.7%), suggesting that this decline reflects the
+longer videos in which the memory fills rather than eviction
+itself.
+Unseen object categories.
+Finally, Table 19 restricts the
+validation queries to objects whose category does not occur
+in the training split, under increasingly strict criteria, from an
+exact match of the object name to a semantic similarity below
+0.7. RETAIN maintains its success on these queries (59.5%
+to 60.8%, compared with 62.5% overall) and outperforms
+all baselines at every level, indicating that it does not rely
+on object categories seen during training. The margin over
+RELOCATE remains similar to that on all queries (2.9 to 5.3
+points).
+F. Failure Analysis
+We further analyse the accuracy of RETAIN across query
+attributes and its failure modes.
+16
+
+
+[PDF page 17]
+Table 18. Comparison of RETAIN with RELOCATE on the val-
+idation queries, grouped by query attribute. Occupied slots are
+recorded for the 4,504 queries that RETAIN answers.
+stAP25
+Succ.
+Bin
+Queries
+RELOCATE
+Ours
+RELOCATE
+Ours
+Time elapsed before the query (s)
+≤37
+902
+0.42
+0.48
+63.3
+66.9
+37–82
+902
+0.38
+0.47
+60.8
+66.4
+82–145
+900
+0.36
+0.44
+57.2
+61.6
+145–227
+901
+0.34
+0.46
+57.2
+61.9
+> 227
+902
+0.27
+0.36
+50.4
+55.9
+Time since the object was last seen (s)
+≤3.0
+1,025
+0.48
+0.51
+68.8
+70.0
+3.0–4.2
+946
+0.37
+0.50
+61.6
+69.5
+4.2–6.8
+762
+0.36
+0.47
+59.2
+65.6
+6.8–17
+875
+0.33
+0.39
+55.3
+59.7
+> 17
+899
+0.22
+0.31
+42.4
+46.9
+Occupied slots (K=2048)
+< 1,024
+1,541
+0.39
+0.47
+61.3
+66.5
+1,024–2,047
+1,332
+0.34
+0.44
+56.4
+61.6
+2,048 (full)
+1,631
+0.33
+0.42
+55.7
+59.6
+Clip length (s)
+≤300
+3,057
+0.37
+0.47
+59.4
+64.6
+300–480
+1,273
+0.31
+0.39
+54.3
+58.4
+> 480
+177
+0.31
+0.39
+54.2
+56.5
+Object size (% of frame)
+≤0.39
+902
+0.20
+0.14
+43.9
+36.8
+0.39–0.81
+901
+0.29
+0.41
+52.8
+60.3
+0.81–1.5
+901
+0.38
+0.49
+60.0
+68.3
+1.5–2.9
+901
+0.45
+0.56
+64.4
+71.9
+> 2.9
+902
+0.47
+0.60
+67.7
+75.4
+Frame sharpness
+Blurry
+1,502
+0.35
+0.46
+59.3
+62.7
+Medium
+1,501
+0.38
+0.47
+59.4
+64.5
+Sharp
+1,501
+0.33
+0.41
+54.7
+60.5
+Table 19. Success (%) of RETAIN and existing VQL methods
+on the validation queries whose object category does not occur in
+the training split, under increasingly strict criteria for an unseen
+category.
+Category unseen by
+Queries
+VQLoC
+PRVQL
+RELOCATE
+Ours
+All queries
+4,507
+51.9
+55.6
+57.8
+62.5
+Exact name
+699
+48.1
+51.8
+55.9
+60.8
+Lemmatised name
+663
+47.2
+50.4
+55.4
+60.3
+Head noun
+121
+41.3
+47.1
+56.2
+60.3
+Semantic sim. < 0.7
+173
+43.4
+45.7
+56.6
+59.5
+Semantic sim. < 0.8
+382
+47.4
+49.5
+57.3
+61.3
+Semantic sim. < 0.9
+604
+47.8
+50.7
+55.6
+60.9
+Accuracy by query attribute.
+Beyond the recency of the
+queried object (Sec. E), Table 18 also compares RETAIN
+with RELOCATE by the size of the object and the sharp-
+Table 20. Distribution of the outcomes of RETAIN on the validation
+query set.
+Outcome
+Queries
+Share (%)
+Success
+2,818
+62.5
+Wrong occurrence (no temporal overlap)
+Object not among the slots read
+253
+5.6
+Wrong candidate selected
+707
+15.7
+Correct occurrence, inaccurate localisation
+Wrong temporal extent
+253
+5.6
+Wrong boxes
+473
+10.5
+No response
+3
+0.1
+ness of the frame. RETAIN outperforms RELOCATE at
+every level of sharpness and for all but the smallest ob-
+jects. On very small objects, covering at most 0.39% of the
+frame, RETAIN is less accurate than RELOCATE (36.8%
+against 43.9% success). Such objects are covered by only
+few prompt points and are thus less reliably written to the
+memory, whereas RELOCATE can re-examine every stored
+frame once the query is known. Fig. 5 shows further qualita-
+tive successes and failures.
+Failure classes.
+Table 20 partitions the validation queries
+by the outcome of RETAIN. A failed response either re-
+trieves the wrong occurrence, i.e., it does not overlap the
+annotated occurrence in time, or it retrieves the correct oc-
+currence but localises it inaccurately, with a wrong temporal
+extent or wrong boxes. For a wrong occurrence, we further
+distinguish whether the queried object is among the ten slots
+read from the memory. The most frequent failure is selecting
+the wrong candidate (15.7% of queries), whereas the object
+is absent from the slots read for only 5.6%. The failure
+profile shifts with the difficulty of the query. For objects
+seen long before the query, failures shift from localisation
+towards memory recall and candidate selection, whereas
+for the smallest objects, all types of failure become more
+frequent.
+Memory coverage.
+Finally, we examine whether failures
+originate in the memory itself. On a sample of 100 valida-
+tion clips, the queried object still occupies a slot at query
+time for 88.8% of queries (Table 6), so that eviction removes
+the queried object only for a small share of queries. Con-
+sistently, only 5.6% of all queries fail because the object is
+not among the slots read (Table 20), whereas most failures
+arise after retrieval, in the selection of the candidate or in its
+localisation.
+17
+
+
+[PDF page 18]
+G. Runtime Analysis
+Table 21 reports the computational cost of the memory write
+on a single A100 GPU, measured on 20 validation clips of
+varying length. The write operates 3.3 times faster than real
+time, processing 6.6 frames per second at a write rate of 2
+frames per second. Region extraction accounts for more than
+half of this cost, whereas the memory update itself requires
+only 5 ms per frame.
+Table 21. Computational cost of each stage of the memory write per
+frame on a single A100 GPU, at a write rate of 2 frames per second.
+The real-time factor denotes the seconds of video processed per
+second of computation.
+Stage
+Time (ms)
+Share (%)
+Real-time factor
+Frame decoding
+15.0
+10
+33
+Region extraction (REN)
+84.7
+56
+5.9
+Region encoding (DINOv3)
+24.5
+16
+20
+Memory update
+4.9
+3
+103
+Observation bookkeeping
+21.6
+14
+23
+Total
+150.7
+100
+3.3
+Tracking cost.
+Tracking each observation upon its com-
+pletion (Sec. 3.1) constitutes the dominant cost of RETAIN.
+With SAM 3, tracking all observations would require ap-
+proximately 930 s of computation per second of video. Our
+evaluation therefore tracks only the candidates retrieved for
+each query, which yields identical predictions, since only
+retrieved candidates can be selected, but does not render the
+write real time. Selecting observations for tracking at the
+time they end does not resolve this limitation, as the observa-
+tions required by subsequent queries are not distinguishable
+from the remaining ones at that stage. We therefore investi-
+gate two complementary approaches to reducing the tracking
+cost.
+Lighter trackers.
+Table 22 reports the effect of replac-
+ing SAM 3 with SAM 2.1 trackers of decreasing capacity.
+stAP25 decreases with tracker capacity, from 0.441 to 0.415,
+whereas success varies by less than one point, indicating that
+retrieval is largely independent of the tracker. However, even
+the smallest tracker reduces the tracking cost by only about
+one third, as the cost is dominated by the propagation of
+each object through its frames rather than by the encoding
+of the frames.
+Efficient tracking.
+Since each observation is tracked in a
+separate pass over the buffered frames, each frame is pro-
+cessed repeatedly. Encoding each frame once and sharing
+it across all tracked objects leaves every track unchanged
+and approximately halves the cost. Restricting propagation
+to the frames written to memory, at 2 frames per second,
+reduces the total cost approximately five-fold, to about 170 s
+of computation per second of video with SAM 3. As shown
+Table 22. Effect of the tracker size, using SAM 2.1 in its large (L),
+base+ (B+) and tiny (T) variants, where SAM 2.1-L corresponds
+to the SAM 2 tracker of Table 12. Enc. denotes the cost of the
+tracker’s image encoder per frame, and SAM 3, 2 fps denotes effi-
+cient tracking with shared frames and propagation at the write rate.
+Tracker
+Enc. (ms)
+tAP25
+stAP25
+Succ.
+Rec.
+SAM 3 (default)
+46.7
+0.613
+0.441
+62.5
+49.8
+SAM 2.1-L
+32.7
+0.610
+0.424
+62.3
+47.1
+SAM 2.1-B+
+15.7
+0.607
+0.422
+61.8
+46.6
+SAM 2.1-T
+9.6
+0.607
+0.415
+61.9
+44.9
+SAM 3, 2 fps
+46.7
+0.606
+0.385
+61.8
+39.4
+in Table 22, this reduces stAP25 from 0.441 to 0.385, while
+success remains largely unchanged (61.8% against 62.5%).
+Tracking every observation thus remains approximately two
+orders of magnitude slower than real time on a single GPU,
+and real-time tracking remains an important direction for
+future work.
+18

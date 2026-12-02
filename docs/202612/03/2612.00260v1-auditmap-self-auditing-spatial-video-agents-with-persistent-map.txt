@@ -1,0 +1,2431 @@
+
+[PDF page 1]
+AuditMap: Self-Auditing Spatial Video Agents with Persistent Map
+Weixing Wang1,5
+Joya Chen2
+Zifeng Ding3
+Christoph Meinel4
+Kevin Qinghong Lin6
+1Hasso Plattner Institute
+2National University of Singapore
+3University of Cambridge
+4German University of Digital Science
+5University of Potsdam
+6University of Oxford
+Abstract
+Vision-Language Model agents can query geometric tools,
+yet a plausible tool response may describe the wrong ob-
+ject when the agent supplies an incorrect input. Reusing
+such a measurement can propagate the error through sub-
+sequent reasoning and memory. To address this problem,
+we introduce AuditMap, an auditing method that checks
+3D measurement tool arguments against grounding visual
+input, requests re-observation after failed checks, and re-
+tains the resulting evidence in a persistent map. When later
+evidence resolves an earlier failure, AuditMap can replace
+that tool response and regenerate the continuation while
+retaining acquired observations.
+We evaluate AuditMap
+with five backbones on two spatial benchmarks. Qwen3.8-
+27B reaches 68.1% on VSI-Bench-Debiased, 14.4 percent-
+age points above direct answering. Successful teacher roll-
+outs also provide supervised tool-use trajectories: after
+one training epoch, Qwen3.5-9B with AuditMap reaches
+62.7%, compared with 48.1% for pretrained direct answer-
+ing on the same questions. Code is available at https:
+//github.com/weixingW/AuditMap
+1. Introduction
+Vision-Language Models (VLMs) have made substantial
+progress in recognizing objects and reasoning about spatial
+relations in videos [6, 7, 24, 36, 37]. Agents extend these
+abilities by querying geometric measurements and recon-
+structed scene views via tool-using [8, 21, 23, 26]. These
+queries let an agent combine visual observations with mea-
+sured positions, distances, and directions while answering a
+question. As observations accumulate, structured memories
+organize the associated objects and measurements across
+frames, reducing the need to keep every image in active con-
+text [16, 18, 31].
+Yet it is non-trival to store and refer these spatial mea-
+surement effectively. For example, an agent trying to locate
+the 3D coordinates of a chair may accidentally provide the
+2D-to-3D conversion tool with the position of the fireplace,
+P0
+Agent: The chair is at p0, let me call the a tool 
+to get its 3D coordinates
+Auditor: Not the chair! 
+Locating the real chair…
+P1
+Auditor: found the 
+grounded chair p1
+Chair:P1
+Figure 1. AuditMap: VLM agent self-auditing. The agent audits
+a tool measurement before use. Accepted measurements update
+persistent map.
+obtaining a wrong 3D position as shown in Fig. 1. This
+position error can mislead subsequent distance or direction
+calculations, leading to task failure. Correcting the error re-
+quires attributing it to the wrong 3D measurement, which
+comes from auxiliary tool results and thus remains chal-
+lenging to the agent. Our preliminary diagnosis in Sec. 3.2
+finds frequent off-target object positions in tool inputs and
+shows that replacing them with ground-truth positions can
+recover answers from recorded rollouts.
+To address the problem of unverified tool results entering
+reasoning traces, we introduce an Auditable Spatial Video
+Agent, AuditMap with three connected components. (i)
+Measurement auditing and re-observation.
+When the
+agent requests a spatial measurement, an auditor separately
+localizes the named object in the requested frame. The mea-
+surement is returned only if the click lies in the predicted
+region and has sufficient reconstruction confidence. This
+checks whether the position corresponds to the intended ob-
+ject before it enters the reasoning. Failed checks prompt
+re-observation; targets unresolved after limited retries re-
+ceive no position. (ii) Persistent map. A memory bank
+retains observed frames, accepted measurements, and unre-
+1
+arXiv:2612.00260v1  [cs.CV]  30 Nov 2026
+
+
+[PDF page 2]
+solved targets on a timeline. Keeping measurements with
+their observing frames enables re-inspection after images
+leave active context. A summary with a fixed size limit con-
+trols context growth, while full records remain retrievable.
+(iii) Trace correction. When later observations resolve an
+earlier failure, AuditMap replaces the failed tool response
+and regenerates subsequent reasoning within the remaining
+budget. This removes the earlier continuation so calcula-
+tions can use the corrected measurement. The preserved
+map supplies previously collected evidence during regener-
+ation. Figure 1 illustrates measurement checking and mem-
+ory updates.
+To validate the effectiveness of AuditMap, we compare
+with top-performing spatial video understanding baselines
+on two challenging benchmarks VSI-Bench-Debiased [4]
+and MindCube-Tiny [33]. AuditMap increases Qwen3.8-
+27B by 14.4 percentage points over the 64-frame direct
+answering, even surpassing Claude Opus 5 by 6 points.
+Moreover, our constructed memory demonstrate reusabil-
+ity across across questions derived from the same video,
+reducing measurement-tool calls by approximately 20% in
+two sets of training scenes. AuditMap could also serve as
+data enginee, offer supervision for lightweight VLMs. Af-
+ter a round of supervised fine-tuning (SFT) with success-
+ful Qwen3.8-27B AuditMap rollouts, Qwen3.5-9B has a 7.5
+percentage point gain compared to variant trained with 64-
+frame direct answer baseline. Our contributions are:
+• We introduce AuditMap, an auditable video agent en-
+abling measurement auditing, re-observation, and trace
+correction with a persistent map.
+It also demonstrates
+great resuability across questions from the same video.
+• We build a spatial tool harness and evaluate AuditMap
+with five backbones on two benchmarks. Extensive ex-
+periments verify the advantage of AuditMap over strong
+baselines.
+• AuditMap also serves as great data enginee, we show that
+a small Qwen3.5-9B trained on successful AuditMap roll-
+outs can even outperform GPT-5.6-luna.
+2. Related Work
+Spatial Video Understanding with tool-use.
+Thinking
+in Space and MindCube examine how models recover spa-
+tial relations from videos and limited views [33, 36]. Spa-
+tial recontruction and 3D-informed model designs improve
+these abilities [6, 7, 24, 37], while tool interfaces provide
+additional visual and geometric evidence during reason-
+ing. For multi-step spatial analysis, SpatialClaw maintains
+a stateful Python environment, and Think3D lets agents in-
+spect new views of a reconstructed scene [8, 43]. DeSpatial
+further consolidates object geometry across views, while
+Skill-3D develops reusable scene-specific tool-use proce-
+dures [21, 23]. Faithful geometry alone, however, does not
+ensure that an agent’s tool input selects the intended ob-
+ject. AuditMap complements these interfaces by checking
+requested positions against the named object and prompting
+re-observation after a failed check.
+Agent’s Verification and Correction.
+Agent tool re-
+sponses need to be verificable and correctable.
+CRITIC
+turns tool feedback into critiques and response revi-
+sions [14, 39].
+Self-Refine iterates generation and self-
+critique, while Reflexion retains reflections for subsequent
+trials [25, 32]. Because revision depends on the feedback
+signal, simply reconsidering an answer does not reliably
+correct reasoning errors [17, 19]. Chain-of-Verification re-
+duces the influence of the draft by answering verification
+questions separately [10]. Spatial measurements require a
+specific check instead: whether the queried location belongs
+to the named object and has usable geometry. AuditMap
+performs this check before releasing a measurement; when
+later observations resolve a failed request, it replaces that
+tool response and regenerates the subsequent reasoning.
+Scene Memory.
+Scene memories keep earlier observa-
+tions retrievable as the conversation grows, using event his-
+tories, object records, and informative scene snapshots [2,
+12, 38].
+Organizing these observations into object and
+environment graphs further supports spatial and temporal
+reasoning [15, 18]. For reconstructed scenes, AlloSpatial
+checks geometric and semantic consistency while building
+spatial representations, and Reasmory validates programs
+before executing them over 3D memory [16, 31].
+Be-
+yond retrieval, LedgerMind constrains claims to active ev-
+idence records, and PACMI updates dependent memories
+when earlier evidence changes [11, 35]. Revising an ear-
+lier tool response additionally requires retaining observa-
+tions collected after that step. AuditMap preserves observ-
+ing frames, accepted positions, and unresolved targets in a
+persistent map based on a time line, so regenerated reason-
+ing can reuse collected evidence while a fixed-size summary
+limits active context.
+3. Spatial Measurements need Evidences
+3.1. Problem Definitions
+Given a video V and a question Q, a tool-using VLM ϕ(·)
+alternates between reasoning, tool requests, and responses
+before answering. Let τk denote the trace through interac-
+tion k, whose tool request is ak. A point query (o, t, p)
+names an object o and a normalized pixel p ∈[0, 1]2 in
+frame It at timestamp t. The geometry tool retrieves the
+reconstructed 3D position at that pixel. It can therefore ex-
+ecute correctly even when the agent clicks another object,
+while reconstruction error can corrupt a correctly visual ev-
+idence found by the agent.
+2
+
+
+[PDF page 3]
+Qwen3.8-
+27B
+GPT-5.6-
+luna
+Claude
+Opus 5
+0
+25
+50
+75
+100
+Evidence correctness (%)
+30.8
+16.5
+36.6
+(a) All-correct evidence rate.
+Qwen3.8-
+27B
+GPT-5.6-
+luna
+Claude
+Opus 5
+0
+25
+50
+75
+100
+QA accuracy (%)
+69.5
+60.8
+70.6
+93.2
+95.7
+99.2
+At least one incorrect
+All correct
+(b) Relationship between evidence correctness
+and QA accuracy.
+Qwen3.8-
+27B
+GPT-5.6-
+luna
+Claude
+Opus 5
+0
+5
+10
+15
+20
+Δ QA accuracy (pp)
++7.3
++16.5
++17.7
+(c) ∆QA gains by correcting evidence.
+Figure 2. Evidence correctness, its relationship with QA accuracy, and paired QA gains after correcting recorded positions with GT box
+centers. Evidence is all correct when all three tool inputs lie within their named objects’ GT boxes, expanded by 0.5 m. Grounding uses
+237, 284, and 322 fully checkable traces for Qwen, GPT, and Opus, respectively, from 336 questions per model.
+The agent may then use the wrong 3D position to calcu-
+late a distance or direction later in the rollout. That result
+remains in the trace even if a corrected position is added
+later. Using ground-truth (GT) annotations, we test whether
+replacing recorded positions and updating the calculations
+that used them improves the final answer. At inference, Au-
+ditMap must instead check measurements and obtain cor-
+rective evidence from observed frames and reconstructed
+geometry, without GT positions or reference answers.
+3.2. Probe Experiments of Spatial Evidence
+Two experiments examine tool-input grounding and the ef-
+fect of correcting measurements, followed by a test of de-
+tection and re-observation.
+We run Qwen3.8-27B, GPT-
+5.6-luna, and Claude Opus 5 with shared spatial tools and
+no auditing on 336 relative-direction questions from ARK-
+itScenes videos [3] in VSI-Bench. For example, consider
+whether a chair is left or right when standing by a table and
+facing a sofa. The agent queries selected pixels in video
+frames to obtain 3D positions for these three objects. The
+viewpoint tool places the observer at the table’s position,
+faces toward the sofa’s position, and computes the chair’s
+relative direction for the agent’s answer.
+Is frontier VLMs bad at evidence tracking? We in-
+spect these three inputs after the rollout. For diagnosis only,
+we align reconstructed and annotated scene coordinates,
+then compare each position with GT boxes of its named
+category, expanded by 0.5 m. A position is off target if it
+lies outside every such box. We include only traces with all
+three positions checkable and they are split by whether all
+three positions are correct. This criterion can reflect local-
+ization or reconstruction error. Figure 2a shows that even
+for Claude Opus 5, only 36.6% of the traces successfully
+find all evidences. And as shown in Figure 2b, accuracy
+drops significantly up to 30 percentage points when there
+is incorrect evidence in the trace. We next test if we can
+recover the accuracy by editing the evidence.
+How evidence impacts task accuracy We select ques-
+tions with one annotated instance of each queried category
+and an editable viewpoint call, so the object to correct is
+unambiguous. For each question, we form two versions of
+the same recorded trace. One is unchanged; in the other,
+we replace incorrect positions with GT box centers in the
+reconstruction’s coordinate system, update those positions
+wherever they appear, and recompute the viewpoint reply.
+We request a new final answer from each version, with fur-
+ther tool use disabled and the reference answer withheld.
+This gives 165 pairs for Qwen, 242 for GPT, and 209 for
+Opus. Figure 2c shows gains of 7.3–17.7 percentage points
+with the corrected trace. These gains show that revising
+recorded positions and their subsequent uses can recover
+answers without new frames or a different reconstruction.
+This motivates correcting affected reasoning once new ob-
+servations supply a reliable measurement.
+Evidence is expensive in practice. At inference, mea-
+surement checks must rely on the observed images and
+reconstructed geometry because we do not have ground
+truth. In the next experiment, we probe a separate frozen
+Qwen3.8-27B to predict boxes and checks click contain-
+ment based on the object name and the chosen frame and
+compare with GT. In total it rejects 90.5% of incorrect evi-
+dence. Re-observation is therefore needed to recover valid
+targets rejected by the initial check. In the case where clicks
+are rejected because the object was not in the frame, we re-
+pair it by searching in the nearby 8 frames: first provide a
+grid view and zoom in on a selected full-frame, followed
+by re-probing. For the 241 incorrect evidence, full-frame
+localization produces a point in 47.3% of attempts; 81.6%
+of these points are on target. These results support select-
+ing a useful view before precise localization and retaining
+unresolved targets for later search. Section A gives the full
+registration procedure and diagnostic outcomes.
+3
+
+
+[PDF page 4]
+4. AuditMap
+Overviews. We propose AuditMap to address the evidence
+correction problem. AuditMap adds three components to
+the agent’s execution harness: an (i) auditor sits between
+the agent and its tools, checking requested positions before
+returning measurements and guiding re-observation when
+checks fail, a (ii) persistent map retains observations and
+accepted measurements. and a trace correction mecha-
+nism that replaces a previous step results and regenerates
+subsequent reasoning using the persistent map. Figure 3 il-
+lustrates overall pipeline of auditing and trace correction.
+Available spatial tools.
+We use Pi3X [34] to reconstruct
+each video once and cache 3D points, camera poses, and
+reconstruction confidence. Using those reconstruction in-
+formation, we build 17 spatial tools cover video informa-
+tion and frame access, 3D measurements and geometric
+views, persistent map, and audit status and answer submis-
+sion. The agent uses these tools to obtain observations and
+positions; the auditor checks requests for object positions
+before returning them. Section B.1 lists the full tools and
+implementation packages.
+4.1. Measurement Auditing and Re-observation
+Checking a requested position.
+For the point query
+(o, t, p) introduced in Sec. 3, the auditor localizes object o
+in frame It with a separate call to the agent’s VLM. This call
+receives only the object name and source frame, withhold-
+ing the proposed click and the agent’s reasoning. It returns
+boxes for visible instances or reports that the object is not
+visible. Let ˆB+
+o be the union of these boxes after expand-
+ing each side by 0.02 in normalized image coordinates. Let
+c(t, p) ∈[0, 1] denote Pi3X’s reconstruction confidence at
+the clicked pixel in the reconstructed frame nearest t. The
+box check tests object localization, while c expresses confi-
+dence in the reconstructed geometry at that pixel. We return
+the measurement only when both checks pass:
+α(o, t, p) = 1
+
+p ∈ˆB+
+o
+
+1
+
+c(t, p) ≥0.5
+
+.
+(1)
+Accepted positions are returned to the agent and recorded
+in memory. For a failed check, the auditor withholds the
+position and returns an annotated frame with the click, pre-
+dicted boxes, and failure reason. This feedback guides the
+next observation. Without a reconstruction, the 2D version
+of the query uses only box containment.
+Obtaining a better observation.
+If the object is localized
+but the initial agent click falls outside its boxes, the agent re-
+clicks the marked frame. For low reconstruction confidence,
+the auditor searches within a predicted box for a point meet-
+ing the confidence threshold and returns its position when
+available. If the object is not found, the auditor searches
+neighboring keyframes, first within 3 seconds and then be-
+tween 3 and 6 seconds from the failed view. The auditor
+selects a view from a grid of up to eight frames and local-
+izes the object again in that full frame, following the two-
+stage procedure examined in Sec. 3.2. The agent receives
+the frame, timestamp, and box; a subsequent click under-
+goes the same checks. After two unsuccessful agent re-
+clicks, any prior accepted position remains available; other-
+wise the object is marked unresolved without a position, and
+the agent continues using other observations. Apart from vi-
+sual evidence audit, we also introduce a final distance check
+because correct object locations alone do not specify dis-
+tances between object surfaces. For distance-related ques-
+tions with accepted observations and usable points for both
+objects, the auditor estimates surface distance from filtered
+reconstructed points within their localized boxes and reports
+it to the agent. A submitted distance more than 30% from
+this estimate triggers one answer revision. Section B gives
+the detailed filtering and distance calculation.
+4.2. Persistent Map
+Re-observation adds frames and measurements that the
+agent may need to revisit as the rollout continues.
+Au-
+ditMap preserves this evidence outside the conversation in a
+persistent map Mk after interaction k. For each object, the
+map links accepted positions to their observing frames and
+timestamps; unresolved objects are retained without an as-
+signed position. Its timeline of frames and geometric views
+lets the agent locate these observations for re-inspection, as
+shown in Fig. 4. As this record grows, the harness limits its
+contribution to active context by supplying a text summary
+with a fixed size limit and removing earlier images. But
+the agent can still retrieve the complete records and original
+images when it needs to re-inspect an observation.
+Since the persistent map only stores scene evidence and
+object information, it allows reuse across questions about
+the same video. An answer to a new question can thus in-
+herit general scene records by initializing its map with the
+previous one.
+4.3. Trace Correction
+Resolving an earlier failure.
+An object marked unre-
+solved in the map may become visible in a later retrieved
+frame.
+The auditor therefore checks unresolved objects
+named in the question as new frames arrive, with up to six
+localization calls per object. If it finds an in-box point with
+usable geometry, it accepts that position without another
+agent click; a later accepted click can resolve the object in
+the same way.
+Suppose the object became unresolved at interaction A
+and its position is accepted at B > A. By B, the agent
+may have drawn conclusions from the incomplete evidence
+available after A. Appending the accepted position would
+4
+
+
+[PDF page 5]
+Q: Which of these objects (tv, fireplace, chair, table) is the closest to the sofa?
+Reason
+A:
+video_info()
+…
+Get video info
+Locate chair
+point_to_3d()
+p
+P
+Check
+Target: chair
+p0
+timestamp:68.20 s
+“The chair 
+appears in 
+68.2s with the 
+pixel 
+coordinates 
+p0=(0.71,0.36)
+...”
+“I could not 
+find any chair 
+in this frame”
+reject p0
+Re-observe
+67.17 s
+69.23 s
+70.27 s
+timestamp:70.27 s
+p1
+p1 inside box
+P0
+P1
+Re-check
+accept p1
+…
+Locate sofa
+point_to_3d()
+…
+Answer: chair
+update
+memory
+still reject after k rounds
+…
+Find chair
+Trace correction
+chair not found, 
+continue
+Object check
+No chair
+Pi3X confidence
+require c
+0.5
+reject p0
+Figure 3. Illustrative AuditMap rollout. The agent requests the chair’s 3D position but clicks the fireplace at p0. The auditor cannot
+localize the chair in this frame, so it withholds the measurement and requests re-observation. A new click p1 passes localization and
+reconstruction-confidence checks, returning a position that updates the persistent map. If re-observation fails, the agent continues with the
+chair unresolved; a later accepted position can replace the failed response and regenerate subsequent reasoning while retaining the current
+map.
+a1
+0.0 s
+f00207
+20.7 s
+a2
+29.0 s
+f00506
+50.6 s
+a3
+58.0 s
+a4
+87.0 s
+a5
+116.0 s
+a6
+145.0 s
+{"id":"chair", "anchors":["a6"],
+ "world":[-3.378,-0.829,0.59],
+ "measurement":{"usable":true,
+   "timestamp_used":144.0,
+   "pixel":[0.34,0.65]}}
+Figure 4. Illustration of the persistent map interface. Frames form
+a timestamped timeline, with geometric views above and object
+records below.
+retain these conclusions, so AuditMap replaces the failed
+response at A with the accepted measurement and its later
+observation time, removes subsequent messages, and regen-
+erates the continuation:
+(τB, MB) 7−→(τA−1 ⊕(aA, brA), MB).
+(2)
+Here, ⊕concatenates trace messages, and brA is the cor-
+rected response. The retained map MB supplies observa-
+tions acquired after A to the regenerated reasoning, so cor-
+recting the trace does not require repeating the search.
+Keeping correction bounded.
+To leave resources for re-
+generated reasoning, AuditMap permits at most one restart,
+only while tool calls, elapsed time, and cumulative agent
+tokens are each below 75% of their caps. The failed re-
+sponse must also remain in active history for replacement.
+If a restart is allowed, it retains resource counters so regen-
+eration uses only the remaining budget; otherwise, the ac-
+cepted position remains usable in the ongoing trace. If the
+object is never resolved, no position is assigned and any fi-
+nal answer uses the remaining evidence. Algorithm 1 com-
+bines these steps into the complete rollout.
+5. Experiments
+5.1. Experimental Setup
+Benchmarks and metrics. We use VSI-Bench-Debiased
+and MindCube-Tiny as primary benchmarks.
+Compared
+with the original VSI-Bench, VSI-Bench-Debiased filters
+5
+
+
+[PDF page 6]
+Algorithm 1 AuditMap rollout.
+1: M ←Overview; U ←∅
+2: while budget remains and no accepted answer do
+3:
+ak ←Agent(τk−1, Summary(M))
+4:
+if point query (o, t, p) then
+5:
+for j = 0, 1, 2 do
+6:
+if j > 0 then
+7:
+(t, p) ←Reobserve(o, t, p)
+8:
+(rk, α) ←Audit(o, t, p)
+9:
+if α = 1 then
+10:
+update M with rk; break
+11:
+if α = 0 then
+12:
+withhold position; mark o unresolved
+13:
+U ←U ∪{(o, k)}
+▷question objects only
+14:
+else if retrieved frame It then
+15:
+audit It for U; update M
+16:
+else if absolute-distance answer then
+17:
+absolute-distance check
+▷one revision
+18:
+if newly accepted o with (o, A) ∈U then
+19:
+restart by Eq. (2) if unused and below 75% of caps
+20:
+U ←U \ {(o, A)}
+▷retain M
+21: keep U unresolved
+▷no position; no restart
+22: use remaining evidence for any answer
+questions that are predictable from non-visual statistical
+cues, making the evaluation more dependent on visual spa-
+tial understanding [4]. VSI-Bench-Debiased contains 2,362
+questions across eight spatial tasks; numerical questions use
+mean relative accuracy (MRA), and multiple-choice ques-
+tions use accuracy. Its overall score averages the eight task
+means, first averaging the three relative-direction difficulty
+levels. MindCube-Tiny contains 1,050 questions from 2–4
+views: Rotation (200), Among (600), and Around (250).
+We report category accuracies and the overall question-
+averaged accuracy.
+Additional evaluations on full VSI-
+Bench (5,130 questions) [36] and ReVSI-Tiny (1,093 ques-
+tions, all-frame annotations) [42] appear in Sec. C.
+Backbones and methods. We compare five backbones
+with fixed decoding configurations: Qwen3.8-27B [29],
+Qwen3.5-9B [28], thinking-enabled Gemma-4-31B [13],
+GPT-5.6-luna [27], and Claude Opus 5 [1]. Qwen3.8 uses
+thinking; GPT-5.6-luna uses medium reasoning effort, and
+Opus uses summarized thinking. AuditMap uses the same
+checkpoint for agent reasoning and the auditor’s separate
+VLM calls. We additionally evaluate a SFT Qwen3.5-9B
+checkpoint in a separate row. The four baselines are:
+• Direct: One chain-of-thought request receives 64 uni-
+formly sampled video frames, or all 2–4 MindCube
+views, and returns an answer without tools.
+• Tool Agent: A tool-using baseline with auditing persis-
+tent map disabled disabled.
+• Think3D [43]: The agent reconstructs 32 frames with Pi3
+and renders new viewpoints for up to three rounds.
+• AlloSpatial [31]: The agent receives 32 sampled frames
+plus the final frame and queries its DA3-Giant and SAM3
+perception tools to construct spatial representations.
+Evaluation protocol. We rerun Think3D and AlloSpa-
+tial with each backbone, using the same question annota-
+tions, model service, and benchmark scorer as our methods.
+Their decoding settings follow their implementations: tem-
+perature 1.0 for Think3D and 0 for AlloSpatial; our meth-
+ods retain each backbone’s frozen settings. MindCube gives
+2–4 still photos per question rather than a video. To run
+on such inputs, we make a small modification to the har-
+ness: the views are treated as ordered frames, the bird’s-
+eye map marks each view’s camera position and facing, and
+two tools report the camera motion between two views and
+which view looks toward the viewer’s left, right, or back.
+Tool Agent and AuditMap use the same modified tools;
+VSI-Bench-Debiased runs without this modification.
+The rollout caps prevent unbounded execution; the meth-
+ods are not matched for total inference cost or reconstruc-
+tion inputs. Transport failures are recorded separately from
+completed responses without answers. All reported spatial
+scores use native predictions without post-hoc numerical
+calibration. Section C gives implementation settings, tool
+interfaces, and answer extraction.
+5.2. Main Results
+Tables 1 and 2 evaluate complete systems with matched
+backbones. On VSI-Bench-Debiased, AuditMap achieves
+the highest average score among the compared frozen-
+model systems with four of the five backbones. Qwen3.8-
+27B AuditMap reaches 68.1%, 14.4 percentage points
+above Direct, 10.3 above AlloSpatial, and 6 points over
+Opus 5 baseline.
+Its strengths extend across numerical
+measurement and multiple-choice reasoning:
+AuditMap
+leads on absolute distance, room size, and relative direction
+across all five backbones. These tasks require connecting
+visual observations with geometric measurements, match-
+ing the focus of our auditing procedure.
+On MindCube-Tiny, AuditMap obtains the highest over-
+all accuracy of all five backbones and leads the Among cat-
+egory with every backbone. The latter requires relating ob-
+jects across multiple views. GPT-5.6-luna improves over
+Direct by 28.8 percentage points overall, showing that the
+system’s advantages also extend to sparse multi-view in-
+puts.
+Supervised trace training.
+We collect Qwen3.8-27B
+AuditMap rollouts on VSI-590K-derived training ques-
+tions [37], with scenes disjoint from validation, VSI, and
+ReVSI test. Reference answers are used offline to retain
+correct choices or numerical MRA of at least 0.5.
+The
+1,684 retained training episodes yield 31,329 agent-call
+examples pairing actual requests with complete reasoning
+and tool arguments; auditor localization calls are not train-
+ing targets.
+We train Qwen3.5-9B for one epoch on re-
+sponse tokens, with threefold weight on tool-call tokens.
+6
+
+
+[PDF page 7]
+Table 1. VSI-Bench-Debiased comparisons. Raw numerical MRA and choice accuracy (%). Avg. equally weights eight tasks, averaging
+relative-direction levels first. Bold marks the best completed frozen-model point estimate within each backbone. Subscripts give AuditMap
+minus each baseline in percentage points.
+Method
+Numerical (MRA, %)
+Multiple Choice (Acc., %)
+Avg.
+Count
+Abs.D
+Obj.S
+Room
+Rel.Dir
+Rel.D
+Order
+Route
+Qwen3.8-27B
+Direct
+52.2(+4.2)
+35.8(+24.8)
+57.0(+5.1)
+48.5(+22.4)
+66.8(+19.0)
+65.8(-1.3)
+72.3(+5.7)
+31.6(+35.1)
+53.7(+14.4)
+Tool Agent
+47.7(+8.6)
+44.5(+16.0)
+56.2(+5.8)
+69.9(+1.0)
+74.0(+11.9)
+58.1(+6.5)
+73.9(+4.1)
+62.3(+4.4)
+60.8(+7.3)
+Think3D
+52.8(+3.5)
+40.7(+19.9)
+58.4(+3.6)
+52.8(+18.1)
+62.7(+23.1)
+67.4(-2.9)
+73.6(+4.4)
+61.4(+5.3)
+58.7(+9.4)
+AlloSpatial
+48.3(+8.0)
+51.2(+9.4)
+54.4(+7.6)
+64.4(+6.5)
+64.1(+21.8)
+66.8(-2.3)
+63.5(+14.5)
+50.0(+16.7)
+57.8(+10.3)
+AuditMap
+56.3
+60.6
+62.1
+70.9
+85.9
+64.5
+78.0
+66.7
+68.1
+Qwen3.5-9B
+Direct
+40.4
+30.3
+55.7
+49.7
+48.0
+61.6
+60.4
+38.6
+48.1
+Tool Agent
+37.5(-3.6)
+28.7(+18.7)
+37.6(-3.2)
+69.3(+0.3)
+39.6(+21.6)
+35.5(+7.1)
+53.8(+6.0)
+32.5(-9.6)
+41.8(+4.6)
+Think3D
+41.6(-7.7)
+32.0(+15.4)
+51.9(-17.5)
+46.4(+23.2)
+41.7(+19.5)
+60.6(-18.1)
+67.9(-8.2)
+43.9(-21.1)
+48.2(-1.8)
+AlloSpatial
+2.5(+31.4)
+3.3(+44.1)
+3.9(+30.5)
+2.4(+67.2)
+14.8(+46.4)
+24.5(+18.1)
+25.5(+34.3)
+9.6(+13.2)
+10.8(+35.6)
+AuditMap
+33.9
+47.4
+34.4
+69.6
+61.2
+42.6
+59.7
+22.8
+46.4
+AuditMap + SFT
+48.9
+57.9
+53.8
+70.5
+79.8
+66.5
+70.6
+53.5
+62.7
+Gemma-4-31B (thinking)
+Direct
+40.2(-3.1)
+31.6(+20.9)
+57.0(-0.6)
+55.1(+15.2)
+42.7(+33.9)
+58.1(-5.5)
+65.4(+1.9)
+41.2(+13.2)
+48.9(+9.5)
+Tool Agent
+42.3(-5.2)
+32.8(+19.7)
+49.2(+7.2)
+69.2(+1.2)
+52.5(+24.0)
+44.8(+7.7)
+70.8(-3.5)
+43.0(+11.4)
+50.6(+7.8)
+Think3D
+41.9(-4.9)
+35.2(+17.3)
+57.3(-0.9)
+49.8(+20.5)
+45.2(+31.4)
+63.5(-11.0)
+68.2(-0.9)
+46.5(+7.9)
+51.0(+7.4)
+AlloSpatial
+23.7(+13.3)
+37.6(+14.9)
+50.7(+5.7)
+65.7(+4.6)
+51.3(+25.3)
+60.0(-7.4)
+59.4(+7.9)
+43.9(+10.5)
+49.0(+9.3)
+AuditMap
+37.1
+52.6
+56.4
+70.3
+76.6
+52.6
+67.3
+54.4
+58.4
+GPT-5.6-luna
+Direct
+53.8(-5.5)
+26.3(+25.0)
+55.3(-1.7)
+46.0(+24.8)
+46.5(+21.9)
+59.7(-5.8)
+72.0(-7.5)
+50.0(-2.6)
+51.2(+6.1)
+Tool Agent
+41.0(+7.4)
+34.8(+16.4)
+54.3(-0.7)
+69.8(+1.0)
+55.2(+13.2)
+51.0(+2.9)
+54.4(+10.1)
+43.9(+3.5)
+50.5(+6.7)
+Think3D
+49.1(-0.8)
+28.2(+23.1)
+58.7(-5.1)
+57.4(+13.4)
+51.9(+16.5)
+53.5(+0.3)
+67.6(-3.1)
+50.9(-3.5)
+52.2(+5.1)
+AlloSpatial
+46.3(+2.0)
+38.2(+13.0)
+62.1(-8.6)
+61.6(+9.2)
+47.7(+20.7)
+53.9(+0.0)
+63.2(+1.3)
+52.6(-5.3)
+53.2(+4.0)
+AuditMap
+48.3
+51.2
+53.6
+70.7
+68.4
+53.9
+64.5
+47.4
+57.2
+Claude Opus 5
+Direct
+59.9(-6.3)
+30.2(+29.8)
+64.4(+2.2)
+48.0(+23.7)
+76.7(+4.9)
+67.4(+4.5)
+72.3(+1.6)
+78.1(+2.6)
+62.1(+7.9)
+Tool Agent
+52.6(+1.0)
+56.6(+3.4)
+62.4(+4.2)
+70.5(+1.1)
+81.2(+0.3)
+70.3(+1.6)
+76.1(-2.2)
+79.8(+0.9)
+68.7(+1.3)
+Think3D
+56.3(-2.7)
+33.0(+27.0)
+63.0(+3.6)
+48.1(+23.5)
+65.9(+15.6)
+65.5(+6.5)
+74.5(-0.6)
+72.8(+7.9)
+59.9(+10.1)
+AlloSpatial
+54.5(-0.8)
+49.2(+10.8)
+64.5(+2.2)
+49.5(+22.2)
+72.0(+9.6)
+71.0(+1.0)
+69.5(+4.4)
+76.3(+4.4)
+63.3(+6.7)
+AuditMap
+53.6
+60.0
+66.6
+71.6
+81.6
+71.9
+73.9
+80.7
+70.0
+We also trained one variant using the 64 frame Direct as
+teacher, Tab. 3 shows the comparison. On the matched VSI-
+Bench-Debiased subset, the AuditMap teacher trained sys-
+tem reaches 62.7%, compared with 48.1% for pretrained
+Direct, and outperforms the other variant by a large mar-
+gin. Checkpoint selection uses the disjoint validation split;
+Sec. C.2 gives the full training settings.
+5.3. Ablations
+We examine the contributions of measurement auditing
+and re-observation, trace correction, and persistent mem-
+ory to QA accuracy.
+We use frozen Qwen3.8-27B and
+a task-stratified sample of 989 VSI-Bench-Debiased ques-
+tions drawn with seed 0. Starting from the full AuditMap,
+we first disable trace correction: later accepted measure-
+ments are added to the ongoing conversation without replac-
+ing earlier failed responses or regenerating reasoning. We
+then disable guided re-observation as well, so the auditor
+still checks requested measurements but no longer searches
+for a better view after a failed check, leaving the evidence
+blank. Finally, the recipte regresses to Tool Agent baseline
+without auditing itself. To isolate memory retention, a sep-
+arate variant keeps full auditing, re-observation, and trace
+correction but removes stored object records, memory re-
+7
+
+
+[PDF page 8]
+Table 2. MindCube-Tiny comparisons. Accuracy (%) on 1,050
+questions. Tool Agent and AuditMap share the adapted camera
+tools; external methods retain their own interfaces. Subscripts give
+AuditMap minus each baseline in percentage points. Bold marks
+the best completed frozen-model point estimate.
+Method
+Rotation
+Among
+Around
+Overall
+Qwen3.8-27B
+Direct
+89.0(+3.5)
+59.5(+28.2)
+75.6(+9.2)
+69.0(+19.0)
+Tool Agent
+91.5(+1.0)
+80.2(+7.5)
+79.6(+5.4)
+82.2(+5.7)
+Think3D
+31.0(+61.5)
+68.5(+19.2)
+36.4(+48.4)
+53.7(+34.2)
+AlloSpatial
+90.0(+2.5)
+64.2(+23.5)
+81.2(+3.6)
+73.1(+14.8)
+AuditMap
+92.5
+87.7
+84.8
+87.9
+Qwen3.5-9B
+Direct
+72.0(-29.0)
+27.8(+40.7)
+51.6(+12.4)
+41.9(+20.7)
+Tool Agent
+48.5(-5.5)
+64.5(+4.0)
+62.4(+1.6)
+61.0(+1.6)
+Think3D
+74.5(-31.5)
+38.2(+30.3)
+60.8(+3.2)
+50.5(+12.1)
+AlloSpatial
+74.5(-31.5)
+29.0(+39.5)
+47.2(+16.8)
+42.0(+20.6)
+AuditMap
+43.0
+68.5
+64.0
+62.6
+AuditMap + SFT
+67.0
+64.8
+69.2
+66.3
+Gemma-4-31B (thinking)
+Direct
+92.5(+0.5)
+51.7(+32.7)
+70.8(+9.6)
+64.0(+21.0)
+Tool Agent
+95.0(-2.0)
+77.0(+7.3)
+82.0(-1.6)
+81.6(+3.4)
+Think3D
+91.0(+2.0)
+60.3(+24.0)
+76.8(+3.6)
+70.1(+15.0)
+AlloSpatial
+89.0(+4.0)
+53.7(+30.7)
+76.8(+3.6)
+65.9(+19.1)
+AuditMap
+93.0
+84.3
+80.4
+85.0
+GPT-5.6-luna
+Direct
+75.0(+6.0)
+43.3(+42.3)
+68.4(+14.4)
+55.3(+28.8)
+Tool Agent
+78.5(+2.5)
+83.8(+1.8)
+88.4(-5.6)
+83.9(+0.2)
+Think3D
+79.0(+2.0)
+45.3(+40.3)
+68.8(+14.0)
+57.3(+26.8)
+AlloSpatial
+71.5(+9.5)
+43.3(+42.3)
+68.0(+14.8)
+54.6(+29.5)
+AuditMap
+81.0
+85.7
+82.8
+84.1
+Claude Opus 5
+Direct
+96.5(-4.5)
+68.0(+23.2)
+79.6(+11.6)
+76.2(+15.1)
+Tool Agent
+90.0(+2.0)
+89.8(+1.3)
+89.6(+1.6)
+89.8(+1.5)
+Think3D
+91.5(+0.5)
+87.8(+3.3)
+90.8(+0.4)
+89.2(+2.1)
+AlloSpatial
+96.0(-4.0)
+83.5(+7.7)
+89.2(+2.0)
+87.2(+4.1)
+AuditMap
+92.0
+91.2
+91.2
+91.3
+Table 3. Qwen3.5-9B trained on equal amounts of successful Di-
+rect or AuditMap traces. Scores (%) use task-macro averaging on
+VSI-Bench-Debiased and question averaging on MindCube-Tiny.
+Variant
+VSI-Bench-
+Debiased
+MindCube-Tiny
+Direct (64 frames) + SFT
+55.2
+49.8
+AuditMap + SFT
+62.7
+66.3
+trieval, and map summaries; the agent relies on its active
+conversation and must retrieve observations again if trace
+correction removes them.
+Table 4 shows that removing trace correction lowers the
+average score by 2.2 percentage points, and additionally re-
+moving re-observation costs a further 4.3. Removing per-
+sistent memory from full AuditMap lowers the score by
+Table 4. Overall paired protocol comparison on 989 VSI-Bench-
+Debiased questions with Qwen3.8-27B. Avg. averages all eight
+tasks. The first four rows successively remove trace correction
+and re-observation.
+Protocol
+Avg. (%)
+Difference
+AuditMap
+68.6[-1.5, +2.3]
+—
+w/o trace correction
+66.4[-1.5, +1.1]
+-2.2
+w/o re-observation
+62.1[-2.1, +1.5]
+-4.3
+w/o auditing (Tool Agent)
+59.4[-2.6, +2.8]
+-2.7
+AuditMap w/o map
+62.3[-2.1, +1.3]
+—
+6.3 points, supporting its contribution to continued reason-
+ing and correction. Separately, disabling only the absolute-
+distance check tests the contribution of task-specific dis-
+tance feedback; Supp. Tab. A12 reports a mean gain of 0.9
+points.
+5.4. Reusing Persistent Map across tasks
+We test whether evidence gathered for one spatial question
+can reduce repeated measurements on other questions about
+the same video. Using Qwen3.8-27B, we evaluate two dis-
+joint sets of 64 VSI-590K [37], with six questions cover-
+ing different spatial tasks per scene. We compare initializ-
+ing a fresh map for every question with answering the six
+questions sequentially in randomized order using a shared
+map updated after each rollout. Both conditions use the
+same tools, auditing settings, and per-question budgets. In
+the shared-map condition, the first question starts with an
+empty map; subsequent questions inherit scene observa-
+tions and accepted object records, including their positions,
+frames, and timestamps.
+Map reuse reduces measurement-tool calls by approxi-
+mately 20% across the six questions. This reduction indi-
+cates that accepted object records can serve different spa-
+tial tasks, avoiding repeated 3D measurements for objects
+shared across questions.
+The map therefore allows later
+questions to reuse scene evidence while the agent gathers
+and audits additional observations needed for the current
+question.
+6. Conclusion and Future Work
+We introduce AuditMap, a spatial video agent that checks
+spatial measurement queries against observation, retains ac-
+cepted and unresolved evidence outside the conversation,
+and can correct an earlier response when later observations
+resolve a failure. Evaluation on five backbones and two
+spatial benchmarks demonstrates advantages of AuditMap
+against strong baselines. And successful teacher trajecto-
+ries support supervised training of a smaller agent. We also
+demonstrate that reusing the persistent map across different
+8
+
+
+[PDF page 9]
+questions for the same video can reduce tool-usage. How-
+ever, one limitation is that not every tool and agentic step is
+self-auditable; we regard it as a future work to build VLM
+agents that can produce rollout traces that can be audited at
+every atomic step.
+References
+[1] Anthropic. Introducing Claude Opus 5. https://www.
+anthropic.com/news/claude-opus-5, 2026. 6
+[2] Abrar Anwar, John Welsh, Joydeep Biswas, Soha Pouya,
+and Yan Chang. ReMEmbR: Building and Reasoning Over
+Long-Horizon Spatio-Temporal Memory for Robot Naviga-
+tion. arXiv preprint arXiv:2409.13682, 2024. 2
+[3] Gilad Baruch, Zhuoyuan Chen, Afshin Dehghan, Tal Dimry,
+Yuri Feigin, Peter Fu, Thomas Gebauer, Brandon Joffe,
+Daniel Kurz, Arik Schwartz, and Elad Shulman.
+ARK-
+itScenes:
+A Diverse Real-World Dataset For 3D Indoor
+Scene Understanding Using Mobile RGB-D Data.
+arXiv
+preprint arXiv:2111.08897, 2021. 3, 12, 16
+[4] Ellis Brown, Jihan Yang, Shusheng Yang, Rob Fergus, and
+Saining Xie.
+Benchmark Designers Should “Train on the
+Test Set” to Expose Exploitable Non-Visual Shortcuts. arXiv
+preprint arXiv:2511.04655, 2025. 2, 6
+[5] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoub-
+hik Debnath, Ronghang Hu, Didac Suris, Chaitanya Ryali,
+Kalyan Vasudev Alwala, Haitham Khedr, Andrew Huang,
+Jie Lei, Tengyu Ma, Baishan Guo, Arpit Kalla, Markus
+Marks, Joseph Greer, Meng Wang, Peize Sun, Roman
+R¨adle, Triantafyllos Afouras, Effrosyni Mavroudi, Kather-
+ine Xu, Tsung-Han Wu, Yu Zhou, Liliane Momeni, Rishi
+Hazra, Shuangrui Ding, Sagar Vaze, Francois Porcher, Feng
+Li, Siyuan Li, Aishwarya Kamath, Ho Kei Cheng, Piotr
+Doll´ar, Nikhila Ravi, Kate Saenko, Pengchuan Zhang, and
+Christoph Feichtenhofer. SAM 3: Segment Anything with
+Concepts. arXiv preprint arXiv:2511.16719, 2025. 16
+[6] Boyuan Chen, Zhuo Xu, Sean Kirmani, Brian Ichter, Dorsa
+Sadigh, Leonidas Guibas, and Fei Xia. SpatialVLM: Endow-
+ing Vision-Language Models with Spatial Reasoning Capa-
+bilities. In CVPR, pages 14455–14465, 2024. 1, 2
+[7] An-Chieh Cheng, Hongxu Yin, Yang Fu, Qiushan Guo, Rui-
+han Yang, Jan Kautz, Xiaolong Wang, and Sifei Liu. Spa-
+tialRGPT: Grounded Spatial Reasoning in Vision Language
+Models. In NeurIPS, 2024. 1, 2
+[8] Seokju Cho, Ryo Hachiuma, Abhishek Badki, Hang Su,
+Byung-Kwan Lee, Chan Hee Song, Sifei Liu, Subhashree
+Radhakrishnan, Seungryong Kim, Yu-Chiang Frank Wang,
+and Min-Hung Chen.
+SpatialClaw:
+Rethinking Action
+Interface for Agentic Spatial Reasoning.
+arXiv preprint
+arXiv:2606.13673, 2026. 1, 2
+[9] Angela Dai, Angel X. Chang, Manolis Savva, Maciej Hal-
+ber, Thomas Funkhouser, and Matthias Nießner.
+Scan-
+Net: Richly-annotated 3D Reconstructions of Indoor Scenes.
+arXiv preprint arXiv:1702.04405, 2017. 16
+[10] Shehzaad Dhuliawala, Mojtaba Komeili, Jing Xu, Roberta
+Raileanu, Xian Li, Asli Celikyilmaz, and Jason Weston.
+Chain-of-Verification Reduces Hallucination in Large Lan-
+guage Models. arXiv preprint arXiv:2309.11495, 2023. 2
+[11] Enjun Du, Hange Zhou, Chenxu Du, Siyi Liu, Zirong
+Chen,
+Ziyu Zheng,
+and Yongqi Zhang.
+LEDGER-
+MIND: Provenance-Constrained Multimodal Agentic Rea-
+soning with a Structured Evidence Ledger. arXiv preprint
+arXiv:2607.28374, 2026. 2
+[12] Yue Fan, Xiaojian Ma, Rujie Wu, Yuntao Du, Jiaqi Li, Zhi
+Gao, and Qing Li.
+VideoAgent: A Memory-augmented
+Multimodal Agent for Video Understanding. arXiv preprint
+arXiv:2403.11481, 2024. 2
+[13] Gemma Team et al.
+Gemma 4 Technical Report.
+arXiv
+preprint arXiv:2607.02770, 2026. 6
+[14] Zhibin Gou, Zhihong Shao, Yeyun Gong, Yelong Shen, Yu-
+jiu Yang, Nan Duan, and Weizhu Chen. CRITIC: Large Lan-
+guage Models Can Self-Correct with Tool-Interactive Cri-
+tiquing. arXiv preprint arXiv:2305.11738, 2023. 2
+[15] Qiao Gu,
+Alihusein Kuwajerwala,
+Sacha Morin,
+Kr-
+ishna Murthy Jatavallabhula, Bipasha Sen, Aditya Agarwal,
+Corban Rivera, William Paul, Kirsty Ellis, Rama Chellappa,
+Chuang Gan, Celso Miguel de Melo, Joshua B. Tenenbaum,
+Antonio Torralba, Florian Shkurti, and Liam Paull. Concept-
+Graphs: Open-Vocabulary 3D Scene Graphs for Perception
+and Planning. arXiv preprint arXiv:2309.16650, 2023. 2
+[16] Jixuan He, Xueting Li, Chieh Hubert Lin, and Ming-Hsuan
+Yang. Reasmory: 3D Reconstruction as Explicit Memory for
+VLMs Spatial Reasoning. arXiv preprint arXiv:2606.00963,
+2026. 1, 2
+[17] Jie Huang, Xinyun Chen, Swaroop Mishra, Huaixiu Steven
+Zheng, Adams Wei Yu, Xinying Song, and Denny Zhou.
+Large Language Models Cannot Self-Correct Reasoning Yet.
+arXiv preprint arXiv:2310.01798, 2023. 2
+[18] Zeyi Huang, Yuyang Ji, Xiaofang Wang, Nikhil Mehta, Tong
+Xiao, Donghyun Lee, Sigmund Vanvalkenburgh, Shengxin
+Zha, Bolin Lai, Licheng Yu, Ning Zhang, Yong Jae Lee,
+and Miao Liu.
+Building a Mind Palace:
+Structuring
+Environment-Grounded Semantic Graphs for Effective Long
+Video Analysis with LLMs. In CVPR, pages 24169–24179,
+2025. 1, 2
+[19] Ryo Kamoi, Yusen Zhang, Nan Zhang, Jiawei Han, and Rui
+Zhang. When Can LLMs Actually Correct Their Own Mis-
+takes? A Critical Survey of Self-Correction of LLMs. arXiv
+preprint arXiv:2406.01297, 2024. 2
+[20] Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng,
+Lianmin Zheng, Cody Hao Yu, Joseph E. Gonzalez, Hao
+Zhang, and Ion Stoica. Efficient Memory Management for
+Large Language Model Serving with PagedAttention. arXiv
+preprint arXiv:2309.06180, 2023. 16
+[21] Haoyuan Li, Zhengdong Hu, Jun Wang, Hehe Fan, and Yi
+Yang. Skill-3D: Evolving Scene-Aware Skills for Agentic
+3D Spatial Reasoning.
+arXiv preprint arXiv:2606.07436,
+2026. 1, 2
+[22] Haotong Lin, Sili Chen, Junhao Liew, Donny Y. Chen,
+Zhenyu Li, Guang Shi, Jiashi Feng, and Bingyi Kang. Depth
+Anything 3: Recovering the Visual Space from Any Views.
+arXiv preprint arXiv:2511.10647, 2025. 16
+[23] Yifei Liu, Xiaolong Zhou, Ziyang Gong, Yifan Zhou,
+Yuanyuan Gao, Yuning Gong, Yuchen Yang, Hongjie Zhang,
+Xue Yang, Xiao Sun, and Zhihang Zhong. DeSpatial: The
+9
+
+
+[PDF page 10]
+devil of Agentic Spatial Reasoning Lies in 3D Itself. arXiv
+preprint arXiv:2610.20990, 2026. 1, 2
+[24] Wufei Ma, Luoxin Ye, Celso M. de Melo, Alan Yuille, and
+Jieneng Chen. SpatialLLM: A Compound 3D-Informed De-
+sign towards Spatially-Intelligent Large Multimodal Models.
+In CVPR, pages 17249–17260, 2025. 1, 2
+[25] Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler Hal-
+linan, Luyu Gao, Sarah Wiegreffe, Uri Alon, Nouha
+Dziri, Shrimai Prabhumoye, Yiming Yang, Shashank Gupta,
+Bodhisattwa Prasad Majumder, Katherine Hermann, Sean
+Welleck, Amir Yazdanbakhsh, and Peter Clark. Self-Refine:
+Iterative Refinement with Self-Feedback.
+arXiv preprint
+arXiv:2303.17651, 2023. 2
+[26] Damiano Marsili, Rohun Agrawal, Yisong Yue, and Georgia
+Gkioxari. Visual Agentic AI for Spatial Reasoning with a
+Dynamic API. In CVPR, pages 19446–19455, 2025. 1
+[27] OpenAI. GPT-5.6: Frontier Intelligence That Scales with
+Your Ambition. https://openai.com/index/gpt-
+5-6/, 2026. 6
+[28] Qwen Team. Qwen3.5: Towards Native Multimodal Agents.
+https://qwen.ai/blog?id=qwen3.5, 2026. 6
+[29] Qwen Team. Qwen3.8-Max: A New Bar for Coding and
+Cowork.
+https://qwen.ai/blog?id=qwen3.8,
+2026. Qwen3.8 family release announcement. 6
+[30] Samyam Rajbhandari, Jeff Rasley, Olatunji Ruwase, and
+Yuxiong He.
+ZeRO: Memory Optimizations Toward
+Training Trillion Parameter Models.
+arXiv preprint
+arXiv:1910.02054, 2019. 17
+[31] Shouwei Ruan, Bin Wang, Zhenyu Wu, Qihui Zhu, Yuxiang
+Zhang, Jingzhi Li, Yubin Wang, and Xingxing Wei. AlloSpa-
+tial: Agentic Harness Framework for Spatial Reasoning in
+Foundation Models. arXiv preprint arXiv:2606.08952, 2026.
+1, 2, 6
+[32] Noah Shinn, Federico Cassano, Edward Berman, Ashwin
+Gopinath, Karthik Narasimhan, and Shunyu Yao. Reflex-
+ion: Language Agents with Verbal Reinforcement Learning.
+arXiv preprint arXiv:2303.11366, 2023. 2
+[33] Qineng Wang, Baiqiao Yin, Pingyue Zhang, Jianshu Zhang,
+Kangrui Wang, Zihan Wang, Jieyu Zhang, Keshigeyan Chan-
+drasegaran, Han Liu, Ranjay Krishna, Saining Xie, Jia-
+jun Wu, Li Fei-Fei, and Manling Li.
+MindCube: Spa-
+tial Mental Modeling from Limited Views. arXiv preprint
+arXiv:2506.21458, 2025. 2
+[34] Yifan Wang, Jianjun Zhou, Haoyi Zhu, Wenzheng Chang,
+Yang Zhou, Zizun Li, Junyi Chen, Jiangmiao Pang, Chunhua
+Shen, and Tong He. π3: Permutation-Equivariant Visual Ge-
+ometry Learning. arXiv preprint arXiv:2507.13347, 2025. 4,
+11
+[35] Yiqi Wang, Jiaqi Liu, Jiaqi Zhang, Zhangkai Wu, Yiqun
+Duan, Mingkai Zheng, and Taotao Cai. PACMI: Provenance-
+Aware Cascading Memory Invalidation for Long-Term LLM
+Agents. arXiv preprint arXiv:2610.05732, 2026. 2
+[36] Jihan Yang, Shusheng Yang, Anjali W. Gupta, Rilyn Han, Li
+Fei-Fei, and Saining Xie. Thinking in Space: How Multi-
+modal Large Language Models See, Remember, and Recall
+Spaces. In CVPR, pages 10632–10643, 2025. 1, 2, 6
+[37] Shusheng Yang, Jihan Yang, Pinzhi Huang, Ellis Brown, Zi-
+hao Yang, Yue Yu, Shengbang Tong, Zihan Zheng, Yifan Xu,
+Muhan Wang, Daohan Lu, Rob Fergus, Yann LeCun, Li Fei-
+Fei, and Saining Xie. Cambrian-S: Towards Spatial Super-
+sensing in Video. arXiv preprint arXiv:2511.04670, 2025. 1,
+2, 6, 8, 16
+[38] Yuncong Yang, Han Yang, Jiachen Zhou, Peihao Chen,
+Hongxin Zhang, Yilun Du, and Chuang Gan. 3D-Mem: 3D
+Scene Memory for Embodied Exploration and Reasoning.
+arXiv preprint arXiv:2411.17735, 2024. 2
+[39] Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran,
+Karthik Narasimhan, and Yuan Cao.
+ReAct: Synergizing
+Reasoning and Acting in Language Models. arXiv preprint
+arXiv:2210.03629, 2022. 2, 11, 12
+[40] Chandan Yeshwanth, Yueh-Cheng Liu, Matthias Nießner,
+and Angela Dai. ScanNet++: A High-Fidelity Dataset of
+3D Indoor Scenes. arXiv preprint arXiv:2308.11417, 2023.
+16
+[41] Kaichen
+Zhang,
+Bo
+Li,
+Peiyuan
+Zhang,
+Fanyi
+Pu,
+Joshua Adrian Cahyono, Kairui Hu, Shuai Liu, Yuanhan
+Zhang, Jingkang Yang, Chunyuan Li, and Ziwei Liu. LMMs-
+Eval: Reality Check on the Evaluation of Large Multimodal
+Models. arXiv preprint arXiv:2407.12772, 2024. 15
+[42] Yiming Zhang, Jiacheng Chen, Jiaqi Tan, Yongsen Mao,
+Wenhu Chen, and Angel X. Chang. ReVSI: Rebuilding Vi-
+sual Spatial Intelligence Evaluation for Accurate Assessment
+of VLM 3D Reasoning. arXiv preprint arXiv:2604.24300,
+2026. 6
+[43] Zaibin Zhang, Yuhan Wu, Lianjie Jia, Yifan Wang, Zhongbo
+Zhang, Yijiang Li, Binghao Ran, Fuxi Zhang, Zhuohan Sun,
+Yizhuang Peng, Zhenfei Yin, Lijun Wang, and Huchuan Lu.
+Think3D: Thinking with Space for Spatial Reasoning. arXiv
+preprint arXiv:2601.13029, 2026. 2, 6
+10
+
+
+[PDF page 11]
+AuditMap: Self-Auditing Spatial Video Agents with Persistent Map
+Supplementary Material
+A. Preliminary Diagnosis Details
+A.1. Grounding and Trace Editing
+The three unaudited ReAct agents [39] share spatial tools
+and reconstructed room coordinates and answer the same
+336 registered ARKitScenes relative-direction questions.
+We inspect the positions passed to the final viewpoint com-
+putation: the object to stand near, the object to face, and
+the target. A position is on target when it lies inside an
+annotated box of its named category, expanded by 0.5 m.
+Traces with all three roles checkable yield the denomina-
+tors in Fig. 2a of the main paper; Direct has no tool inputs
+and is evaluated only by its answers. These are retrospective
+benchmark diagnostics, not a held-out development evalua-
+tion.
+Diagnostic registration.
+We register confident recon-
+structed points to the ARKitScenes annotation mesh us-
+ing trimmed nearest-neighbor alignment. Both frames are
+gravity-aligned: the fit searches yaw, translation, and a
+small scale grid from 0.85 to 1.2. Remaining room sym-
+metries are resolved using occupancy of annotated boxes,
+independently of agent clicks and answers. The resulting
+transform is used only to label positions and construct of-
+fline trace interventions; no GT registration enters online
+AuditMap. Box membership tests category-level 3D con-
+sistency and can reflect reconstruction or registration error
+as well as a wrong click.
+For trace editing, we select questions with an editable
+final viewpoint call and one annotated instance of each
+queried category. Unlike the grounding table, this screen-
+ing does not require all three original positions to have a
+matched role-level check. Each comparison uses a forced-
+answer continuation in both arms; its unedited accuracy is
+therefore not the original rollout accuracy. Repair replaces
+off-target room-coordinate vectors with registered GT box
+centers, updates matching copies in tool replies, reasoning,
+and call inputs, and recomputes the viewpoint reply using
+the original reconstruction. The control retains the unedited
+trace; both conditions request a final answer with further
+tool use disabled. Corruption instead replaces an initially
+grounded target position with another object’s position that
+changes the geometric direction. Table A1 reports all three
+models under both interventions; these GT-assisted tests di-
+agnose dependence on recorded measurements. Recorded
+responses without a final answer count as incorrect; one
+GPT API failure is excluded from the paired repair set.
+Grounding and trace-edit eligibility differ, so their denomi-
+nators are reported separately.
+A.2. Auditing and Re-observation
+A separate frozen training-side Qwen3.8-27B diagnostic
+collection supplies 1,581 clicks with both registered GT la-
+bels and matched initial audit results: 581 off target and
+1,000 on target under the same 0.5 m tolerance. The auditor
+receives the target name and unmarked source frame, with
+thinking disabled and temperature zero. It checks predicted-
+box containment and reconstruction confidence; Tab. A2
+separates its outcomes by the GT label. The source con-
+tains 589 off-target and 1,017 on-target clicks with GT la-
+bels; missing audit logs exclude eight and seventeen, re-
+spectively. Thus the 1,000 on-target denominator results
+from log matching, not a 1,000-click cutoff in this analy-
+sis.
+The separate recovery probe uses 354 visibility-rejected
+clicks and does not require a matched initial-audit log. It
+uses the same 241 off-target and 113 on-target clicks for
+both localization procedures; this eligibility differs from the
+initial-audit table, so those counts are not interchangeable.
+Eight candidate keyframes are taken nearest offsets of 1, 2,
+4, and 6 seconds before and after the original view; dupli-
+cate and original keyframes are removed. The auditor first
+selects a tile from this labeled grid. Grid localization re-
+turns a box from that tile; full-frame localization predicts
+a new box on the selected original image. Both sample a
+point with reconstruction confidence at least 0.5 inside the
+predicted box. Table A3 reports output coverage and the
+on-target fraction among produced points separately.
+B. Tools and Audit Implementation
+B.1. Tool Interface and Packages
+Implementation packages.
+We implement the tool func-
+tions in our svh Python package and register them
+with the official MCP Python SDK (mcp).
+OpenCV
+(cv2) decodes, resizes, crops, and encodes video frames.
+The geometric tools query reconstructions produced by
+pi3.models.pi3x.Pi3X from the official π3 pack-
+age [34], using the yyfz233/Pi3X checkpoint and Py-
+Torch for offline inference. NumPy implements point and
+coordinate queries, SciPy supports geometric processing,
+and Pillow renders geometric views and the persistent map.
+Our map module stores object records and audit outcomes
+in JSON alongside image artifacts. Target localization uses
+a separate call without the agent’s reasoning to the actor’s
+VLM checkpoint. The localization prompt requests every
+visible instance of the named object as boxes normalized to
+0–1,000, or a not-visible response. It never includes the pro-
+11
+
+
+[PDF page 12]
+Table A1. Paired GT-guided trace edits. Counts and accuracies refer to the same questions in the unedited and edited conditions.
+Backbone
+Edit
+Pairs
+Unedited correct
+Edited correct
+Qwen3.8-27B
+Repair
+165
+12676.4%
+13883.6%
+GPT-5.6-luna
+Repair
+242
+15062.0%
+19078.5%
+Claude Opus 5
+Repair
+209
+15172.2%
+18890.0%
+Qwen3.8-27B
+Corrupt
+70
+6694.3%
+1521.4%
+GPT-5.6-luna
+Corrupt
+38
+3386.8%
+1231.6%
+Claude Opus 5
+Corrupt
+107
+10699.1%
+3936.4%
+Table A2. Initial audit outcomes by GT grounding. Entries give
+counts with grey percentage subscripts.
+Outcome
+Off target
+On target
+Target not visible
+23941.1%
+10510.5%
+Unusable depth
+17830.6%
+16516.5%
+Outside box
+10918.8%
+13013.0%
+Accepted
+559.5%
+60060.0%
+Total
+581
+1,000
+Table A3. Re-observation after a visibility rejection. Outputs di-
+vide produced points by attempted clicks; on-target rates condition
+on those outputs.
+Original click
+Localization
+Outputs
+On target
+Off target
+Grid
+159/241
+59/15937.1%
+Full frame
+114/241
+93/11481.6%
+On target
+Grid
+83/113
+45/8354.2%
+Full frame
+67/113
+64/6795.5%
+posed click, question answer, or actor reasoning; thinking is
+disabled and temperature is zero. Raw box coordinates are
+normalized to [0, 1] before the containment test. The static
+actor and localization prompt components accompany the
+manuscript in prompts/auditmap spatial.json.
+The spatial agent follows ReAct [39] and uses the Codex
+CLI (@openai/codex) with our model gateway; the tool
+server communicates with it over MCP.
+Geometric and temporal addressing.
+Each video is re-
+constructed once from approximately 96 temporally sam-
+pled keyframes; the rollout queries this cache on CPU.
+The cache contains dense points, confidence values, camera
+poses, and timestamps. Geometric queries use the nearest
+reconstructed keyframe and report the timestamp actually
+used. Tools share a gravity-aligned room frame: x and y
+lie in the horizontal plane, and z is height above the esti-
+mated floor. Distances use Pi3X’s predicted metric scale.
+The tools report camera and ceiling heights as physical-
+plausibility indicators; they do not fit scene scale from GT
+or independently certify metric accuracy. Frame times are
+expressed in seconds, and image coordinates are normalized
+to [0, 1], with the origin at the upper-left corner. Table A4
+lists the exposed functions. For MindCube, the existing map
+additionally shows camera positions and facings; two extra
+functions report relative camera motion and left/right/back
+facing relations. Tool Agent and AuditMap share these in-
+terfaces. For Video-MME and ChartQA, point at re-
+places the 3D click query, preserving named visual auditing
+and a 2D persistent map without a reconstruction.
+Metric scale.
+We compare the reconstructions’ met-
+ric scale with the metric ground-truth meshes of ARK-
+itScenes [3] on all ARKitScenes test videos. Each recon-
+struction is aligned to its mesh in the room frame by yaw,
+translation, and a scale factor s that maps reconstruction
+lengths to ground truth; s is scanned from 0.70 to 1.40 and
+chosen by the 80th-percentile point-to-mesh distance. Reg-
+istration is reliable for 95% of the videos, where the opti-
+mum lies inside the scanned range and agrees within 0.03
+with a 5 cm-inlier criterion. On these videos, the median
+scale is 0.989 (interquartile range 0.945–1.030), so Pi3X’s
+metric scale shows no systematic bias. ScanNet and Scan-
+Net++ videos are not measured because their ground-truth
+geometry is not available to us.
+B.2. Audit Procedure
+Available information.
+Point audits use the object name
+supplied by the agent and its selected frame. Checks of
+unresolved objects and trace correction apply to objects
+named in the question, matched by name against the ques-
+tion text. The benchmark task-type field enables the op-
+tional absolute-distance check; GT boxes, instance identi-
+ties, and reference answers are never exposed online. The
+box margin, confidence threshold, temporal windows, and
+answer tolerance are fixed heuristic constants shared across
+the reported backbones.
+12
+
+
+[PDF page 13]
+Table A4. Agent tool interface. Custom wrappers expose video information and frame access, 3D measurements and geometric views,
+the persistent map, and audit status and answer submission. Geometric views include structured metadata; failed click audits withhold the
+proposed measurement.
+Tool
+Main inputs
+Output or state update
+Video access and overview: OpenCV and custom wrappers
+video info
+None
+Video metadata and a 64-frame overview.
+replay
+Time interval, frame count
+Uniformly sampled frames from the requested interval.
+get frame
+Timestamp or frame index
+Source frame and its timestamp.
+zoom
+Timestamp, normalized crop
+Magnified crop and source coordinates.
+describe video
+Inventory and layout text
+Stores the agent’s overview in the persistent map.
+Geometry: cached Pi3X points, NumPy/SciPy queries, and Pillow rendering
+point to 3d
+Timestamp, click, target name
+Audited room-coordinate point and depth confidence.
+depth overlay
+Timestamp
+Camera-distance overlay and confidence mask.
+scaled frame
+Timestamp, spacing
+Distance contours and a visible-floor grid.
+birdseye map
+Optional marked points
+Top-down reconstruction, metric grid, and spatial extents.
+elevation slice
+Height interval
+Top-down view of points in the selected height band.
+standpoint view
+Standpoint, facing point, targets
+Reoriented plan with target bearings and sides.
+locate in frames
+3D point, result count
+Matching keyframe times and normalized image locations.
+Persistent map: custom JSON records and Pillow rendering
+map view
+None
+Timeline, stored views, and object metadata.
+map write
+Structured patch
+Updates anchors and object records; reports changes.
+map zoom
+Anchor identifier
+Full-size stored views for one stored timestamp.
+Audit and output: AuditMap auditor
+audit status
+None
+Pending and resolved audit records.
+submit answer
+Proposed answer
+Records the answer or requests a consistency revision.
+point at
+Timestamp, click, target name
+Audited 2D observation for the non-spatial evaluations.
+Additional MindCube functions
+camera motion
+Two view timestamps
+Relative camera translation and rotation.
+view relations
+Reference-view timestamp
+Which view faces left, right, or back from that view.
+Table A5. Auditor prompts. Verbatim system prompts of the auditor’s VLM calls. Each user message is Object:
+⟨o⟩followed by
+one image: the unmarked source frame for localization, or a lettered grid of neighboring keyframes for the search.
+Call
+System prompt
+Localization
+Find every instance of the named object in the image.
+Reply with ONE
+JSON object and nothing else:
+{"boxes":
+[[x0, y0, x1, y1], ...]}
+with one box per visible instance, coordinates normalised to 0..1000
+(origin top-left), or {"not visible":
+true} if it is not visible.
+Nearby-view search
+The image is a grid of frames from one indoor video.
+Each tile has
+a letter label in a dark bar above it.
+Find the named object.
+Reply
+with ONE JSON object and nothing else:
+{"tile":
+"<letter>", "box":
+[x0, y0, x1, y1]} for the tile where the object is most clearly
+and fully visible, the box in THAT tile’s own image coordinates
+normalised to 0..1000 (origin top-left of the tile picture, below its
+label bar), or {"not visible":
+true} if no tile shows it.
+Localization and depth.
+For localization, the auditor’s
+VLM call receives the object name and unmarked source
+frame, and predicts normalized bounding boxes without
+the proposed click or the agent’s reasoning. A candidate
+click is accepted when it falls inside a predicted box ex-
+panded by 0.02 in normalized image coordinates and its
+13
+
+
+[PDF page 14]
+normalized reconstruction confidence is at least 0.5. For
+an unusable click, AuditMap searches points inside a lo-
+calized box, starting at its center, for a replacement that
+meets the same confidence threshold. Temporal recovery
+first searches keyframes within 3 seconds of the failed view,
+then keyframes between 3 and 6 seconds away. The lo-
+cal recovery limit is two charged retries; repeated clicks
+within 0.5 seconds of a rejected view without recovered ev-
+idence are withheld without consuming a retry. Failed re-
+covery reuses a prior accepted position for the same target
+when available, or retains the target as unresolved for later
+search. For an unresolved target, the auditor checks subse-
+quent get frame results, up to six localization calls per
+target; a localized point with usable depth can be accepted
+without another agent click.
+Retry control and auditor failures.
+While an audit re-
+quests another click, the harness blocks other measurement
+calls and final answer submission; frame access and map
+tools remain available. If the auditor’s VLM call fails or its
+reply cannot be parsed, the measurement is marked unveri-
+fied and is not stored as accepted.
+Trace correction and resource accounting.
+AuditMap
+permits at most one restart per rollout. It is skipped if the
+earlier failed response is absent from the current history or
+if any agent resource use reaches 75% of its correspond-
+ing cap. When a restart is skipped, the accepted position
+remains usable in the ongoing trace. When applied, the re-
+placement names the accepted position and its later observa-
+tion time, retaining the original request and preceding mes-
+sages while removing later messages from the active con-
+text. The current map is retained, and the agent’s counters
+for tools, elapsed time, and cumulative input/output tokens
+are not reset. The auditor’s localization calls use a separate
+gateway session and are not charged to the agent’s token
+counter.
+Absolute-distance check.
+The benchmark task type en-
+ables this question-specific check when accepted observa-
+tions and depth points are available for both named ob-
+jects. Reference distances are never supplied to the audi-
+tor. For each localized box, we filter low-confidence depth
+points and require at least 20 points. We keep the object’s
+depth layer: points whose distance to the camera lies within
+max(0.35 m, 0.25 mc) of mc, the median camera distance
+over the central 40% of the box. When both boxes lie on the
+same keyframe, each first excludes the pixels of the other; a
+filter that would leave fewer than 20 points is skipped. Each
+resulting point set is subsampled to at most 1,500 points
+with a fixed random seed. Let P1 and P2 be these room-
+coordinate point sets, and let δ(k)(A→B) be the k-th small-
+est distance from a point of A to its nearest point in B; the
+estimated distance is
+d = max
+δ(10)(P1 →P2), δ(10)(P2 →P1)
+
+,
+(A1)
+so that up to nine stray points of either object cannot set
+it. Table A12 reports its effect. The estimate is rounded
+to 0.001 m. For the agent’s distance answer ˆd, one revision
+is requested when | ˆd −d|/ max(d, 0.1 m) > 0.3. This is
+a consistency check against reconstructed points within lo-
+calized boxes; the estimate is not a GT measurement.
+Map summary.
+AuditMap inserts one current text sum-
+mary of the persistent map into the latest user message,
+with a 16,000-character limit. The summary contains the
+overview, timestamped views, object records, and recent
+tool and audit outcomes. Earlier images are removed from
+active context, while the original images and complete
+records remain in the persistent map for retrieval.
+Dis-
+tances between click points are omitted from the summary
+because the distance tasks request measurements between
+object surfaces. The limit applies to this map summary,
+rather than the complete conversation or cumulative infer-
+ence cost.
+Map updates.
+At the start of a rollout, the agent views
+a 64-frame overview and records an object inventory, es-
+timated first-appearance times, and a layout description.
+Manually written positions are retained only when they lie
+within 0.3 m of an accepted measurement. The final pro-
+tocol merges an audit update into the object registered by
+that click, or into an existing object within 0.05 m when
+available. Object records that passed the audit are associ-
+ated with their observing frames and retain a flag indicating
+acceptance. Distinct agent-assigned identifiers can retain
+multiple instances of one category; the box gate checks con-
+sistency with the supplied name or description, not GT in-
+stance identity. Each episode initializes its map after claim-
+ing its question, preventing another shard worker from re-
+setting an active map. Automatic per-frame captions are
+disabled in the evaluated AuditMap implementation.
+B.3. Recorded Persistent Maps
+Figure A1 shows the final persistent maps of two archived
+rollouts, rendered from their saved records. Frames form
+a timestamped timeline, with geometric views above their
+observing anchors and object records below, each with its
+position, audit status, and observing anchor. These exam-
+ples are separate from the schematic illustration in Fig. 4.
+14
+
+
+[PDF page 15]
+(a) Final persistent map of a mail room.
+(b) Final persistent map of an office room.
+Figure A1. Final persistent maps of two archived AuditMap rollouts. Frames form a timestamped timeline, with geometric views above
+their observing anchors and object records below.
+C. Experimental Details and Additional Re-
+sults
+C.1. Benchmark Protocols
+Inputs and scoring.
+VSI-Bench-Debiased uses the fixed
+2,362-question list from the official lmms-eval subset [41];
+MindCube-Tiny uses its official 1,050 questions and
+choices. Numerical answers use MRA and choice answers
+use accuracy. All tables report raw predictions: no learned
+numerical-answer adjustment or GT-derived scale correc-
+tion is applied. Historical training-fit calibration is excluded
+from these results. VSI averages eight task means after av-
+eraging relative-direction difficulty levels; MindCube aver-
+ages individual questions. All methods use the same bench-
+mark scorer and normalized final-answer extraction. Un-
+parsable or unfinished outputs retain the source report’s zero
+score; infrastructure failures are recorded separately, and
+successful execution retries replace failed attempts without
+selection by answer correctness.
+MindCube views are encoded as lossless one-frame-per-
+15
+
+
+[PDF page 16]
+second videos, with image k at k −1 seconds. Tool Agent
+and AuditMap use the same multi-image tools: camera po-
+sitions and facing on the map, camera-relative motion, and
+left/right/back view relations. The modification is disabled
+for VSI-Bench-Debiased; external methods retain their own
+interfaces. Of 534 view groups, 530 have cached Pi3X ge-
+ometry; the remaining four retain image access.
+Implementations and decoding.
+AuditMap uses merged
+object records and frame-associated audit updates.
+Tool
+Agent is the tool-using baseline with auditing and the per-
+sistent map disabled.
+Local models run through vLLM [20] with their frozen
+thinking and image-processing settings. GPT-5.6-luna uses
+medium reasoning effort; Claude Opus 5 uses summarized
+thinking. The auditor requests Opus boxes in image pixels
+and converts them to normalized coordinates; GPT’s auditor
+calls allow 4,000 output tokens.
+Think3D uses spagent commit 7422d9d, 32 in-
+put frames, temperature 1.0, and at most three render-
+ing rounds for local models or two for API models. Its
+adapter corrects image encoding and BGR/RGB handling,
+expands thinking-model output limits, and adds the shared
+numerical-answer instruction. Opus uses native thinking
+without an instruction to print reasoning tags. Neutral file-
+names prevent viewpoint labels from entering two-view
+prompts.
+AlloSpatial uses world2mind commit 5731a63,
+DA3-Giant [22], SAM3 [5], and temperature zero. Video
+prompts contain 32 uniformly sampled frames plus the final
+frame; perception tools can access up to 60 frames. Trans-
+port adapters preserve images and tool requests, handling
+API message formats and resizing only images that exceed
+service limits. The final answer tag is scored by the shared
+benchmark implementation.
+Additional spatial benchmarks.
+Table A6 reports full
+VSI-Bench and ReVSI-Tiny results with native scoring.
+Qwen3.8 and Gemma use 5,130 VSI questions and 1,093
+ReVSI questions with all-frame annotations. The 9B com-
+parison uses 5,083 matched VSI questions and all 1,093
+ReVSI questions. ReVSI averages seven task means, first
+averaging its two relative-direction levels.
+Headline uncertainty.
+Table A7 adds paired uncertainty
+for all locally available frozen headline contrasts whose
+scores reproduce the main table exactly.
+We resample
+scenes jointly across the two methods 4,000 times with seed
+0, recomputing the task-macro score in each sample. The
+contrasts use 274 scenes for 27B and Gemma and 273 for
+the matched 9B subset. These intervals quantify variation
+across evaluation scenes for fixed predictions; they do not
+estimate variability across new decoding runs.
+Table A6.
+Additional spatial evaluations.
+Uncalibrated task-
+averaged scores; 9B Direct and SFT use matched question sets.
+Method
+VSI-Bench
+ReVSI-Tiny
+Qwen3.8-27B
+Direct
+0.580
+0.544
+Tool Agent
+0.644
+0.648
+AuditMap
+0.704
+0.769
+Gemma-4-31B
+Direct
+0.525
+0.511
+Tool Agent
+0.534
+0.522
+AuditMap
+0.618
+0.685
+Qwen3.5-9B
+Direct
+0.505
+0.471
+AuditMap + SFT
+0.651
+0.675
+Table A7.
+Frozen local-model headline comparisons on VSI-
+Bench-Debiased.
+Scores and gains are percentages; grey sub-
+scripts give paired 95% scene-bootstrap intervals. The 9B com-
+parison uses 2,332 matched questions; the others use all 2,362.
+Backbone
+Direct
+System
+Gain
+Qwen3.8-27B
+53.7
+68.1
++14.4[+11.9, +16.8]
+Gemma-4-31B
+48.9
+58.4
++9.5[+6.9, +12.1]
+Qwen3.5-9B
+48.1
+62.7
++14.6[+12.1, +17.1]
+C.2. Supervised Trace Training
+Data construction.
+Qwen3.8-27B with AuditMap col-
+lects traces from internal VSI-590K-derived question
+pools [37] over ScanNet [9], ScanNet++ [40], and ARK-
+itScenes [3]. Dataset-specific annotation filters and choice-
+format conversion construct the pool; VSI-Bench itself sup-
+plies no official training split. The frozen teacher mani-
+fest contains 2,349 questions from 1,434 scenes, with zero
+question or scene overlap with the 1,000-question valida-
+tion pool, full VSI-Bench, or ReVSI-Tiny. We retain cor-
+rect choices and numerical answers with MRA at least 0.5,
+excluding infrastructure, format, and budget failures. The
+retained pool contains 1,684 training episodes and 54 held-
+out episodes. Each example pairs the actual teacher request
+after map summarization and image eviction with its com-
+plete response, including reasoning and tool arguments. We
+use the student’s template and image processor, retain avail-
+able image inputs, and discard examples exceeding 49,152
+total or 12,288 response tokens without truncation. The re-
+sulting training set contains 31,329 agent calls. The 54 held-
+out teacher episodes support loss checks; online check-
+point selection uses 500 questions from the separate valida-
+tion pool. Auditor localization requests are excluded from
+16
+
+
+[PDF page 17]
+0
+100
+200
+300
+400
+Optimizer step
+0.6
+0.7
+0.8
+Training loss
+Qwen3.5-9B SFT-v2 (1 epoch, 490 steps)
+every 5 steps
+mean of last 25 steps
+Figure A2. Loss curve of Qwen3.5-9B SFT.
+the supervised targets, although the trained checkpoint also
+serves as the auditor during inference.
+Objective and optimization.
+For teacher request xi and
+response yi, we minimize
+LSFT = −1
+N
+N
+X
+i=1
+P
+t wit log pθ(yit | xi, yi,<t)
+P
+t wit
+,
+(A2)
+where wit = 3 within tool-call spans and 1 elsewhere; in-
+put tokens receive no loss. Starting from Qwen3.5-9B, we
+freeze the visual encoder and train one epoch with learn-
+ing rate 10−5, 3% warmup, a cosine schedule, and an ef-
+fective batch of 64 calls. Training uses bfloat16, ZeRO-
+2 [30], and SDPA on eight H200 GPUs; 490 updates take
+about 7.3 hours.
+Checkpoint selection uses 500 disjoint
+validation questions with identical AuditMap settings; the
+raw question-averaged score rises from 0.4834 to 0.7104.
+The student serves both the agent and the auditor’s separate
+VLM calls. Fig. A2 shows the loss curve.
+Direct-trace control.
+We also fine-tuned Qwen3.5-9B on
+successful Direct traces generated from 64 uniformly sam-
+pled frames. This control uses the same amount of train-
+ing data as AuditMap trace SFT; Tab. A8 compares the two
+variants.
+Matched evaluation.
+The pretrained Direct and super-
+vised AuditMap comparison excludes the union of missing
+and infrastructure-failed questions, yielding 5,083 VSI and
+2,332 VSI-Bench-Debiased pairs. Both ReVSI arms con-
+tain all 1,093 questions. Their shared parser extracts the ex-
+plicit final answer or, when absent, a terminal choice letter
+or numerical answer; it never searches reasoning for a favor-
+able answer. The pretrained 9B AuditMap row in the main
+table uses all 2,362 VSI-Bench-Debiased questions and is
+reported separately from this matched comparison.
+Table A8. Qwen3.5-9B trained on equal amounts of successful Di-
+rect or AuditMap traces. Scores (%) use task-macro averaging on
+VSI-Bench-Debiased and question averaging on MindCube-Tiny.
+The AuditMap row uses 2,332 and 1,050 questions, respectively.
+Variant
+VSI-Bench-
+Debiased
+MindCube-Tiny
+Direct (64 frames) + SFT
+55.2
+49.8
+AuditMap + SFT
+62.7
+66.3
+25k
+50k
+100k
+200k
+500k
+Mean cumulative tokens per question
+55
+60
+65
+70
+Avg. (%)
+K=1
+K=2
+K=4
+K=8
+56.7
+66.4
+68.6
+Direct@K (majority vote)
+AuditMap
+Figure A3. Direct@K on the 989-question ablation subset with
+Qwen3.8-27B. Direct@K samples the 64-frame Direct baseline
+K times and takes a majority vote for multiple-choice questions
+or the median for numerical answers; its cost is K times the mean
+Direct request (27.8k tokens). AuditMap reaches 68.6% at a mean
+of 519k cumulative agent tokens on the same questions.
+C.3. Inference Cost
+Table A9 separates cumulative agent tokens from the fi-
+nal request length. Both include input and output; cumu-
+lative usage includes repeated context and discarded con-
+tinuations, while the auditor’s separate VLM calls are ex-
+cluded. VSI summaries use 5,130 records per 27B arm,
+5,084 Direct and 5,129 supervised 9B records; all ReVSI
+arms use 1,093 records. Usage summaries include every
+available record, whereas paired accuracy uses the matched
+sets defined above. Image eviction runs every two rounds
+and removes four earlier images; the map summary is lim-
+ited to 16,000 characters. Each audited rollout is capped at
+240 tool calls, three hours, and 16 million cumulative to-
+kens. Although tool use increases cumulative token cost,
+the final AuditMap request is shorter than the Direct re-
+quest.
+Figure A3 compares AuditMap with Direct@K,
+which spends additional tokens on repeated Direct samples:
+accuracy rises from 56.7% at K=1 and levels off at 66–
+67% for K ≥5 (139k–222k tokens), below the 68.6% of
+AuditMap in Tab. 4.
+17
+
+
+[PDF page 18]
+Table A9. Mean agent usage per episode. Tokens are in thousands;
+Total sums all calls, and Final counts the last request and response.
+27B is Qwen3.8-27B; 9B is Qwen3.5-9B.
+Protocol
+Calls
+Total (k)
+Final (k)
+VSI-Bench
+27B: Direct
+1.0
+27.3
+27.3
+27B: AuditMap
+27.8
+758
+24.2
+9B: Direct
+1.0
+35.3
+35.3
+9B: AuditMap + SFT
+29.2
+740
+23.4
+ReVSI-Tiny
+27B: Direct
+1.0
+28.1
+28.1
+27B: AuditMap
+30.3
+833
+25.2
+9B: Direct
+1.0
+36.7
+36.7
+9B: AuditMap + SFT
+34.8
+934
+25.2
+C.4. Persistent-map Reuse and Cross-task Evalua-
+tion
+Scene-map reuse.
+We use two disjoint sets of 64 VSI-
+style training scenes, with six questions per scene and no
+overlap with validation or test. The independent condition
+initializes a fresh map; the reuse condition inherits gen-
+eral observations and accepted object records from the pre-
+ceding question.
+Previous questions, answers, question-
+specific audit records, and revision history are excluded.
+Question order is randomized, and both conditions retain
+the same per-rollout tools, audit settings, and budgets. In-
+herited maps reduce measurement clicks by 20–21% across
+the six questions.
+2D feasibility evaluations.
+Video-MME selects one non-
+spatial question per long video with seed 0: 300 videos,
+without subtitles. ChartQA selects 150 human and 150 aug-
+mented test questions with seed 0, covering 280 chart im-
+ages. AuditMap uses named 2D clicks and a persistent map
+of 2D observations, without reconstruction.
+Both meth-
+ods use the same Qwen3.8 service and answer instructions;
+ChartQA’s number-only formatting instruction was adapted
+during a partial pilot on the same subset. Video-MME uses
+exact choice accuracy, and ChartQA uses relaxed accuracy
+with 5% numerical tolerance. Table A10 gives paired dif-
+ferences with 4,000 question-bootstrap samples and seed 0.
+AuditMap also gives moderate yet consistent gains on these
+non-spatial tasks.
+C.5. Ablations
+The ablations use frozen Qwen3.8-27B and a task-stratified
+sample of 989 VSI-Bench-Debiased questions drawn with
+seed 0: 125 for each task except route planning, which uses
+all 114, with relative direction split 42/42/41 across diffi-
+culty levels. Each variant other than the Tool Agent baseline
+Table A10. Paired 2D evaluations on 300 questions per bench-
+mark. Entries give correct-answer counts; grey subscripts give
+95% intervals for the accuracy difference.
+Benchmark
+Direct
+AuditMap
+∆
+Video-MME
+197
+216
++0.06[+0.03, +0.10]
+ChartQA
+251
+275
++0.08[+0.04, +0.11]
+Table A11.
+Overall paired protocol comparison on 986 VSI-
+Bench-Debiased questions with Gemma-4-31B. Avg. averages all
+eight tasks. The first three rows successively remove trace correc-
+tion and re-observation.
+Protocol
+Avg. (%)
+Difference
+AuditMap
+58.7[-0.7, +1.1]
+—
+w/o trace correction
+54.1[-1.5, +1.7]
+-4.6
+w/o re-observation
+52.6[-3.1, +2.1]
+-1.5
+AuditMap w/o map
+53.2[-2.8, +1.8]
+—
+differs from AuditMap only in the components it removes;
+the actor, tools, overview, map format, and request limits
+are otherwise unchanged. Table 4 in the main paper com-
+pares all 989 questions. Table A11 repeats the ablation for
+Gemma-4-31B on the 986 questions with outcomes in all of
+its conditions.
+Auditing, re-observation, and trace correction.
+Table 4
+in the main paper removes components from full AuditMap
+in sequence. Without trace correction, later accepted mea-
+surements are added to the ongoing conversation without
+replacing earlier failed responses or regenerating reason-
+ing. Without re-observation, trace correction is also dis-
+abled, and the auditor still checks requested measurements
+but no longer searches for a better view after a failed check,
+leaving the evidence blank. Without auditing, the protocol
+reduces to the Tool Agent. The main paper reports averages
+of 68.6% for full AuditMap, 66.4% without trace correc-
+tion, 62.1% without re-observation, and 59.4% for the Tool
+Agent: trace correction contributes 2.2 percentage points,
+re-observation a further 4.3, and auditing itself 2.7. Keep-
+ing auditing, re-observation, and trace correction but re-
+moving stored object records, memory retrieval, and map
+summaries gives 62.3%, 6.3 points below full AuditMap.
+For Gemma-4-31B (Tab. A11), the variants follow the
+same definitions. Removing trace correction lowers the av-
+erage score by 4.6 percentage points, and additionally re-
+moving re-observation costs a further 1.5. Removing the
+persistent map from full AuditMap lowers the score by 5.5
+points. All averages use the eight-task macro score with
+relative-direction difficulties averaged first.
+18
+
+
+[PDF page 19]
+Absolute-distance check.
+Disabling only the absolute-
+distance check tests the contribution of task-specific dis-
+tance feedback. Table A12 toggles only this check in each
+model variant, retaining all other settings. Each variant uses
+questions present in both of its arms; the summary recom-
+putes the six gains on the common intersection before av-
+eraging, so it need not equal the mean of the rounded row
+differences. The estimator is defined in Sec. B.
+Table A12.
+Absolute-distance check on VSI-Bench-Debiased.
+MRA (%) with all other settings fixed; grey subscripts give paired
+95% intervals for the gain.
+Backbone
+Without
+AuditMap
+Gain
+Qwen3.8-27B
+59.6
+60.6
++0.9[-2.7, +4.7]
+Gemma-4-31B
+41.0
+52.6
++11.5[+7.7, +15.3]
+Qwen3.5-9B
+34.4
+47.4
++13.0[+8.5, +17.3]
++ SFT
+51.1
+57.9
++6.8[+2.8, +11.0]
+GPT-5.6-luna
+45.2
+51.2
++6.0[+2.0, +9.9]
+Claude Opus 5
+61.7
+60.0
+−1.7[-4.8, +1.3]
+Mean over six variants
++6.2[+4.0, +8.3]
+19

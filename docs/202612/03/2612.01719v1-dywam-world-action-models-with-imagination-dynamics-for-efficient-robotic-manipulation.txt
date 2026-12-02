@@ -1,0 +1,4624 @@
+
+[PDF page 1]
+DyWAM: World Action Models with
+Imagination Dynamics for Efficient Robotic Manipulation
+Haotian Zheng1,∗, Evan Zhang1,∗, Haoyuan Chen3, Yue Su4, Weidong Tang1
+Bin Xu5,6, Pengfei Zhou2,5, Zhenglin Wan2, Wei Wang1, Wangbo Zhao1,†
+1The Hong Kong University of Science and Technology, 2National University of Singapore
+3University of Chinese Academy of Sciences, 4MMLab@HKU
+5InfRec, 6The Chinese University of Hong Kong, Shenzhen
+Abstract
+World Action Models (WAMs) have demonstrated strong generalization in robotic manipulation by imag-
+ining how scenes will evolve and using these imagined futures to guide their actions. However, their
+limited inference efficiency has been a barrier to real-world applications. To address this limitation, we
+systematically analyze WAM inference at three levels, the denoising steps, the world and action branches,
+and the world tokens, and find that they contribute unevenly to accurate action generation. This reveals
+substantial imagination redundancy, computation that the action does not need, in the static inference
+paradigm used by standard WAMs. Existing accelerators each reduce the redundancy at only one of these
+levels, with a hand-crafted rule. However, redundancy spans all three levels and varies with the scene.
+We therefore propose the Dynamic World Action Model (DyWAM), which replaces static inference with
+dynamic computation at all three levels, decided hierarchically from the whole step down to single tokens.
+These decisions are learned by lightweight routers trained jointly with the model under a shared objective
+that balances action error and computation cost. Experiments across diverse WAMs and benchmarks
+demonstrate that DyWAM reduces per-episode FLOPs by 3.2–11.1× and is cheaper than all five compared
+accelerators at comparable success. Notably, with OpenWAM on LIBERO, DyWAM uses 11.1× fewer
+FLOPs per episode and has 4.9× lower latency per action chunk than its base model, while maintaining a
+competitive success rate of 98.85%.
+1
+Introduction
+World Action Models (WAMs) [1–7] are robot policies that imagine how the scene will evolve and use this imagination
+to choose their actions, which gives them strong generalization in manipulation. Their computation has two branches, a
+world branch that generates the imagined future frames, usually with a video diffusion model, and an action branch that
+predicts the actions. However, almost all of the computation goes to the world branch, since the future frames contain
+far more tokens than the actions (Appendix B.3). Every time the robot requests its next action chunk [8], i.e., the next
+few actions, it has to wait for imagined frames that it will never execute, which limits the control frequency.
+Judged by the action, much of the computation of a WAM is unnecessary. The computation that the action does not need,
+which we call imagination redundancy, appears at three levels (Appendix B). Along the denoising steps, the flows [9]
+that update the noisy frames and actions barely change, so most steps can reuse the previous flows (step redundancy,
+Figure 1a). Between the branches, the world needs far fewer updates than the action. Computing it only at the first
+step does not increase the action error and uses 8.5× fewer FLOPs (branch redundancy, Figure 1b). Among the world
+∗Equal contribution.
+† Corresponding author.
+1
+arXiv:2612.01719v1  [cs.RO]  1 Dec 2026
+
+
+[PDF page 2]
+2
+4
+6
+8
+10
+Denoising Step
+0.98
+0.99
+1.00
+Cosine Similarity
+(a)
+World Flow
+Action Flow
+10
+5
+1
+Denoising Steps with World Branch
+0
+10
+20
+30
+40
+50
+TFLOPs / Chunk
+33.1
+16.9
+3.9
+8.5×
+Fewer
+(b)
+0.0
+0.5
+1.0
+1.5
+2.0
+Action MSE (×10−2)
+1.74
+1.67
+1.69
+25
+50
+75
+100
+World Computation Kept (%)
+0
+25
+50
+75
+100
+Success Rate (%)
+99.2
+FFN Tokens
+Attention
+25%
+Skipped
+(c)
++Skip Token
++Skip Branch
++Skip Step
+Dense
+(d)
+50
+100
+200
+500
+1000
+TFLOPs / Episode
+30
+50
+70
+90
+5.2×
+OpenWAM × RoboTwin
+9.9×
+OpenWAM × RoboCasa365
+3.4×
+Cosmos Policy × RoboCasa
+Base Model
+DyWAM
+96
+98
+100
+11.1×
+OpenWAM × LIBERO
+3.2×
+Cosmos Policy ×
+LIBERO
+10.9×
+FastWAM-Joint ×
+LIBERO
+(e)
+Success Rate (%)
+Figure 1: Imagination redundancy of OpenWAM [5] on LIBERO (a–c), its dependence on the task (d), and
+DyWAM across WAMs (e). (a) Cosine similarity of the flows predicted at adjacent denoising steps, indicating the
+potential for skipping steps to reduce step-level redundancy. (b) FLOPs (bars) and action error (line) when the world
+branch is computed at fewer denoising steps, demonstrating branch-level redundancy. (c) Success rate when only part of
+the world tokens passes through the FFN or part of the key blocks through attention, showing token-level redundancy. (d)
+Success and failure across four tasks as step skipping, branch skipping, and token skipping are introduced sequentially,
+showing that redundancy varies across scenes. (e) Comparison of three WAMs with and without the proposed DyWAM
+approach across four benchmarks, with FLOPs reductions highlighted in red.
+tokens, 25% can be skipped without lowering the success rate (token redundancy, Figure 1c). Imagination redundancy is
+therefore the natural target for accelerating WAMs.
+Existing accelerators remove only part of this redundancy. Some methods cut the cost of the denoising steps. Fast
+samplers [10, 11] and distillation [12–14] run fewer steps. Feature caching [15, 16] and C3ache [17] reuse the results of
+earlier steps or action chunks. Other methods compute fewer tokens by merging [18], caching [19] or selecting [20]
+them, and Fast-WAM [21] removes the imagination at test time. Each of them removes the redundancy at a single
+level with a hand-crafted rule or threshold. However, the redundancy spans all three levels, and the skips that one task
+tolerates can make another fail (Figure 1d). Exploiting it is thus a dynamic problem across the levels, which have to be
+optimized jointly.
+To tackle this problem, we propose the Dynamic World Action Model (DyWAM), which addresses this problem with
+dynamic computation [22, 23] that is optimized jointly across the step, branch and token levels (Figure 2). DyWAM
+decides its computation hierarchically, from the whole step down to single tokens. Step-wise Dynamic Skipping (SDS)
+skips the computation of whole steps, Branch-wise Dynamic Skipping (BDS) skips the world branch at the steps
+that are computed, and Token-wise Dynamic Skipping (TDS) skips part of the tokens of the remaining world branch
+(Sections 3.2 to 3.4). Four lightweight routers, i.e., the step, branch, attention and FFN routers, learn these decisions
+from the input. They are trained together with LoRA adapters [24] on the model to trade error against FLOPs, so the
+model adapts to the savings that the routers choose (Section 3.5).
+Our contributions are:
+• We identify imagination redundancy, the computation that the action of a WAM does not need, and show that it
+appears at the step, branch and token levels.
+• We propose DyWAM, which decides its computation hierarchically across the three levels and learns by itself
+which computation to skip, under one trade-off between action error and FLOPs.
+• Across three WAMs and four benchmarks, DyWAM reduces the FLOPs per episode by 3.2–11.1× and the latency
+per action chunk by 1.5–5.0×, and is cheaper than all five compared accelerators at comparable success.
+2
+
+
+[PDF page 3]
+(, )
+BDS with cached
+QKV
+World Branch
+Token
+Dynamic 
+FFN
+QKV
+Full FFN
+Cross
+Attn
+Action Branch
+Cross
+Attn
+SDS with cached (v*−1
+
+, v*−1
+
+)
+Joint Attn
+(a) DyWAM model architecture
+(b) TDS (sparse world attn and token dynamic FFN) in world branch
+W
+A
+W
+Sparse
+World 
+Attn
+× 
+× 
+FFN
+Skip?
+Step Router 
+RStep
+True
+False
+False
+True
+Branch Router RBranch
+gather
+Mask
+scatter
+FFN skipped
+FFN 
+Router
++Token
+FFN
+'
+Attn 
+Router
++Token
+Attn
+Q
+K
+v*
+
+v*
+
+TDS
+&
+Skip?
+A
+Figure 2: Overview of DyWAM. (a) At each denoising step, the step router RStep and the branch router RBranch decide
+whether DyWAM skips the whole step (SDS, Section 3.2), skips only the world branch (BDS, Section 3.3), or computes
+both branches (TDS, Section 3.4). (b) Under TDS, the attention router RAttn
+Token selects the key blocks that each query
+block attends to, and the FFN router RFFN
+Token selects the world tokens that pass through the FFN. The routers are trained
+with the model (Section 3.5).
+2
+Related Work
+World Action Models.
+WAMs build robot policies on video generation [25]. Early works generate a future video
+and then infer the actions from it [26], or predict future frames together with actions [27–29]. Recent WAMs adapt
+large pre-trained video diffusion models into policies [1, 4, 30–33], model video and actions causally [3, 6, 7], unify
+latent actions with world modeling [2], or study the design space of WAM pre-training [5]. These works improve the
+capability of WAMs, and DyWAM is complementary to them. Specifically, it reduces the inference cost of a pre-trained
+WAM by making its computation dynamic.
+Efficient WAMs and Robot Policies.
+WAMs and other robot policies are accelerated at the same three levels.
+Distillation [14, 34] reduces the denoising steps, caches [4, 5, 17, 35] reuse the results of earlier steps or chunks, partial
+denoising [3, 36] and Fast-WAM [21] cut the imagination, and token selection, caching and pruning [20, 37–39] cut the
+world or visual tokens. Many of these techniques build on the acceleration of image and video diffusion, such as feature
+caching [15, 16, 40], token merging [18] and sparse attention [41, 42]. Each of these methods cuts the computation at a
+single level via hand-crafted rules, whereas DyWAM decides it at all three levels hierarchically.
+Dynamic Neural Networks.
+Dynamic networks adapt their computation to the input [22, 43]. Early-exit models stop
+at intermediate layers [44, 45], and DeeR-VLA [46] brings early exit to robot policies. SkipNet [47] skips layers for
+each input, Mixture-of-Depths [48] routes tokens around transformer blocks, and DynamicViT [49], A-ViT [50] and
+AdaViT [51] drop or halt tokens in vision transformers. DyDiT [23] further makes diffusion transformers dynamic along
+the timesteps and spatial tokens while preserving the image quality. However, a WAM only needs its executed actions to
+be accurate, so DyWAM balances action accuracy against computation cost.
+3
+Dynamic World Action Model
+In this section, we first review the WAM that DyWAM builds on in Section 3.1. We then present the three levels of
+dynamic skipping in Sections 3.2 to 3.4. Finally, we describe how the routers are trained with the model in Section 3.5.
+3.1
+Preliminary
+A standard WAM policy takes the current observation ot, i.e., camera images, proprioception and a language instruction.
+Then, it generates an action chunk a together with future visual latents z. The robot executes the chunk before the next
+chunk is generated. The computation on the Nw tokens of z forms the world branch, and the computation on the Na
+action tokens the action branch. The two branches have separate or shared weights [1, 5] and exchange information
+3
+
+
+[PDF page 4]
+through joint attention in each of the L layers. At denoising step k, the network predicts the flow of each branch1,
+(vw
+k , va
+k) = fθ(zk, ak, k; ot),
+(1)
+and the sampler advances both states [9],
+zk+1 = zk + ∆kvw
+k ,
+ak+1 = ak + ∆kva
+k,
+(2)
+for k = 1, . . . , K. A static WAM evaluates fθ in full at every step, so a chunk costs K(Cw + Ca), where Cw and Ca
+are the costs of the world and action branches.
+DyWAM makes this computation dynamic at the three levels of imagination redundancy: the denoising steps, the
+two branches and the world tokens. The levels form a hierarchy, in which each level acts only where the level above
+computes (Figure 2a). At the first level, Step-wise Dynamic Skipping (SDS) decides whether to skip a whole denoising
+step, with the step router RStep. At the second level, for a computed step, Branch-wise Dynamic Skipping (BDS)
+decides whether to skip the world branch and compute only the action branch, with the branch router RBranch. At the
+third level, for a computed world branch, Token-wise Dynamic Skipping (TDS) skips the less relevant key blocks in its
+attention and part of its tokens in the FFN, with the attention router RAttn
+Token and the FFN router RFFN
+Token.
+3.2
+Step-wise Dynamic Skipping
+SDS targets step redundancy: it decides whether a denoising step needs to be computed. The flows predicted at adjacent
+steps are often highly similar (Figure 1a), so computing such a step again changes little. Therefore, SDS skips it and
+keeps the flows of the previous step.
+At a skipped step k, the flows of the previous step are used again,
+(vw
+k , va
+k) = (vw
+k−1, va
+k−1).
+(3)
+The sampler still applies these flows in Equation (2), so a skipped step costs no network computation. SDS skips step k
+if sk = 1,
+sk = 1[δk > τ],
+(4)
+where δk is the cosine similarity between the two most recently computed world flows. τ is the threshold of the similarity,
+which is learned by the step router RStep. A lower threshold τ skips more steps.
+3.3
+Branch-wise Dynamic Skipping
+BDS targets branch redundancy: at a computed step, it decides whether the world branch needs to be computed. The
+action rarely needs a fresh imagination at every step, for example, computing the world branch only at the early step
+barely changes the action error (Figure 1b). BDS therefore skips the world branch at some computed steps and computes
+only the action branch.
+At such a step k, the world flow of the previous step is kept, and only the action branch is evaluated, i.e.,
+va
+k = f a
+θ (ak, k; Kw, Vw, ot),
+vw
+k = vw
+k−1.
+(5)
+In every layer, the action queries attend to the world keys and values Kw, Vw. These are cached at the last step that
+computed the world branch. In this case, the action can still be conditioned on the imagined future, while the step costs
+only Ca ≪Cw.
+The branch router RBranch chooses a world mask b = (b1, . . . , bK) ∈{0, 1}K. BDS skips the world branch at step k if
+(1 −sk) bk = 1,
+(6)
+i.e., if step k is not skipped by SDS and bk = 1.
+1For samplers not based on flow matching, such as the EDM-style sampler of Cosmos Policy [1], vk denotes the network output at step k, and
+Lflow (Section 3.5) its native denoising loss.
+4
+
+
+[PDF page 5]
+3.4
+Token-wise Dynamic Skipping
+TDS targets token redundancy: when the world branch is computed, it decides which parts of the world computation to
+skip. Many world tokens and key blocks contribute little. For instance, when part of them skip the FFN or attention, the
+success rate stays close to that of the full model (Figure 1c). TDS therefore skips computation in the two dominant costs
+of the world branch, attention and FFN.
+Sparse World Attention.
+We split the world tokens into blocks. Each query block i attends to a fine subset Si of key
+blocks and to a coarse summary of all blocks,
+Si = topr
+¯q⊤
+i ¯kj
+	
+j,
+oi = Attn
+Qi, KSi, VSi
+
++ γi Attn
+¯qi, ¯K, ¯V
+
+,
+(7)
+where bars denote average pooling over a block, and topr keeps the fraction r of blocks with the highest scores. The
+attention router RAttn
+Token makes this selection, choosing the compression ratio r. Additionally, the learned scale γi is a
+linear layer followed by tanh on ¯qi.
+Token Dynamic FFN.
+In each layer l, the FFN router RFFN
+Token scores every world token from its hidden state xi with a
+function gl. Only the tokens with a positive score pass through the FFN,
+yi = xi + ml,i FFNl(xi),
+ml,i = 1[gl(xi) > 0],
+(8)
+where ml,i is the token mask. A skipped token thus costs no FFN computation.
+3.5
+Learning with Routers
+Starting from a pre-trained WAM, we freeze the backbone and train the four routers together with the model. For the
+routers, which determine both the action quality and the generation cost, we train them to trade the action error against
+the FLOPs during generation. For the model, which determines the output of the WAM, we train it to stay accurate
+under the computation that the routers select.
+Routers.
+The four routers decide the computation of a chunk level by level, delivering the decision ω = (τ, b, r, m).
+The step, branch and attention routers decide from a feature ϕ(ot) of the camera image, the robot state and the instruction.
+The FFN router decides last, per token, inside the world branch. Specifically, the joint decision of the four routers is
+given by
+pψ(ω | ot) = RStep(τ | ot) RBranch(b | τ, ot)·
+RAttn
+Token(r | τ, b, ot) RFFN
+Token(m | τ, b, r, ot),
+(9)
+where ψ denotes the parameters of all four routers. Each choice is conditioned on the preceding ones, since it only acts
+where they compute: b at the steps that SDS does not skip, and r and m only where the world branch is computed.
+Cost.
+Together, the decision ω sets the executed transformer FLOPs of step k,
+Ck =
+
+
+
+
+
+0
+if sk = 1
+(SDS),
+Ca
+else if bk = 1
+(BDS),
+Ca + Cw(r, m)
+otherwise
+(TDS),
+(10)
+where sk is the skip indicator of Equation (4), b is the world mask of Equation (6), and Cw(r, m) is the cost of the
+world branch after skipping, set by the attention ratio r and the token masks m of all layers. Generating one chunk thus
+costs C(ot, ω) = PK
+k=1 Ck.
+5
+
+
+[PDF page 6]
+Algorithm 1 DyWAM training step
+Require: observations {ot} with expert actions, price λ
+1: for each ot do
+2:
+Sample an allocation ξ ∼pψ(· | ot)
+3:
+Generate the chunk under ξ, compute L (Equation (11))
+4:
+Predict the flows of the noised expert trajectory under ξ, compute Lflow (Equation (14))
+5: end for
+6: Update the routers and the model with AdamW (Section 3.5)
+Objective.
+The routers are trained on one loss,
+L(ot, ω) = D(ot, ω)
+Dnorm
++ λ C(ot, ω)
+Cnorm
+,
+(11)
+where
+D(ot, ω) = 1
+n
+n
+X
+j=1
+
+
+ˆaj −a⋆
+j
+
+
+2
+(12)
+is the action deviation of the n executed actions ˆaj from the expert actions a⋆
+j, Dnorm and Cnorm are fixed normalizers
+from the training set, and the single price λ sets the trade-off.
+Optimization.
+We optimize each router according to how it decides, since the decisions are discrete and D is measured
+only after all K steps. The step, branch and attention routers choose the allocation ξ = (τ, b, r) once per chunk. During
+training, ξ is sampled from pψ, and the three routers are updated with the score-function estimator [52],
+∇ψE[L] = Eξ∼pψ
+
+L(ot, ω) ∇ψ log pψ(ξ | ot)
+
+,
+(13)
+where log pψ(ξ | ot) sums the log-probabilities of the three routers. Each of them thus learns from the action deviation
+of the full generation, and at inference takes the most probable allocation once per chunk.
+The FFN router, in contrast, makes thousands of token decisions in every world forward, which a single D per chunk
+cannot credit. We therefore train it with the flow-matching loss of the same forward pass [9], which reflects each mask
+directly,
+Lflow =
+
+
+vw −uw
+
+2 +
+
+
+va −ua
+
+2,
+(14)
+where v and u are the outputs and expert targets of the two branches. For the FFN router, Lflow/Lnorm thus re-
+places D/Dnorm in L, with a fixed normalizer Lnorm, and its gradient reaches the masks through a straight-through
+estimator [53].
+Model Adaptation.
+The model is adapted to the skipped computation with LoRA. Skipping changes the inputs of the
+remaining computation. For example, the action branch attends to cached world keys and values, the world attention sees
+only the kept key blocks, and the skipped tokens bypass the FFN. We thus add LoRA adapters ∆θ [24] to the attention
+and FFN layers of both branches. We train them on Lflow under the selected computation decisions. After training, ∆θ
+is merged into the backbone, so the model stays accurate under the selected computation at no extra inference cost. The
+routers and the model are updated together at every training step (Algorithm 1).
+4
+Experiments
+4.1
+Setup
+Benchmarks.
+We evaluate DyWAM on four benchmarks covering both single-arm and dual-arm manipulation.
+LIBERO [54] has four suites of ten single-arm tasks that vary the spatial layout, the objects, the goal and the horizon.
+RoboTwin 2.0 [55] has 50 dual-arm tasks, which we test in clean and domain-randomized scenes. RoboCasa365 [56]
+and RoboCasa [57] are kitchen benchmarks, evaluated on their standard sets of 50 target tasks and 24 tasks.
+6
+
+
+[PDF page 7]
+OpenWAM [5]
+Cosmos Policy [1]
+FastWAM-Joint [21]
+LIBERO
+RoboTwin
+RoboCasa365
+LIBERO
+RoboCasa
+LIBERO
+Method
+SR↑
+TF↓
+SR↑
+TF↓
+SR↑
+TF↓
+SR↑
+TF↓
+SR↑
+TF↓
+SR↑
+TF↓
+Base
+99.25
+512.4
+93.98
+248.0
+35.00
+1690.6
+97.90
+343.2
+64.50
+1012.1
+98.90
+458.2
+Official cache [5]
+99.25
+204.0
+92.31
+103.3
+34.60
+693.1
+–
+–
+–
+–
+–
+–
+TeaCache [16]
+99.00
+154.6
+92.64
+75.8
+34.40
+636.5
+96.90
+137.7
+63.75
+409.2
+98.00
+95.4
+ToCa [19]
+99.25
+273.5
+93.98
+135.4
+33.20
+1451.9
+97.80
+255.2
+63.75
+694.5
+98.65
+259.4
+C3ache [17]
+98.65
+175.6
+77.59
+122.4
+24.40
+1681.6
+97.70
+277.1
+64.58
+816.9
+97.10
+404.7
+Sparse-WAM [20]
+97.30
+333.0
+87.63
+172.6
+21.90
+1504.7
+97.50
+309.8
+63.75
+912.7
+95.70
+321.2
+VLA-Cache [38]
+99.05
+498.9
+91.97
+255.0
+35.40
+1660.8
+97.25
+329.2
+59.17
+1019.6
+97.05
+462.9
+DyWAM (ours)
+98.85
+46.1
+93.65
+47.9
+31.60
+171.1
+96.65
+107.2
+62.50
+299.8
+98.00
+41.9
+vs. Base
+−0.40 ↓11.1× −0.33 ↓5.2× −3.40
+↓9.9×
+−1.25 ↓3.2× −2.00
+↓3.4×
+−0.90
+↓10.9×
+Table 1: Comparison with baselines across three WAMs and four benchmarks. DyWAM uses the fewest FLOPs
+per episode among the accelerated methods reported in each setting. SR denotes task success rate (%) and TF denotes
+Transformer TFLOPs per episode. Bold and underlined entries indicate the best and second-best results, respectively,
+among accelerated methods.
+Backbones.
+We apply DyWAM to three WAMs. OpenWAM [5] denoises world and action tokens jointly with flow
+matching. Cosmos Policy [1] denoises images, actions and proprioception as latent frames of one video. FastWAM-
+Joint [21] denoises video and actions jointly. Each keeps its released checkpoint, sampler and evaluation protocol. Base
+denotes each WAM without acceleration.
+Baselines.
+We compare with acceleration methods that cache denoising steps (TeaCache [16]), cache features
+(ToCa [19], C3ache [17]) or reduce tokens (Sparse-WAM [20], VLA-Cache [38]), on the same checkpoints (Ap-
+pendix H.6). For OpenWAM, we also compare with its official cache [5], which skips a denoising step and reuses
+the previous flows. On FastWAM-Joint, we also compare with the Fast-WAM variant that acts without imagining the
+future [21].
+Implementation.
+DyWAM trains the four routers and rank-16 LoRA adapters with AdamW on windows of the
+training demonstrations, for 128 updates at batch size 4 (1,024 on RoboCasa365 and for Cosmos Policy). In every
+setting, λ is selected on a validation set (Appendix H.5). Appendix H gives the allocations and hyperparameters.
+Metrics.
+We report the success rate (SR) and the transformer FLOPs per episode, which count both branches and the
+routers and exclude the VAE and the text encoder (Appendix H.3). DyWAM computes the text keys and values once per
+episode, so we charge them once per episode for every method. Latency is the wall-clock time per action chunk on one
+A100 at batch size 1 (Appendix F.4).
+4.2
+Main Results
+Comparison with Baselines.
+DyWAM achieves a favorable trade-off between task success and inference cost,
+using substantially fewer FLOPs per episode than other acceleration baselines with comparable success rates (Table 1
+and Figure 3).
+On LIBERO with OpenWAM, DyWAM achieves 98.85% success, compared with 99.25% for the official cache. The
+official cache uses 4.4× as many FLOPs as DyWAM, and dense inference uses 11.1× as many. TeaCache, the lowest-cost
+baseline in this setting, achieves 99.00% success but requires 3.4× as many FLOPs as DyWAM.
+On RoboTwin with OpenWAM, DyWAM uses fewer FLOPs than C3ache and achieves a higher success rate (93.65%
+vs. 77.59%). VLA-Cache achieves 91.97% success but uses 5.3× as many FLOPs as DyWAM. On LIBERO with
+FastWAM-Joint, the action-only Fast-WAM variant uses 8.8 fewer TFLOPs per episode than DyWAM, but its success
+rate is 1.15 percentage points lower (Figure 3) and the action-only variant is specific to that backbone.
+7
+
+
+[PDF page 8]
+0
+200
+400
+600
+TFLOPs / Episode
+97
+98
+99
+Success (%)
+Better
+Official
+cache
+TeaCache
+ToCa
+C3ache
+Sparse-WAM
+VLA-Cache
+DyWAM
+OpenWAM × LIBERO
+0
+100
+200
+300
+TFLOPs / Episode
+75
+80
+85
+90
+95
+Better
+Official
+cache
+TeaCache
+ToCa
+C3ache
+Sparse-WAM
+VLA-Cache
+DyWAM
+OpenWAM × RoboTwin
+0
+100
+200
+300
+400
+TFLOPs / Episode
+96
+97
+98
+Better
+TeaCache
+ToCa
+C3ache
+Sparse-WAM
+VLA-Cache
+DyWAM
+Cosmos Policy × LIBERO
+0
+200
+400
+600
+TFLOPs / Episode
+96
+97
+98
+99
+Better
+TeaCache
+ToCa
+C3ache
+Sparse-WAM
+VLA-Cache
+Fast-WAM
+(no video)
+DyWAM
+FastWAM-Joint × LIBERO
+Figure 3: Task success versus cost. The panels plot task success rate against TFLOPs per episode (left to right):
+OpenWAM on LIBERO, OpenWAM on RoboTwin, Cosmos Policy on LIBERO, and FastWAM-Joint on LIBERO. Gray
+marks the official cache of OpenWAM and the action-only Fast-WAM.
+Generality across WAMs and Benchmarks.
+DyWAM reduces inference cost across diverse WAM architectures and
+manipulation benchmarks. In the evaluated settings, FLOPs per episode fall by factors of 3.2–11.1, with task success
+changing by −3.40 to −0.33 percentage points (Table 1 and Figure 1e). These results suggest that the learned routing in
+DyWAM can be integrated into pretrained WAMs to exploit computational redundancy shared across architectures.
+Dynamic Computation.
+DyWAM achieves this efficiency with dynamic routing. Its routers learn to allocate computa-
+tion across three levels by trading action error against FLOPs. The resulting allocation changes both across the chunks
+and within a chunk.
+Across chunks, the amount of computation varies over the course of tasks. In the laptop-opening replay, the chunks for
+grasping and then lifting the lid cost 11.6 TFLOPs and 2.9 TFLOPs, respectively (Figure 4). The harder manipulation
+tasks require more computation. On RoboTwin, DyWAM switches compute allocations within 55% of testsets. Based
+on our observation, it tends to update the world prediction more often at the episode start.
+Within a chunk, the FFN router tends to allocate more computation to regions that change by the next observation, like
+the areas around the moving arms (Figure 5). Across the LIBERO and RoboTwin replays, the regions where the FFN
+router computes more are consistently those that change more by the next observation (Appendix D.4).
+Inference Latency.
+The FLOP savings of DyWAM also lead to faster inference. Across the evaluated settings,
+DyWAM reduces median latency per action chunk by factors of 1.5–5.0 relative to the unaccelerated backbones (Table 2).
+On LIBERO, the median latency of OpenWAM drops from 788.1 ms to 159.6 ms (4.9×).
+Backbone
+Benchmark
+Base (ms)
+DyWAM (ms)
+Speedup
+OpenWAM
+LIBERO
+788.1
+159.6
+4.9×
+RoboTwin 2.0
+810.1
+287.9
+2.8×
+RoboCasa365
+788.2
+158.0
+5.0×
+Cosmos Policy
+LIBERO
+433.9
+282.5
+1.5×
+RoboCasa
+479.1
+315.6
+1.5×
+FastWAM-Joint
+LIBERO
+743.2
+258.4
+2.9×
+Table 2: Inference latency per action chunk. Median wall-clock latency (ms) is measured in eager PyTorch.
+8
+
+
+[PDF page 9]
+A: Grasping the lid
+11.6 TF
+B: Lifting the lid
+2.9 TF
+0
+8
+16
+TF
+A
+B
+1
+2
+3
+4
+5
+SDS
+BDS
+TDS (Attention)
+TDS (FFN)
+A: Emptying the bin
+9.7 TF
+B: Bin released
+3.3 TF
+A
+B
+1
+2
+3
+4
+5
+6
+7
+8
+9
+A: Holding the block
+9.7 TF
+B: Block placed
+3.3 TF
+A
+B
+1
+2
+3
+4
+5
+6
+7
+8
+9
+0
+50
+100
+Skipped (%)
+Open Laptop
+Dump Bin Bigbin
+Handover Block
+Chunk
+Figure 4: Compute allocation across action chunks in DyWAM. Each group demonstrates on RoboTwin testset
+with OpenWAM, and each column represents an action chunk. The images show the observations for the chunks with
+the highest (A) and lowest (B) FLOPs. The bars show TFLOPs per chunk, and the dashed line marks the mean for
+OpenWAM with its official cache. Darker heatmap cells indicate larger skipped fractions for the corresponding skipping
+levels.
+LIBERO-Long
+RoboTwin
+Chunk 1: Free Motion, 3.0 TF
+Chunk 6: Approach, 3.0 TF
+Chunk 7: Grasp, 2.9 TF
+Chunk 12: Free Motion, 2.9 TF
+Chunk 14: Place, 3.0 TF
+Chunk 21: Grasp, 2.9 TF
+Chunk 1: Start, 11.4 TF
+Chunk 3: Grasp, 5.7 TF
+Chunk 4: Move, 11.6 TF
+Chunk 5: Place, 5.8 TF
+Chunk 7: Approach, 11.3 TF
+Chunk 10: Stack, 5.8 TF
+Less
+More
+FFN Computation vs. Episode Mean
+Figure 5: Spatial allocation of TDS in DyWAM. Each row shows six action chunks from one episode (LIBERO-Long
+on top and RoboTwin below). Red and blue indicate where world tokens pass through the FFN in more and fewer layers,
+respectively, than the episode average at that location. Black boxes mark the cells with the largest RGB changes between
+the current and next observations in the third-person view (LIBERO-Long) or the head-camera view (RoboTwin).
+4.3
+Ablation Study
+Contribution of Each Level.
+On LIBERO with OpenWAM, all three skipping levels contribute to the reduction in
+FLOPs per episode (Table 3a). Without BDS, the world branch runs at every executed denoising step, nearly doubling
+the per-episode cost. FLOPs per episode rise by 22% when SDS is disabled and by 15% when TDS is disabled. On the
+other WAMs, these levels also consistently reduce FLOPs per chunk (Appendix G.2).
+Importance of Learned Token Selection.
+Learned token selection improves task success at comparable FLOPs per
+action chunk (Table 3b). With roughly 64% of the world tokens processed by the FFN, the learned router achieves
+97.45% success, compared with 95.20% for fixed positions, 90.65% for random selection, and 80.15% for whole-layer
+9
+
+
+[PDF page 10]
+Setting
+SR (%)
+TF/ep.
+TF/chunk
+DyWAM (λ=3)
+98.85
+46.1
+2.89
+(a) Levels disabled at inference
+w/o SDS (no step skipping)
+99.05
+56.2
+3.53
+w/o BDS (world every step)
+98.90
+89.1
+5.65
+w/o TDS (no token skipping)
+98.75
+53.1
+3.40
+(b) Token selection, 64% kept
+learned FFN router
+97.45
+46.0
+2.71
+random
+90.65
+57.8
+2.69
+fixed positions
+95.20
+49.1
+2.71
+layer skip
+80.15
+67.6
+2.69
+(c) Training
+w/o LoRA
+98.15
+47.9
+2.85
+staged (model, then routers)
+98.55
+49.8
+3.04
+Table 3: Ablation study on LIBERO. The table compares (a) skipping levels disabled at inference, (b) FFN token
+selection at comparable compute budgets, and (c) training variants. In (b), fixed-position selection and whole-layer
+skipping retain the step, branch, and attention routers.
+45
+55
+64
+73
+World Tokens Kept in the FFN (%)
+0
+25
+50
+75
+100
+Success (%)
++76.5
++41.5
+Learned FFN Router
+Random Tokens
+Trained Weights
+Frozen OpenWAM
+Figure 6: The advantage of learned token selection
+grows as the FFN budget shrinks. The curves show
+task success on LIBERO under the most frequently used
+allocation. At each layer, the FFN processes k of the 360
+world tokens.
+0
+1
+3
+6
+10
+30
+λ
+0.1
+0.2
+FLOPs (× Base)
+OpenWAM × LIBERO
+97.5
+98.5
+99.5
+96.0
+93.5
+28.5
+1
+3
+10
+λ
+0.08
+0.09
+0.10
+FastWAM-Joint × LIBERO
+98.3
+100
+90.8
+Per Episode (Labels: Success, %)
+Per Chunk
+Selected
+Figure 7: Per-chunk and per-episode FLOPs across dif-
+ferent λ. Each curve is normalized by the corresponding
+FLOP count of the base. Gray shading marks the λ used
+for the results in Table 1.
+skipping. On LIBERO, the success gap between learned and random selection widens as fewer tokens are kept (Figure 6).
+At a 55% keep rate, success is 96.5% with the learned router and 55.0% with random selection. The same trend holds
+with frozen OpenWAM weights.
+Training Design.
+The training design in Section 3.5 yields the lowest FLOPs per episode among the tested variants
+at comparable task success (Table 3c). Training without LoRA lowers success to 98.15%. Together with the frozen-
+backbone comparison, this result suggests that LoRA helps the routers learn during training. Training LoRA and the
+FFN router before the remaining routers also lowers success and increases FLOPs per episode by 8%.
+Sensitivity to the Compute Price.
+Increasing the compute price λ lowers FLOPs per action chunk, while a large
+λ can make the policy generate more chunks per episode. This trade-off can favor an intermediate λ for minimizing
+FLOPs per episode (Figure 7). On LIBERO with OpenWAM, λ=3 gives the lowest observed episode cost. Increasing λ
+to 30 raises the mean chunk count from 15.3 to 50.9 and more than doubles FLOPs per episode.
+10
+
+
+[PDF page 11]
+5
+Conclusion
+We presented DyWAM, a world action model that skips imagination redundancy by learning which computation its
+actions need. It has three properties. Dynamic. DyWAM decides its computation hierarchically and adaptively. Its
+routers learn these decisions from the real-time input, so the computation changes over an episode and concentrates on
+the most dynamic scene parts. Efficient. The routers and the model are trained together to trade action error against
+FLOPs. DyWAM therefore uses the fewest FLOPs among the compared accelerators at comparable success, and it
+also substantially lowers latency. Generalizable. The same routers and training objective apply to three WAMs with
+different architectures and to four benchmarks.
+Limitations and Future Work.
+DyWAM starts from pretrained WAMs. It fine-tunes lightweight routers and LoRAs
+on backbones that were pretrained for dense computation. These backbones never see skipped steps, branches or tokens
+during pretraining. Their representations are built for dense computation, which may limit dynamic robot decision. We
+see DyWAM as a first step towards WAMs that autonomously decide their own computation. A natural next step is to
+pretrain dynamic WAM foundation models that learn when, where and what to imagine, scaling imagination to more
+capable robots at the control frequency that real-world manipulation requires.
+11
+
+
+[PDF page 12]
+References
+[1] Moo Jin Kim, Yihuai Gao, Tsung-Yi Lin, et al. Cosmos Policy: Fine-tuning video models for visuomotor control and planning.
+arXiv preprint arXiv:2601.16163, 2026.
+[2] Hongzhe Bi, Hengkai Tan, Shenghao Xie, et al. Motus: A unified latent action world model. arXiv preprint arXiv:2512.13030,
+2025.
+[3] Lin Li, Qihang Zhang, Yiming Luo, et al. Causal world modeling for robot control. arXiv preprint arXiv:2601.21998, 2026.
+[4] Seonghyeon Ye, Yunhao Ge, Kaiyuan Zheng, et al. World action models are zero-shot policies. arXiv preprint arXiv:2602.15922,
+2026.
+[5] Yuran Wang, Siqiao Huang, Mingleyang Li, et al. OpenWAM: An open, modular exploration towards systematic world-action
+model pretraining. arXiv preprint arXiv:2609.07398, 2026.
+[6] Yue Su, Bokai Lin, Xinkai Wang, Chubin Zhang, Xiangnan Wu, Kuan Zhang, Weiyang Jin, Jiwen Yu, Yiming Li, Cewu Lu,
+Lixin Yang, and Xihui Liu. Can world and action modeling benefit each other under unified causal training? arXiv preprint
+arXiv:2610.21095, 2026.
+[7] Wei Huang, Bohan Zhang, Chenzhi Liu, Isabella Liu, Shuai Yang, Weian Mao, Luozhou Wang, Yicheng Xiao, Weifeng Lin,
+Qixin Hu, Bryan Chu, Sifei Liu, Linxi Fan, Xiaojuan Qi, Song Han, and Yukang Chen. Long-WAM: Scaling the context of
+world-action models. arXiv preprint arXiv:2610.10528, 2026.
+[8] Tony Z. Zhao, Vikash Kumar, Sergey Levine, and Chelsea Finn. Learning fine-grained bimanual manipulation with low-cost
+hardware. In Robotics: Science and Systems (RSS), 2023.
+[9] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching for generative modeling.
+In International Conference on Learning Representations (ICLR), 2023.
+[10] Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising diffusion implicit models. In International Conference on
+Learning Representations (ICLR), 2021.
+[11] Cheng Lu, Yuhao Zhou, Fan Bao, Jianfei Chen, Chongxuan Li, and Jun Zhu. DPM-Solver: A fast ODE solver for diffusion
+probabilistic model sampling in around 10 steps. In Advances in Neural Information Processing Systems (NeurIPS), 2022.
+[12] Tim Salimans and Jonathan Ho. Progressive distillation for fast sampling of diffusion models. In International Conference on
+Learning Representations (ICLR), 2022.
+[13] Yang Song, Prafulla Dhariwal, Mark Chen, and Ilya Sutskever. Consistency models. In International Conference on Machine
+Learning (ICML), 2023.
+[14] Wenxun Dai, Ling-Hao Chen, Jingbo Wang, Jinpeng Liu, Bo Dai, and Yansong Tang. MotionLCM: Real-time controllable
+motion generation via latent consistency model. In European Conference on Computer Vision (ECCV), pages 390–408, 2024.
+[15] Xinyin Ma, Gongfan Fang, and Xinchao Wang. DeepCache: Accelerating diffusion models for free. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), 2024.
+[16] Feng Liu, Shiwei Zhang, Xiaofeng Wang, et al. Timestep embedding tells: It’s time to cache for video diffusion model. In
+IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2025.
+[17] Weisen Zhao, Lam Nguyen, Zhicong Lu, and Yuzhang Shang. C3ache: Accelerating world action models with cross inference
+chunk cache. arXiv preprint arXiv:2606.08962, 2026.
+[18] Daniel Bolya and Judy Hoffman. Token merging for fast stable diffusion. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition Workshops (CVPRW), 2023.
+[19] Chang Zou, Xuyang Liu, Ting Liu, et al. Accelerating diffusion transformers with token-wise feature caching. In International
+Conference on Learning Representations (ICLR), 2025.
+[20] Xinling Xie, Haodong Wang, Jiazhi Mi, et al. Sparse-WAM: Accelerating world action models via action-guided sparse
+imagination. arXiv preprint arXiv:2609.38984, 2026.
+[21] Tianyuan Yuan, Zibin Dong, Yicheng Liu, and Hang Zhao. Fast-WAM: Do world action models need test-time future
+imagination? arXiv preprint arXiv:2603.16666, 2026.
+[22] Yizeng Han, Gao Huang, Shiji Song, Le Yang, Honghui Wang, and Yulin Wang. Dynamic neural networks: A survey. IEEE
+Transactions on Pattern Analysis and Machine Intelligence (TPAMI), 2021.
+12
+
+
+[PDF page 13]
+[23] Wangbo Zhao, Yizeng Han, Jiasheng Tang, Kai Wang, Yibing Song, Gao Huang, Fan Wang, and Yang You. Dynamic diffusion
+transformer. In International Conference on Learning Representations (ICLR), 2025.
+[24] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen. LoRA:
+Low-rank adaptation of large language models. In International Conference on Learning Representations (ICLR), 2022.
+[25] Yuqi Hu, Longguang Wang, Xian Liu, Ling-Hao Chen, Yuwei Guo, Yukai Shi, Ce Liu, Anyi Rao, Zeyu Wang, and Hui Xiong.
+Simulating the real world: A unified survey of multimodal generative models. IEEE Transactions on Pattern Analysis and
+Machine Intelligence (TPAMI), 48(9), 2026.
+[26] Yilun Du, Mengjiao Yang, Bo Dai, et al. Learning universal policies via text-guided video generation. In Advances in Neural
+Information Processing Systems (NeurIPS), 2023.
+[27] Hongtao Wu, Ya Jing, Chilam Cheang, et al. Unleashing large-scale video generative pre-training for visual robot manipulation.
+In International Conference on Learning Representations (ICLR), 2024.
+[28] Chi-Lam Cheang, Guangzeng Chen, Ya Jing, et al. GR-2: A generative video-language-action model with web-scale knowledge
+for robot manipulation. arXiv preprint arXiv:2410.06158, 2024.
+[29] Shuang Li, Yihuai Gao, Dorsa Sadigh, et al. Unified video action model. arXiv preprint arXiv:2503.00200, 2025.
+[30] Chenzhi Liu, Yue Zhang, Jiehong Lin, Jianan Wang, Bo Wang, Zhongrui Wang, and Xiaojuan Qi. MobiAgent: Dual-loop
+recursive policy self-improvement for long-horizon mobile manipulation. In Conference on Robot Learning (CoRL), 2026.
+[31] Chenzhi Liu, Jiehong Lin, Wei Huang, Xuzhao Huang, Haoyuan Li, Yang Zhang, Junchao Huang, Chenyeyang Cai, Bo Wang,
+Kazuhiro Kosuge, Zhongrui Wang, and Xiaojuan Qi. RoboEvo2: Recursive robot self-improvement via harness-policy
+co-evolution. arXiv preprint arXiv:2611.34675, 2026.
+[32] Haoyuan Li, Wei Huang, Jiehong Lin, Shengrong Zhang, Chenzhi Liu, Shengchao Zhou, Hehe Fan, Xiaojuan Qi, and Yi Yang.
+ReFocus: Progress-guided adaptive practice for long-horizon robotic manipulation reinforcement learning. arXiv preprint
+arXiv:2611.32639, 2026.
+[33] Kwunhang Wong, Yang Bai, Qingyang Bao, Liudi Yang, Chenzhi Liu, Jiehong Lin, Wei Huang, Lin Li, Ziyuan Liu, Yujie Yang,
+Gitta Kutyniok, Zhongrui Wang, and Xiaojuan Qi. WISER-RL: A wake-sleep learning mechanism for robot reinforcement
+learning from one demonstration. arXiv preprint arXiv:2611.34043, 2026.
+[34] Arman Akbari, Ci Zhang, Arash Akbari, et al. Flash-WAM: Modality-aware distillation for world action models. arXiv preprint
+arXiv:2606.05254, 2026.
+[35] Kangye Ji, Yuan Meng, Hanyun Cui, Ye Li, Jianbo Zhou, Shengjia Hua, Lei Chen, and Zhi Wang. Block-wise adaptive caching
+for accelerating diffusion policy. In International Conference on Learning Representations (ICLR), 2026.
+[36] Yue Su, Sijin Chen, Haixin Shi, Mingyu Liu, Zhengshen Zhang, Ningyuan Huang, Weiheng Zhong, Zhengbang Zhu, Yuxiao
+Liu, and Xihui Liu. World guidance: World modeling in condition space for action generation. In International Conference on
+Machine Learning (ICML), volume 306 of Proceedings of Machine Learning Research, pages 115917–115933, 2026.
+[37] Weilun Feng, Guoxin Fan, Haotong Qin, et al. WorldCache: Accelerating world models for free via heterogeneous token
+caching. arXiv preprint arXiv:2603.06331, 2026.
+[38] Siyu Xu, Yunke Wang, Chenghao Xia, Dihao Zhu, Tao Huang, and Chang Xu. VLA-Cache: Efficient vision-language-action
+manipulation via adaptive token caching. In Advances in Neural Information Processing Systems (NeurIPS), 2025.
+[39] Hanzhen Wang, Jiaming Xu, Yushun Xiang, Jiayi Pan, Yongkang Zhou, Yong-Lu Li, and Guohao Dai. SpecPrune-VLA:
+Accelerating vision-language-action models via action-aware self-speculative pruning. In International Conference on Machine
+Learning (ICML), 2026.
+[40] Zhengyao Lv, Chenyang Si, Junhao Song, et al. FasterCache: Training-free video diffusion model acceleration with high quality.
+arXiv preprint arXiv:2410.19355, 2024.
+[41] Haocheng Xi, Shuo Yang, Yilong Zhao, et al. Sparse VideoGen: Accelerating video diffusion transformers with spatial-temporal
+sparsity. arXiv preprint arXiv:2502.01776, 2025.
+[42] Xingyang Li, Muyang Li, Tianle Cai, et al. Radial attention: O(n log n) sparse attention with energy decay for long video
+generation. In Advances in Neural Information Processing Systems (NeurIPS), 2025.
+[43] Weidong Tang, Zhiyuan Liang, Xinyan Wan, Chen Zhu, Zhaopan Xu, Pengfei Zhou, Yan Song, Yang You, and Wangbo Zhao.
+Efficient video object segmentation and tracking with recurrent dynamic submodel. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages 20912–20921, 2026.
+13
+
+
+[PDF page 14]
+[44] Surat Teerapittayanon, Bradley McDanel, and H. T. Kung. BranchyNet: Fast inference via early exiting from deep neural
+networks. In International Conference on Pattern Recognition (ICPR), 2016.
+[45] Gao Huang, Danlu Chen, Tianhong Li, Felix Wu, Laurens van der Maaten, and Kilian Q. Weinberger. Multi-scale dense
+networks for resource efficient image classification. In International Conference on Learning Representations (ICLR), 2018.
+[46] Yang Yue, Yulin Wang, Bingyi Kang, et al. DeeR-VLA: Dynamic inference of multimodal large language models for efficient
+robot execution. In Advances in Neural Information Processing Systems (NeurIPS), 2024.
+[47] Xin Wang, Fisher Yu, Zi-Yi Dou, Trevor Darrell, and Joseph E. Gonzalez. SkipNet: Learning dynamic routing in convolutional
+networks. In European Conference on Computer Vision (ECCV), 2018.
+[48] David Raposo, Sam Ritter, Blake Richards, et al. Mixture-of-depths: Dynamically allocating compute in transformer-based
+language models. arXiv preprint arXiv:2404.02258, 2024.
+[49] Yongming Rao, Wenliang Zhao, Benlin Liu, Jiwen Lu, Jie Zhou, and Cho-Jui Hsieh. DynamicViT: Efficient vision transformers
+with dynamic token sparsification. In Advances in Neural Information Processing Systems (NeurIPS), 2021.
+[50] Hongxu Yin, Arash Vahdat, Jose M. Alvarez, Arun Mallya, Jan Kautz, and Pavlo Molchanov. A-ViT: Adaptive tokens for
+efficient vision transformer. In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2022.
+[51] Lingchen Meng, Hengduo Li, Bor-Chun Chen, Shiyi Lan, Zuxuan Wu, Yu-Gang Jiang, and Ser-Nam Lim. AdaViT: Adaptive
+vision transformers for efficient image recognition. In IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), 2022.
+[52] Ronald J. Williams. Simple statistical gradient-following algorithms for connectionist reinforcement learning. Machine
+Learning, 8(3):229–256, 1992.
+[53] Yoshua Bengio, Nicholas Léonard, and Aaron Courville. Estimating or propagating gradients through stochastic neurons for
+conditional computation. arXiv preprint arXiv:1308.3432, 2013.
+[54] Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter Stone. LIBERO: Benchmarking knowledge
+transfer for lifelong robot learning. In Advances in Neural Information Processing Systems (NeurIPS), 2023.
+[55] Tianxing Chen, Zanxin Chen, Baijun Chen, Zijian Cai, Yibin Liu, Zixuan Li, Qiwei Liang, Xianliang Lin, Yiheng Ge, Zhenyu
+Gu, Weiliang Deng, Yubin Guo, Tian Nian, Xuanbing Xie, Qiangyu Chen, Kailun Su, Tianling Xu, Guodong Liu, Mengkang
+Hu, Huan-ang Gao, Kaixuan Wang, Zhixuan Liang, Yusen Qin, Xiaokang Yang, Ping Luo, and Yao Mu. RoboTwin 2.0: A
+scalable data generator and benchmark with strong domain randomization for robust bimanual robotic manipulation. arXiv
+preprint arXiv:2506.18088, 2025.
+[56] Soroush Nasiriany, Sepehr Nasiriany, Abhiram Maddukuri, and Yuke Zhu. RoboCasa365: A large-scale simulation framework
+for training and benchmarking generalist robots. In International Conference on Learning Representations (ICLR), 2026.
+[57] Soroush Nasiriany, Abhiram Maddukuri, Lance Zhang, Adeet Parikh, Aaron Lo, Abhishek Joshi, Ajay Mandlekar, and Yuke
+Zhu. RoboCasa: Large-scale simulation of everyday tasks for generalist robots. In Robotics: Science and Systems (RSS), 2024.
+[58] Pratheba Selvaraju, Tianyu Ding, Tianyi Chen, et al. FORA: Fast-forward caching in diffusion transformer acceleration. arXiv
+preprint arXiv:2407.01425, 2024.
+[59] Pengtao Chen, Mingzhu Shen, Peng Ye, et al. ∆-DiT: A training-free acceleration method tailored for diffusion transformers.
+arXiv preprint arXiv:2406.01125, 2024.
+14
+
+
+[PDF page 15]
+Appendix
+We organize our appendix as follows. Section A evaluates DyWAM on a real robot. Section B asks how much of the
+imagination of a WAM is redundant, at the level of steps, branches and tokens, and whether the redundancy depends
+on the input. Section C analyzes the trade-off between action deviation and computation: how the input-dependent
+allocation helps, how skipped computation reaches the actions and the task value, and why the router gradient is unbiased.
+Section D shows how the computation of DyWAM changes along episodes, across tasks, between consecutive chunks
+and across the scene. Section E shows closed-loop rollouts and the futures that DyWAM imagines. Section F gives
+all test results, Section G further analyses, Section H the details of the method, training, evaluation and baselines, and
+Section I an extended discussion of related work.
+Contents
+A Real-World Experiments
+16
+A.1 Task and Setup . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+A.2
+Does DyWAM Keep Its Gains on a Real Robot? . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+B
+How Redundant Is the Imagination of a WAM?
+18
+B.1
+How Similar Are Adjacent Denoising Steps? . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18
+B.2
+How Much Does Skipping One Step Change the Action?
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18
+B.3
+Does the Action Need a Fresh Imagination? . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18
+B.4
+How Many World Tokens Does the Action Need?
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+19
+B.5
+Imagination Redundancy in Other WAMs
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+19
+B.6
+Training-Free Skips on Four LIBERO Tasks . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+19
+C Theoretical Analysis of Dynamic Computation Allocation
+19
+C.1
+Preliminaries and Setup
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+C.2
+The Action-Deviation–Compute Trade-off . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+C.3
+Value of Dynamic Allocation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+22
+C.4
+Error Propagation from Skipped Computation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+23
+C.5
+Action Deviation as a Surrogate for Task Value . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+24
+C.6
+Unbiased Gradient Estimation for Allocation Routers
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25
+C.7
+Token-Level Approximation in TDS . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+27
+D How Dynamic Is DyWAM?
+29
+D.1
+How Does the Computation Change along an Episode?
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+29
+D.2
+Does the Computation Depend on the Task? . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+29
+D.3
+How Does the Allocation Switch between Chunks?
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+30
+D.4 Which Tokens Does the FFN Router Keep?
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+30
+D.5 Where in the Network Is Computation Skipped? . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+30
+D.6
+Is DyWAM More Dynamic than Other Accelerators?
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+33
+E
+Closed-Loop Rollouts and Imagined Futures
+33
+E.1
+Rollouts on LIBERO and RoboTwin . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+33
+E.2
+DyWAM and the Baselines on the Same Episode . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+33
+E.3
+What Does DyWAM Imagine? . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+33
+F
+Complete Results
+34
+F.1
+LIBERO . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+34
+F.2
+RoboTwin 2.0
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+36
+F.3
+Other Settings
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+36
+F.4
+Latency . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+37
+G Further Analyses
+40
+G.1
+Full Ablation Results . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+40
+G.2
+Levels on the Other WAMs . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+40
+G.3 Token Budget . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+40
+G.4
+Compute Price . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+41
+H Method and Implementation Details
+42
+H.1
+Backbones and Allocations . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+42
+H.2 Training
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+43
+H.3
+FLOPs Accounting . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+44
+H.4
+Evaluation Protocols . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+45
+H.5
+Selection of λ
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+45
+H.6
+Baselines . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+45
+I
+Extended Related Work
+46
+15
+
+
+[PDF page 16]
+A
+Real-World Experiments
+This section takes DyWAM from the simulated benchmarks of Section 4.1 to a real robot. It deploys OpenWAM, its
+official cache and DyWAM on a bimanual ALOHA robot and compares their success and computation.
+A.1
+Task and Setup
+Robot and task.
+The robot has two 6-DoF arms with parallel grippers and three RGB cameras at 640×480: a head
+camera and one camera on each wrist. The task follows the instruction “Pick up the red block and place it in the box.”
+The right arm picks the red block from the table and drops it into a transparent box (Figure S1). A trial succeeds when
+the block lies fully inside the box, and fails when it does not within 120 s.
+Data.
+The training set holds 150 teleoperated demonstrations recorded on the same robot across five scene layouts. A
+held-out set of 60 further demonstrations from these layouts is never used for training. The states, actions and camera
+frames are resampled to the 25 Hz control rate from their recorded timestamps. The state and the action are the 14
+absolute joint positions and gripper openings of the two arms, normalized with statistics of the training demonstrations.
+Base model.
+The base starts from the released RoboTwin checkpoint of OpenWAM and uses its three-camera layout,
+with the head camera as the main view. Only the action encoder, the action decoder and the proprioception encoder are
+re-initialized to match the 14 joint dimensions, and all other weights are kept. A chunk holds 48 actions and the sampler
+uses 10 denoising steps, as in the released model. Fine-tuning follows the official recipe of OpenWAM: AdamW with
+learning rate 10−4, betas (0.9, 0.95) and weight decay 0.01, a cosine schedule with 5% warm-up, equal weights for the
+video and action flow losses, BF16, and a batch of 4 per GPU, with the text encoder and the VAE frozen.
+DyWAM and the official cache.
+DyWAM trains on the deployed base with the recipe of OpenWAM on RoboTwin
+(Section H.2) without changes, i.e., λ = 1, 128 updates with a batch of 4 windows from the training demonstrations and
+rank-16 LoRA. The official cache uses its released setting (Section H.6).
+Evaluation.
+The test set consists of closed-loop trials on the robot, separate from the training and held-out demonstra-
+tions. Each model runs 10 trials in each of two of the layouts, 20 trials per model, and all models are tested on the same
+two layouts. The policy runs synchronously: the robot executes the whole chunk before the next observation. All models
+run on one NVIDIA RTX PRO 6000 Blackwell workstation GPU in BF16. The FLOPs per chunk follow Section H.3
+and are counted for every model on the same held-out windows, one every 25 steps of the held-out demonstrations. The
+latency of a chunk is measured on the robot from the observation to the returned actions, and the first chunk of each
+episode is left out as warm-up.
+A.2
+Does DyWAM Keep Its Gains on a Real Robot?
+DyWAM succeeds in both scene layouts and computes the least. Figure S1 and Table S1 give the results. DyWAM
+succeeds in 65% of the trials, against 45% for the base model and 55% for the official cache, and it leads in each of the
+two layouts. It computes 2.9 TF per chunk, 11.7× less than the base model and 4.7× less than the official cache, and 3.0
+TF per chunk over its trials on the robot. On the robot, it halves the median latency per chunk of the base model, from
+353 to 175 ms (2.0×). The episodes of Figure S1 show DyWAM approaching the block, grasping it and placing it in the
+box, seen from the head and the right-wrist cameras. Figure S2 shows ten further successful episodes of DyWAM across
+both layouts. The gains of DyWAM in simulation therefore carry over to a real robot with a new embodiment, an action
+space of absolute joints and a recipe transferred unchanged from RoboTwin.
+Method
+Scene 1
+Scene 2
+Success (%)
+TF / chunk
+Reduction
+Base
+6/10
+3/10
+45
+33.4
+1.0×
+Official cache [5]
+6/10
+5/10
+55
+13.4
+2.5×
+DyWAM (λ=1)
+7/10
+6/10
+65
+2.9
+11.7×
+Table S1: Real-robot pick task with OpenWAM. Successes per scene layout, success rate over both layouts, and
+FLOPs per chunk.
+16
+
+
+[PDF page 17]
+Scene 1
+Head
+Success
+Scene 1
+Right wrist
+Scene 2
+Head
+Success
+Scene 2
+Right wrist
+Scene 1
+Scene 2
+Overall
+0
+20
+40
+60
+80
+100
+Success Rate (%)
+60
+30
+45
+60
+50
+55
+70
+60
+65
+Base
+Official cache
+DyWAM
+Figure S1: DyWAM on the real-robot pick task. Top: two successful episodes of DyWAM, one per scene layout, seen
+from the head camera and the right-wrist camera, with frames from the start of the motion until the block is in the box.
+Bottom: success rate per scene layout (10 trials each) and over both layouts (20 trials).
+Scene 1, trial 2
+Success
+Scene 1, trial 3
+Success
+Scene 1, trial 5
+Success
+Scene 1, trial 8
+Success
+Scene 1, trial 9
+Success
+Scene 2, trial 1
+Success
+Scene 2, trial 3
+Success
+Scene 2, trial 4
+Success
+Scene 2, trial 7
+Success
+Scene 2, trial 8
+Success
+Figure S2: Further successful episodes of DyWAM on the real-robot pick task. Each group of four frames spans one
+episode, from the start of the motion until the block is in the box.
+17
+
+
+[PDF page 18]
+B
+How Redundant Is the Imagination of a WAM?
+This section gives the full analysis behind Figure 1, which motivates the three levels of DyWAM (Section 3). The step
+and branch analyses run the frozen OpenWAM offline on held-out windows of the LIBERO training demonstrations
+(Section H.2) and compare its actions with the expert actions. The token analysis and the per-task episodes run in closed
+loop.
+2
+4
+6
+8
+10
+Denoising Step
+10
+−3
+10
+−2
+1 − Cosine to Prev. Step
+Cache Threshold
+(a)
+World, All Frames
+World, Future Frames
+Action
+2
+4
+6
+8
+10
+Skipped Denoising Step
+10
+−6
+10
+−5
+10
+−4
+10
+−3
+10
+−2
+Action Change (MSE)
+Error to the Demonstrations
+(b)
+Figure S3: Step redundancy of the frozen OpenWAM. (a) One minus the cosine similarity between the flows predicted
+at adjacent denoising steps. The dotted line marks the threshold of the official cache. (b) Change of the final action
+when one denoising step is skipped. The dashed line marks the error of the full sampler to the expert actions.
+B.1
+How Similar Are Adjacent Denoising Steps?
+The cosine similarity of the flows predicted at adjacent denoising steps falls from 0.99965 (steps 1–2) to 0.99790 (steps
+9–10) for the world flow and from 0.99968 to 0.98173 for the action flow (Figure S3a). The future latent frames alone
+behave like the whole world flow. The action flow changes most at the last steps, where its similarity falls below the
+threshold of the official cache setting (τ=0.99). The world flow, which the cache tests, stays above it.
+B.2
+How Much Does Skipping One Step Change the Action?
+Skipping a single denoising step and keeping the flow of the previous step changes the final action by an MSE of
+3.6 × 10−6 to 9.2 × 10−5 (Figure S3b), two to four orders of magnitude below the error of the full sampler to the expert
+actions (0.01748). How much a step can be skipped differs from chunk to chunk, so DyWAM learns the threshold per
+chunk from the action error instead of using one hand-set threshold.
+B.3
+Does the Action Need a Fresh Imagination?
+Table S2 computes the action branch at all ten steps and the world branch at ten, five or one of them. Computing the
+world branch once does not increase the action error and costs 8.5× fewer FLOPs. One world-branch forward costs 3.25
+TF and one action-only forward 0.063 TF, so the world branch accounts for 98% of a full denoising step.
+World branch computed
+Count
+Action MSE
+TF / chunk
+Every step
+10
+0.01745
+33.10
+Every second step
+5
+0.01666
+16.87
+First step only
+1
+0.01688
+3.88
+Table S2: Branch redundancy of the frozen OpenWAM. The action branch runs at every step. Action MSE is
+measured against the expert actions.
+18
+
+
+[PDF page 19]
+B.4
+How Many World Tokens Does the Action Need?
+Figure 1c runs the frozen OpenWAM with step and branch skipping on the LIBERO test episodes and removes world
+tokens in two ways. Restricting the world attention of each query block to the top-scoring fraction r of the key blocks
+keeps the success at 98.85%, 98.55% and 95.20% for r = 0.75, 0.5 and 0.25, so most world attention is redundant.
+Passing only k randomly drawn world tokens of each layer through the FFN lowers the success to 90.40%, 52.20% and
+3.05% at 64%, 55% and 45% of the tokens. Which tokens are computed matters more in the FFN than in attention,
+which is why DyWAM learns an FFN router (Section G.3).
+B.5
+Imagination Redundancy in Other WAMs
+Figure S4 repeats the step analyses on the frozen LIBERO models of Cosmos Policy and FastWAM-Joint (Section H.1).
+Adjacent steps are as similar as on OpenWAM. The cosine similarity of the world outputs of adjacent steps stays
+above 0.997 on all three backbones, and that of the action outputs above 0.998 on Cosmos Policy and FastWAM-Joint
+(Figure S4a). Skipping one step changes the final action by at most 1.2 × 10−5 on Cosmos Policy and 1.5 × 10−4 on
+FastWAM-Joint, more than an order of magnitude below their errors to the expert actions (Figure S4b). Step redundancy
+is thus common to WAMs and not specific to OpenWAM.
+0.2
+0.4
+0.6
+0.8
+1.0
+Denoising Step / Number of Steps
+10
+−5
+10
+−4
+10
+−3
+10
+−2
+10
+−1
+10
+0
+1 − Cosine to Prev. Step
+(a)
+OpenWAM, World
+OpenWAM, Action
+Cosmos Policy, World
+Cosmos Policy, Action
+FastWAM-Joint, World
+FastWAM-Joint, Action
+0.2
+0.4
+0.6
+0.8
+1.0
+Denoising Step / Number of Steps
+10
+−8
+10
+−6
+10
+−4
+10
+−2
+Action Change (MSE)
+Dotted: Error to the Demonstrations
+(b)
+OpenWAM
+Cosmos Policy
+FastWAM-Joint
+Figure S4: Redundancy of three frozen WAMs on LIBERO. The step index is divided by the number of steps of each
+sampler. (a) Similarity of the world and action outputs at adjacent steps. (b) Change of the final action when one step is
+skipped. Dotted lines mark the error of the full sampler to the expert actions.
+B.6
+Training-Free Skips on Four LIBERO Tasks
+Figure 1d adds three training-free skips to the frozen OpenWAM in turn: step skipping, then the world branch at the first
+computed step only, and then partial random world tokens of each layer in the FFN, drawn at random. Figure S5 replays
+one episode of each of its four tasks under the last tier that succeeds and under the next one, from the same initial state.
+The four tasks fail at different tiers. The LIBERO-Object episode succeeds with all three skips, although it takes 208
+instead of 130 steps. With token skipping added, the moka-pot episode brings the nearer pot to the stove, but the pot
+stays tilted against the stove edge and the other pot is never touched. With branch skipping added, the wine-bottle
+episode moves back and forth between the bottle and the cabinet without picking up the bottle. With step skipping alone,
+the LIBERO-Long task 6 episode puts the mug on the plate, carries the pudding next to the plate and then stays still
+until the timeout. Overall, a skip that one task tolerates makes another fail.
+C
+Theoretical Analysis of Dynamic Computation Allocation
+We analyze how DyWAM trades action deviation against FLOPs and conditioning the allocation on observation features
+lowers the expected chunk loss. We bound how skipping steps, branches, and token computation can affect the executed
+actions and relate action deviation to task value. We also show that the grouped estimator used to train the allocation
+routers gives an unbiased gradient estimate for the chunk objective and removes within-group sampling variance.
+19
+
+
+[PDF page 20]
+Dense
+✓  130 Steps
+Step 0
+Step 43
+Step 87
+Step 130
++Skip Token
+✓  208 Steps
+Step 0
+Step 43
+Step 87
+Step 130
+Step 208 (End)
++Skip Branch
+✓  359 Steps
+Step 0
+Step 120
+Step 239
+Step 359
++Skip Token
+×  700 Steps
+Step 0
+Step 120
+Step 239
+Step 359
+Step 700 (End)
+LIBERO-Object, Task 0: “pick up the alphabet soup and place it in the basket”
+LIBERO-Long, Task 8: “put both moka pots on the stove”
++Skip Step
+✓  80 Steps
+Step 0
+Step 27
+Step 53
+Step 80
++Skip Branch
+×  600 Steps
+Step 0
+Step 27
+Step 53
+Step 80
+Step 600 (End)
+Dense
+✓  360 Steps
+Step 0
+Step 120
+Step 240
+Step 360
++Skip Step
+×  700 Steps
+Step 0
+Step 120
+Step 240
+Step 360
+Step 700 (End)
+LIBERO-Goal, Task 2: “put the wine bottle on top of the cabinet”
+LIBERO-Long, Task 6: “put the white mug on the plate and put the chocolate pudding to the right of the plate”
+Figure S5: Episodes of Figure 1d on the four tasks. For each task, the top row shows the last tier that succeeds and the
+bottom row the next tier, at the same steps. The last frame of the bottom row is the end of that run. Green marks success
+and red marks failure.
+20
+
+
+[PDF page 21]
+C.1
+Preliminaries and Setup
+Following Eq. (9), the step, branch, and attention routers (parameters ψ) choose the chunk-level allocation ξj =
+(τj, bj, rj) from observation features hj = ϕ(oj). During generation, the FFN router (parameters η) computes the token
+masks mj from the hidden states of the world forwards that run. We write ωj = (ξj, mj) for the realized computation
+decision.
+Closed-loop execution.
+Let j = 1, . . . , T index the chunks generated before termination. At the start of chunk j, the
+environment has state sj and supplies a possibly partial observation oj ∼O(· | sj). Given the allocation ξj and sampler
+randomness ζj, the WAM with parameters θ (including adaptation) and FFN router η generates the actions for the next
+n primitive steps,
+baj = Gθ,η(oj, ξj; ζj)1:n.
+(S1)
+The subscript 1:n takes the first n actions of the generated sequence. We model the full environment state at chunk
+boundaries as a controlled Markov process. Given sj and baj, the distribution of the next state is independent of the
+preceding history. The chunk transition and reward are
+sj+1 ∼Pn(· | sj, baj),
+Rj =
+n
+X
+i=1
+Rj,i,
+(S2)
+Here Pn composes the n primitive transitions and Rj,i is the reward at primitive step i of chunk j. Early termination
+within a chunk is represented by an absorbing state with zero subsequent reward.
+Write Cj = C(oj, ωj; ζj) for the executed transformer FLOPs of chunk j, using Eq. (10). The explicit dependence on
+ζj accounts for skipped steps and token masks that depend on the sampler trajectory. The episode cost sums over the
+number T of chunks actually generated,
+Cep =
+T
+X
+j=1
+Cj.
+(S3)
+Fixed-distribution comparison.
+We compare allocation policies on a fixed distribution µ of demonstration windows.
+Each policy u ∈U selects ξ from h and incurs action deviation Du and transformer FLOPs Cu. Their normalized
+means are d(u) = Eµ[Du]/Dnorm and c(u) = Eµ[Cu]/Cnorm. The averages include the randomness of the window,
+the allocation, and the sampler. Taking the expectation of the chunk loss Lu in Eq. (11) under policy u gives
+Fλ(u) = Eµ[Lu] = d(u) + λc(u).
+(S4)
+At each compute price λ ≥0 that we compare, we assume a global minimizer exists and denote any such policy by
+uλ. The means are finite and c(u) ≥0. We use the same µ, feasible class, FLOPs convention, and positive normalizers
+at every price. The WAM and FFN parameters θ, η can be held fixed or included in a larger common feasible class
+evaluated by Equation (S4).
+C.2
+The Action-Deviation–Compute Trade-off
+The compute price λ in Equation (S4) sets the penalty for transformer FLOPs when minimizing expected action
+deviation. On the same demonstration distribution and over the same policy class, increasing λ gives no more expected
+computation and no less expected action deviation at a global optimum.
+Proposition S1 (Monotone trade-off). Let 0 ≤λ1 < λ2 and choose any global minimizer ui = uλi at each price. Write
+di = d(ui) and ci = c(ui). Then c2 ≤c1, d2 ≥d1, and
+λ1(c1 −c2) ≤d2 −d1 ≤λ2(c1 −c2).
+(S5)
+Every global minimizer at a positive price is Pareto efficient in expected deviation and computation. In particular, for
+λ > 0, uλ minimizes d(u) among all u ∈U satisfying c(u) ≤c(uλ).
+21
+
+
+[PDF page 22]
+Proof. Since u1 minimizes Fλ1, we have Fλ1(u1) ≤Fλ1(u2), which gives the lower bound in Equation (S5). Optimality
+of u2 at λ2 gives the upper bound. The bounds imply (λ2 −λ1)(c1 −c2) ≥0, hence c2 ≤c1. Since λ1 ≥0, the lower
+bound then gives d2 ≥d1. At any λ > 0, both objectives have positive weights. A policy that improved either objective
+while keeping the other at or below its attained value would decrease Fλ, contradicting optimality.
+When the higher price saves compute, Equation (S5) bounds the increase in normalized action deviation per unit saved
+between λ1 and λ2. Equal compute implies equal deviation. In raw units, the price is λDnorm/Cnorm units of action
+deviation per FLOP.
+For a normalized compute budget c(u) ≤B, the Lagrangian for minimizing d(u) is Fλ(u) −λB. Thus λ is the
+multiplier on the compute constraint. Sweeping positive prices selects supported points (c(uλ), d(uλ)) on the Pareto
+frontier, each on a supporting line of slope −λ. The same point can be optimal over a range of prices, and a prescribed
+budget can select a Pareto point that no positive price reaches.
+Corollary S1.1 (Optimal value as a function of price). The function V (λ) = infu∈U Fλ(u) is nondecreasing and
+concave for λ ≥0. At the two prices in Proposition S1, it satisfies
+c2 ≤V (λ2) −V (λ1)
+λ2 −λ1
+≤c1.
+(S6)
+At any differentiable interior price with an attained minimum, V ′(λ) = c(uλ) for every global minimizer uλ.
+Proof. For each u, Fλ(u) is affine in λ with slope c(u) ≥0. Its pointwise infimum over u is concave and nondecreasing.
+Evaluating u1 at λ2 gives the upper bound in Equation (S6). Evaluating u2 at λ1 gives the lower bound. The objective
+of any minimizer uλ bounds V from above and agrees with it at λ. If V is differentiable there, its slope is the slope
+c(uλ) of that objective.
+Proposition S1 applies to global optima on the fixed distribution µ. The training procedure in Section H.2 uses finite
+stochastic updates and a separate loss for the FFN router. At deployment, the policy can change the observations
+encountered and the number of chunks T. We therefore measure task success and episode FLOPs (Equation (S3))
+directly in the price sweep (Section G.4).
+C.3
+Value of Dynamic Allocation
+At a fixed compute price, the optimal dynamic allocation can achieve a lower expected chunk loss than the best fixed
+allocation. We use the demonstration distribution µ and chunk loss from Equation (S4). We hold λ, the WAM parameters
+θ, the FFN router parameters η, the sampler, the normalizers, and the FLOPs convention fixed. All windows share a
+finite, nonempty set of candidate allocations Ξ. Skipped steps and token masks can vary during generation under a fixed
+allocation ξ = (τ, b, r).
+Let W = (o, a⋆) be a window drawn from µ, and let H = ϕ(o) be the observation features available when choosing ξ.
+Write Lξ for the chunk loss in Eq. (11) on window W under allocation ξ and sampler randomness ζ. The expected loss
+of allocation ξ conditional on H = h is
+ℓλ(h, ξ) = Eµ[Lξ | H = h].
+(S7)
+The expectation averages over demonstration windows and sampler draws.
+A fixed policy uses the same allocation for every window. A dynamic policy selects an allocation from Ξ based on H
+before generation. For each feature value h, selecting the first minimizer of ℓλ(h, ξ) in a fixed ordering of the finite set
+Ξ gives a measurable policy. The minimum expected losses under fixed and dynamic allocation are, respectively,
+LS(λ) = min
+ξ∈Ξ Eµ[ℓλ(H, ξ)],
+LD(λ) = Eµ
+
+min
+ξ∈Ξ ℓλ(H, ξ)
+
+.
+(S8)
+Proposition S2 (Value of dynamic allocation). The gain Γλ = LS(λ) −LD(λ) is nonnegative. The gain is zero exactly
+when some fixed allocation minimizes the conditional loss almost surely.
+22
+
+
+[PDF page 23]
+Proof. Let ξS be a fixed allocation that attains LS(λ). The gain from dynamic allocation is
+Γλ = Eµ
+
+ℓλ(H, ξS) −min
+ξ∈Ξ ℓλ(H, ξ)
+
+.
+(S9)
+The integrand is nonnegative, so a zero gain requires ξS to attain the conditional minimum almost surely. Conversely,
+any fixed allocation that attains this minimum almost surely achieves expected loss LD(λ), so the gain is zero.
+Dynamic allocation can therefore achieve a lower expected chunk loss than the best fixed allocation, motivating the
+observation-dependent routing in DyWAM.
+C.4
+Error Propagation from Skipped Computation
+We bound the difference in executed actions between full and skipped computation by analyzing how local flow errors
+propagate across sampling steps. Both sampler runs use the same adapted WAM weights, observation, sampler schedule,
+and initial noise. Write xk = (zk, ak) for the joint sampler state and fk(x) = fθ(x, k; o) for the full joint flow at step
+k. The full trajectory follows Eq. (2). The sparse trajectory starts from ex1 = x1 and updates as exk+1 = exk + ∆kevk,
+where evk is the flow actually used, including flows kept from earlier steps. We measure the error introduced at step k by
+evaluating the full flow at the same sparse state:
+εk = ∥evk −fk(exk)∥2.
+(S10)
+The difference between xk and exk captures the error already accumulated before this step. Joint norms use a fixed
+scaling of the world and action coordinates.
+Proposition S3 (Propagation of local defects). At each step k, assume the full flow fk is Lk-Lipschitz on a region
+containing both trajectories, with 0 ≤Lk < ∞. Thus ∥fk(x) −fk(y)∥2 ≤Lk∥x −y∥2 for all states x, y in that region.
+Let αk = |∆k| and ek = ∥exk −xk∥2. Then
+eK+1 ≤
+K
+X
+k=1
+αkεk
+K
+Y
+ℓ=k+1
+(1 + αℓLℓ).
+(S11)
+If the map from the terminal state to the first n executed actions is Lout-Lipschitz, then ∥baskip −bafull∥2 ≤LouteK+1.
+Proof. Subtract the two sampler updates and insert fk(exk) inside the flow difference. The triangle inequality and the
+Lipschitz bound for fk give ek+1 ≤(1 + αkLk)ek + αkεk. Iterating from e1 = 0 gives Equation (S11). Applying the
+output map gives the action bound.
+The product in Equation (S11) controls how much the remaining steps can amplify each local defect. For example, if
+Lk ≤L, the product is bounded by exp(L PK
+k=1 αk). The bound is conditional on the realized trajectory and applies
+with discrete routing decisions. A direct projection to the executed action coordinates has Lout = 1 in the unscaled joint
+Euclidean norm.
+Step skipping (SDS).
+At a skipped step k, let ks < k be the last computed step. The sampler still advances the joint
+state using the flow evks kept from that step (Section 3.2). Consecutive skipped steps use the same flow until the next
+computed step. To separate the error already in that flow from the change since it was computed, insert the full flow at
+step ks into Equation (S10). The triangle inequality gives
+εk ≤εks + ∥fk(exk) −fks(exks)∥2.
+Here εks measures the error of the kept flow when it was computed, which can include branch or token approximations.
+The second term measures how much the full flow changes as the state and sampler time advance from ks to k.
+Assume the full flow satisfies ∥fk(x) −fj(y)∥2 ≤Lx∥x −y∥2 + Lt|tk −tj|. The constants Lx and Lt bound its
+sensitivity to changes in state and sampler time, respectively. Also assume the flow used at each update satisfies
+∥evi∥2 ≤M. For j < k, let A(j, k) = Pk−1
+i=j αi be the total absolute time increment between the two steps. In an
+23
+
+
+[PDF page 24]
+Euler update, the state at step i moves by αi∥evi∥2. Summing these distances gives ∥exk −exj∥2 ≤MA(j, k). With
+∆i = ti+1 −ti, the sampler time difference also satisfies |tk −tj| ≤A(j, k). Together these yield
+εk ≤εks + (LxM + Lt)A(ks, k).
+(S12)
+The cap S on consecutive skips (Section H.1) keeps A(ks, k) ≤S maxi αi and therefore limits the contribution of flow
+changes after step ks.
+In this paper, we use the cosine similarity between the two most recently computed world flows to decide when to skip
+a step and keep the flows of the previous step (Eq. (4)). When the recent flows have similar magnitudes, high cosine
+similarity indicates a small change relative to their scale. We use this agreement as a signal that the joint flow will
+continue to change slowly over the next few steps. This approximation is motivated by the high adjacent-step world-flow
+similarity and the small changes in final actions when a single step is skipped, observed in Sections B.1 and B.2.
+World-branch skipping (BDS).
+At an action-only step k (Eq. (5)), let kw be the last step that computed the world
+branch. The sampler advances the world state using the world flow kept from kw, while the action branch computes a
+new flow using the cached world keys and values. Several action-only steps can use the same cached keys and values.
+For the world flow, the same argument as in Equation (S12) gives an error bound of εw
+kw + (Lw
+x M + Lw
+t )A(kw, k),
+where εw
+j = ∥evw
+j −f w
+j (exj)∥2 and Lw
+x , Lw
+t satisfy the corresponding world-flow regularity condition. The first term is
+the error in the kept world flow when it was computed. The second bounds how much the full world flow can change as
+the sampler advances from kw to k.
+In the action branch, the world keys affect which tokens receive attention, and the world values affect what the branch
+reads from those tokens. For one head and action query q ∈Rdq, let A(q, K, V) = V⊤softmax(Kq/
+p
+dq). Let
+K, V contain the visible keys and values with the world branch evaluated at step k. Form bK, bV by replacing the world
+entries with their cached counterparts. Holding the query and visible tokens fixed gives
+∥A(q, K, V) −A(q, bK, bV)∥2 ≤∥V −bV∥F + ∥q∥2∥bV∥op
+2
+p
+dq
+∥K −bK∥F .
+(S13)
+The first term comes from substituting the cached values at fixed attention weights. The probability vector has Euclidean
+norm at most one, so this change is bounded by the Frobenius norm of the value difference. The second term comes
+from substituting the cached keys with the cached values held fixed. The softmax Jacobian diag(p) −pp⊤has spectral
+norm at most 1/2 because its maximum absolute row sum is maxi 2pi(1 −pi) ≤1/2. The change in attention weights
+is therefore bounded by ∥(K −bK)q∥2/(2
+p
+dq).
+Within the same sampler step, an earlier layer can change the action hidden state and hence the query at the next layer.
+Let ea
+l be the norm of the difference between the action hidden states entering layer l with fresh and cached world
+information. If the action-layer update has input sensitivity Aa
+l for fixed world keys and values, and attention-output
+sensitivity Ga
+l , then ea
+l+1 ≤Aa
+l ea
+l + Ga
+l βl. The first term carries forward the error from earlier layers. The second
+accounts for the cache substitution at layer l, with βl bounding the attention-output change at the same action hidden
+state using Equation (S13) across queries and heads.
+Section C.7 analyzes the perturbations from token-level skipping.
+C.5
+Action Deviation as a Surrogate for Task Value
+The quality term D in Eq. (11) measures the mean squared deviation of the executed actions from the expert chunk.
+Under the Lipschitz condition below, we can use D to bound the expected return loss from replacing the expert chunk
+with the generated chunk and following the same reference policy thereafter.
+Consider a window from the fixed distribution µ in Section C.1, with underlying state s and expert chunk a⋆. Starting
+from s, execute a candidate chunk a and then follow a fixed reference policy. Its task value is
+Qref(s, a) = E[R + V ref(s′) | s, a],
+(S14)
+where R and s′ are the chunk reward and next state in Equation (S2). The term V ref(s′) is the expected remaining
+return under the reference policy. The state includes the remaining time for a finite horizon. This value captures both the
+reward earned during the chunk and the effect of the chunk on the state from which the task continues.
+24
+
+
+[PDF page 25]
+Let bau be the executed chunk generated under allocation policy u. We compare it with a⋆from the same state and under
+the same reference continuation. The expected task-value deviation from the demonstration is
+Vref(u) = Eµ
+Qref(s, bau) −Qref(s, a⋆)
+
+.
+(S15)
+where Eµ includes allocation and sampler randomness. The absolute difference counts changes in either direction,
+including when a generated chunk has higher value than the expert chunk.
+We assume the task value is Lipschitz in the action chunk, so that for each state and pair of action chunks in the
+comparison,
+Qref(s, a) −Qref(s, a′)
+ ≤LQ∥a −a′∥2.
+(S16)
+The finite constant LQ bounds how sensitive task return can be to a change in the executed chunk. We use one constant
+across the compared windows and the same action coordinates as in Du.
+Proposition S4 (Task-value bound from action deviation). Under Equation (S16), every allocation policy u ∈U with
+finite expected action deviation satisfies
+Vref(u) ≤LQ
+q
+n Eµ[Du] = LQ
+p
+nDnorm d(u).
+(S17)
+Proof. Apply Equation (S16) to the generated and expert chunks at each demonstration window to obtain
+Qref(s, bau) −Qref(s, a⋆)
+ ≤LQ∥bau −a⋆∥2 = LQ
+p
+nDu.
+The equality uses the average squared error over the n executed actions. Taking the expectation gives Vref(u) ≤
+LQ
+√n Eµ[√Du]. By Jensen’s inequality, Eµ[√Du] ≤
+p
+Eµ[Du], which gives Equation (S17).
+At a fixed compute budget, minimizing d(u) also minimizes the upper bound in Equation (S17). For a tolerance
+ϵQ > 0 and LQ > 0, a normalized action deviation of at most ϵ2
+Q/(nL2
+QDnorm) suffices to keep the expected task-value
+deviation within ϵQ. The routers can score each allocation using the executed actions and their expert targets. Qref and
+LQ quantify what that score controls in the analysis.
+The square root in Equation (S17) appears because the value can change to first order with the action distance, whereas
+Du measures its square. Suppose the action gradient of Qref has norm at most GQ at each expert chunk and is
+βQ-Lipschitz along the segment from the expert to the generated chunk. Taylor’s inequality bounds the first-order term
+by GQ times the action distance and the remainder by βQ/2 times the squared distance. Averaging these terms gives
+Vref(u) ≤GQ
+p
+nDnorm d(u) + βQnDnorm
+2
+d(u).
+(S18)
+If the expert chunks are stationary for Qref, their action gradients vanish and the first term drops out. Under this
+additional condition, the bound is proportional to the action MSE.
+For the paired full and skipped runs in Section C.4, let Dfull be the deviation of the fully computed chunk from
+the expert. The triangle inequality and Proposition S3 bound the distance from the skipped chunk to the expert by
+√nDfull + LouteK+1. Applying Equation (S16) gives
+Qref(s, baskip) −Qref(s, a⋆)
+ ≤LQ
+p
+nDfull + LouteK+1
+
+.
+(S19)
+The first term reflects the action deviation with full computation. The second accounts for the perturbation from skipping.
+At the two global optima in Proposition S1, the squared upper bounds in Equation (S17) differ by nL2
+QDnorm(d2 −d1).
+By Equation (S5), the increase at the higher price is at most nL2
+QDnormλ2(c1 −c2). The FLOPs saved thus limit how
+much the task-value deviation bound can grow on the fixed demonstration distribution.
+C.6
+Unbiased Gradient Estimation for Allocation Routers
+The grouped estimator gives the step, branch, and attention routers an unbiased estimate of the gradient of the expected
+chunk loss. It also removes the variation due to sampling a single attention ratio within a group. Evaluating an allocation
+requires generating a chunk. In training, we score four candidates per window, one for each attention ratio in the sampled
+step-branch group (Section H.2).
+25
+
+
+[PDF page 26]
+Gradient target.
+Let W = (o, a⋆) ∼µ and h = ϕ(o) as in Sections C.1 and C.3. Index the M candidates in Ξ by i
+and write pi = pψ(ξi | h). Let Li(W, ζ) be the chunk loss from Eq. (11) under sampler draw ζ. It combines the action
+deviation and the FLOPs realized under ξi. Write ¯Li(W) = Eζ[Li(W, ζ) | W] for the loss averaged over sampler draws.
+Since the router assigns probability pi to this allocation, the expected loss is
+Jλ(ψ) = EW ∼µ
+" M
+X
+i=1
+pi ¯Li(W)
+#
+= Fλ(pψ).
+(S20)
+We hold the WAM and FFN parameters θ, η, the price λ, and the normalizers fixed when differentiating with respect to
+ψ. The router changes the expected loss through the probabilities pi. With finite expected losses and differentiation
+under the expectation, this gives ∇ψJλ = EW ∼µ[P
+i ¯Li(W)∇ψpi]. This is the score-function gradient in Eq. (13),
+since ∇ψpi = pi∇ψ log pi for pi > 0.
+Sampling one group.
+The proposal q includes a uniform component so that allocations with low probability under the
+current router are still evaluated. Candidates in the same group share a step threshold and a world mask. Let Ig be the
+index set of group g, and let g(i) be the group containing i. These groups partition the candidates. Given W, we draw
+an index I from q and evaluate all candidates in g(I) on the same window with a shared generation seed. The proposal
+and group probability are
+qi = (1 −ϵ) sg[pi] + ϵ
+M ,
+Qg = Pr(g(I) = g | W) =
+X
+i∈Ig
+qi,
+(S21)
+where 0 < ϵ < 1 and sg stops gradients. Drawing any index in group g triggers the same set of evaluations, so each
+candidate loss in that group is observed with probability Qg.
+Reference losses and group correction.
+For each candidate, we split the current loss into a fixed reference bi and a
+residual Li −bi. The reference combines the training-window action deviation and FLOPs using the same normalizers
+and price. Since every reference is already available, we can compute their expectation under the current router exactly.
+The sampled group supplies the residuals for the second term of the training surrogate,
+eLg =
+M
+X
+i=1
+pibi +
+X
+i∈Ig
+pi
+sg[Qg]sg[Li(W, ζ) −bi].
+(S22)
+The factor 1/Qg corrects for how often the group’s residuals are observed. The stop-gradient terms treat Qg and the
+measured residuals as constants, so gradients flow only through pi in both terms.
+Proposition S5 (Unbiased grouped gradient estimator). Suppose each evaluated loss Li has conditional mean ¯Li(W)
+given W and the selected group. Then the gradient bgg = ∇ψ eLg satisfies
+EW,I,ζ[bgg(I)] = ∇ψJλ(ψ).
+(S23)
+Proof. Conditional on W, group g is evaluated with probability Qg > 0. Averaging the surrogate gradient over the
+group and sampler draws gives
+E[bgg(I) | W] =
+X
+i
+bi∇ψpi +
+X
+g
+Qg
+Qg
+X
+i∈Ig
+(¯Li(W) −bi)∇ψpi =
+X
+i
+¯Li(W)∇ψpi.
+The probability Qg of observing the group cancels its inverse weight. Every candidate belongs to one group, so its
+reference contribution is added once in the full reference term and subtracted once in the expected residual. Averaging
+over W gives the gradient of Equation (S20).
+The correction preserves the expected gradient under the current policy pψ as the proposal explores other allocations.
+The expected update therefore retains the same weight λ on computation as the objective analyzed in Proposition S1.
+A single-candidate update can vary with the attention ratio drawn even after the step–branch group is selected. Evaluating
+all four ratios lets us average over this source of variation directly.
+26
+
+
+[PDF page 27]
+Corollary S5.1 (Within-group sampling variance). Fix a window and a joint realization of the candidate losses Li.
+Conditional on the window, draw I ∼q independently of these losses. The grouped gradient is the conditional mean of
+the single-candidate gradient bgsingle
+I
+= P
+i bi∇ψpi + (LI −bI)∇ψpI/qI given the selected group. The squared error
+from sampling the allocation therefore satisfies
+EI
+
+∥bgg(I) −g⋆∥2
+2
+
+≤EI
+
+∥bgsingle
+I
+−g⋆∥2
+2
+
+,
+g⋆=
+X
+i
+Li∇ψpi.
+(S24)
+Proof. Within group g, candidate i has conditional probability qi/Qg. Taking the conditional mean of the single-
+candidate correction cancels qi, leaving (1/Qg) P
+i∈Ig(Li−bi)∇ψpi, the correction in the grouped gradient. Conditional
+Jensen’s inequality gives Equation (S24).
+At fixed candidate losses, the grouped gradient can still vary across step-branch groups. Within each group, it already
+averages over the attention choices. This argument allows the losses to be correlated through the shared seed. A group
+draw uses four loss evaluations, compared with one for a single-candidate draw.
+The reference losses affect the variation across groups through the residuals. References close to the current losses
+keep the residual corrections small. If the references match every candidate loss, all residuals vanish and every group
+gives the same gradient. The cancellation in Proposition S5 applies to any fixed references as the model changes during
+training.
+Exploration and model adaptation.
+The uniform component in Equation (S21) keeps every candidate and group
+reachable, with qi ≥ϵ/M and Qg ≥ϵ|Ig|/M. Since the mixture also includes (1 −ϵ)pi, it bounds the importance
+ratios pi/qi and (P
+i∈Ig pi)/Qg by 1/(1 −ϵ). Both ratios are at most 1.25 at the training value ϵ = 0.2.
+For WAM adaptation, only the initially sampled candidate I supplies the flow-matching example. Each candidate
+contributes with sampling probability qi, so its flow-matching gradient is weighted by pi/qi. Let Lflow,i denote the
+flow-matching loss in Eq. (14) at candidate i, including its own draw of training noise. For a fixed window and fixed
+routers, averaging the weighted gradient for the WAM parameters gives
+EI,ζf
+pI
+qI
+∇θLflow,I
+ W
+
+=
+X
+i
+pi Eζf [∇θLflow,i | W] ,
+(S25)
+where ζf denotes the flow-training randomness. The factor qi(pi/qi) = pi makes this the same expected gradient as
+drawing the adaptation example from the current router.
+C.7
+Token-Level Approximation in TDS
+Section C.4 bounds how local flow errors from skipped computation propagate to the executed actions. Here we analyze
+the local errors from the two token-level decisions in TDS (Section 3.4). For each operator, we compare full and reduced
+computation at the same input and with the same adapted weights. This isolates the change introduced by bypassing an
+FFN or skipping world key blocks.
+FFN token bypass.
+Let X = (x1, . . . , xNw) be the input world-token states of the FFN in layer l. Write Fl(xi) for
+the full FFN residual of token i, including any modulation applied to that residual. With the binary mask ml,i, the full
+output is yi = xi + Fl(xi) and the masked output is eyi = xi + ml,iFl(xi). The FFN acts independently on the tokens,
+so the squared difference across all world tokens is
+∥Y −eY ∥2
+F =
+Nw
+X
+i=1
+(1 −ml,i)∥Fl(xi)∥2
+2.
+(S26)
+Two masks that bypass the same number of tokens can give different errors. If the full residuals were known and the
+budget allowed b tokens, keeping the b largest residual norms would minimize this error. Swapping a retained token
+with a bypassed token of larger residual norm would reduce the sum in Equation (S26). The learned FFN router chooses
+the mask from the hidden states available before the FFN.
+27
+
+
+[PDF page 28]
+Attention block selection.
+Consider one attention head and a world query q in query block i. Let Ji be its nonempty
+set of visible world key blocks under the backbone mask. For a retained fraction 0 < r ≤1, the fine attention in Eq. (7)
+keeps all visible action keys and the bi = ⌈r|Ji|⌉world blocks with the largest pooled scores sij = ¯q⊤
+i ¯kj/
+p
+dq. The
+bars denote block averages, and dq is the head dimension. Write Si for the retained world blocks. The following result
+relates this ranking to the attention mass assigned by the individual query.
+Proposition S6 (Pooled-score block selection). Fix the query q and its visible keys. Suppose each block j ∈Ji contains
+m ≥1 eligible keys and every token logit is within δ ≥0 of its block score, so that
+
+q⊤kjt
+p
+dq
+−sij
+ ≤δ
+(j ∈Ji, t = 1, . . . , m).
+(S27)
+Let ρi(q) be the mass that full attention assigns to the omitted world keys. The full softmax is normalized over all visible
+world and action keys. Then
+ρi(q) ≤min
+(
+1, e2δ
+P
+j∈Ji\Si esij
+P
+j∈Ji esij
+)
+.
+(S28)
+Among subsets of bi visible world blocks, keeping the bi largest pooled scores minimizes the bound in Equation (S28).
+Proof. Let Zj = Pm
+t=1 exp(q⊤kjt/
+p
+dq) be the unnormalized mass of world block j. By Equation (S27), mesij−δ ≤
+Zj ≤mesij+δ. Use the upper bound for the omitted blocks in the numerator and the lower bound for all visible world
+blocks in the denominator. The visible action keys add nonnegative mass to the denominator. This gives the ratio in
+Equation (S28) because meδ/(me−δ) = e2δ. The omitted probability is also at most one. At a fixed budget bi, the
+denominator is independent of the selection. Keeping the highest scores minimizes the omitted sum and hence the
+bound.
+The factor e2δ shows why the accuracy of the pooled scores matters. The bound is small when those scores track the
+individual logits closely and the retained blocks account for most of the pooled mass. If the numbers mj of eligible keys
+differ across blocks, the same argument uses mjesij as each block’s weight. In that case, block size also affects which
+subset minimizes the bound.
+Attention-output error.
+Let yfull and ykeep be the attention outputs of the same query on all visible keys and on
+the retained keys, respectively. Both attend to all visible action keys. When ρi = ρi(q) > 0, let ydrop be attention
+normalized over the omitted keys. The full output is (1 −ρi)ykeep + ρiydrop. If each visible value vector has norm at
+most MV , both component outputs have norm at most MV because they are convex combinations of values. Subtracting
+ykeep and applying the triangle inequality gives
+∥yfull −ykeep∥2 ≤2MV ρi(q).
+(S29)
+For ρi = 0 the outputs coincide. Together with Proposition S6, this bound connects the pooled scores to the error
+introduced by restricting fine attention to the retained keys.
+Learned coarse correction.
+The coarse term in Eq. (7) can recover part of the missing attention output. For one query
+block and head, write Ei = Yfull,i −Ykeep,i for the error of the fine output and Ci for the coarse output broadcast to the
+query tokens. Since YTDS,i = Ykeep,i + γiCi,
+∥Yfull,i −YTDS,i∥2
+F = ∥Ei∥2
+F −2γi⟨Ei, Ci⟩F + γ2
+i ∥Ci∥2
+F .
+(S30)
+The correction reduces the local error when 2γi⟨Ei, Ci⟩F > γ2
+i ∥Ci∥2
+F . Its effect therefore depends on both alignment
+with the missing output and the size of the correction. In the OpenWAM configuration, γi starts at zero (Section H.1), so
+the model starts from the retained-key output and learns how much coarse information to add.
+28
+
+
+[PDF page 29]
+Propagation to the executed actions.
+At one sampler step, start the full and TDS computations from the same
+sampler state. Let hl and ehl be their joint world and action states entering layer l, and let Tl and eTl be the corresponding
+layer maps. Assume Tl is Al-Lipschitz on a region containing both inputs. The perturbation introduced at layer l
+is δl = ∥Tl(ehl) −eTl(ehl)∥. The argument in Proposition S3 gives the recursion ∥hl+1 −ehl+1∥≤Al∥hl −ehl∥+ δl.
+Starting from h1 = eh1 and iterating over L layers yields
+∥hL+1 −ehL+1∥≤
+L
+X
+l=1
+δl
+L
+Y
+j=l+1
+Aj.
+(S31)
+Each δl measures the error of the whole layer. An intermediate computation with reduced attention and a full FFN
+separates the attention perturbation from the FFN bypass. The first perturbation passes through the rest of the layer, so
+its contribution to δl depends on the sensitivity of those operations. A Lipschitz bound for the flow head then converts
+the final hidden-state difference into a contribution to the local flow error εk in Equation (S10). Proposition S3 carries
+that error through the remaining sampler steps to the executed actions.
+D
+How Dynamic Is DyWAM?
+This section extends Section 4.2. It shows how the computation changes along an episode, across tasks and between
+consecutive chunks, which tokens and layers DyWAM computes, and how it compares with the baselines.
+0
+10
+20
+30
+Chunk
+Clean
+Randomized
+(a)
+0.00
+0.25
+0.50
+0.75
+1.00
+Episode Progress
+0
+2
+4
+6
+8
+10
+12
+14
+TF / Chunk
+(b)
+DyWAM, mean
+Official cache
+1
+2
+3
+4
+5
+6
+Next Chunk
+1
+2
+3
+4
+5
+6
+Current Chunk
+62
+19
+19
+40
+60
+97
+3
+1
+88
+10
+30
+70
+42
+57
+0
+2
+4
+6
+8
+10
+12
+14
+TF
+(c)
+Figure S6: Computation of DyWAM along the RoboTwin test episodes. (a) TF of every chunk, with one row per
+episode. Gray marks the time after the episode has ended. (b) Mean TF per chunk of the successful episodes against
+their normalized progress. The band shows the interquartile range and the dashed line the official cache. (c) Probability
+(%) of the allocation of the next chunk given that of the current chunk. Allocations are numbered by their mean cost.
+Allocations 1–3 compute the world branch at the first step only, 4 at every second step, and 5 and 6 at every computed
+step.
+D.1
+How Does the Computation Change along an Episode?
+DyWAM spends the most computation at the start of an episode. Figure S6a shows every chunk of the RoboTwin
+test episodes. The cost of a chunk ranges from 3.0 to 15.9 TF, and 55% of the episodes change their allocation at least
+once. The first chunk of an episode costs 8.1 TF on average and the later ones 5.8 TF (Figure S6b). 47% of the first
+chunks compute the world branch at every computed step, against 14% of the later ones. A chunk costs 6.12 TF on
+average, less than half of the 13.4 TF of the official cache.
+D.2
+Does the Computation Depend on the Task?
+Every task uses several allocations, and the mean cost per task varies by a factor of two. Figure S7 shows the cost
+of every chunk of each of the 50 tasks. The mean cost per task ranges from 4.6 TF (Turn Switch) to 9.0 TF (Place Fan).
+The chunk costs form four levels. The chunks of every task cover at least three of them, and those of 30 tasks cover all
+29
+
+
+[PDF page 30]
+four. Most of the variation of the chunk costs lies within the tasks, so the computation is chosen per chunk and not per
+task.
+Turn Switch
+Place Dual Shoes
+Place Burger Fries
+Pick Diverse Bottles
+Hanging Mug
+Place Mouse Pad
+Stack Blocks Three
+Place Bread Skillet
+Place Cans Plasticbox
+Place Object Scale
+Blocks Ranking RGB
+Stack Bowls Three
+Place Bread Basket
+Place Container Plate
+Open Microwave
+Shake Bottle Horizontally
+Grab Roller
+Place A2B Right
+Open Laptop
+Stack Blocks Two
+Scan Object
+Blocks Ranking Size
+Put Object Cabinet
+Stack Bowls Two
+Pick Dual Bottles
+Adjust Bottle
+Move Playingcard Away
+Place Shoe
+Beat Block Hammer
+Place Object Basket
+Place Can Basket
+Place Phone Stand
+Shake Bottle
+Stamp Seal
+Place Empty Cup
+Move Can Pot
+Handover Block
+Handover Mic
+Place Object Stand
+Click Alarmclock
+Move Stapler Pad
+Place A2B Left
+Lift Pot
+Press Stapler
+Click Bell
+Rotate Qrcode
+Move Pillbottle Pad
+Dump Bin Bigbin
+Put Bottles Dustbin
+Place Fan
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+15.0
+TF / Chunk
+Mean, DyWAM
+Official cache
+Figure S7: Cost of every chunk per RoboTwin task. Dots are chunks and bars the mean of each task. Tasks are sorted
+by their mean, and the dashed line marks the official cache.
+D.3
+How Does the Allocation Switch between Chunks?
+The allocation is persistent but not fixed. Consecutive chunks keep their allocation in 84% of the cases, and an episode
+switches 1.1 times on average (Figure S6c). The two allocations used most, which compute the world branch at the first
+step only and at every second step, are rarely left. The two expensive ones, which compute it at every computed step,
+switch to a cheaper one after two to three chunks on average.
+D.4
+Which Tokens Does the FFN Router Keep?
+Figure S8 extends Figure 5 to one episode of each suite, and Figure S9 summarizes the FFN router over 40 replayed
+LIBERO episodes. The FFN router keeps 73.3% of the world tokens on average, and the share differs from layer to
+layer (Figure S9a). Averaged over all chunks, the keep map follows the layout of the policy input (Figure S9b). The
+FFN router keeps more tokens in the center of the third-person view than at its edges, and 81.6% of the wrist view.
+What depends on the input is how the keep map of a chunk deviates from the mean map of its episode. We measure this
+per chunk as the Pearson correlation between the deviation and the image change in each token cell of the third-person
+view until the next chunk. It averages 0.40 and is positive in 96% of the chunks. With the image change of a random
+chunk of another episode, it averages 0.00 (Figure S9c). The FFN router therefore computes more of the world tokens
+where the scene is about to change, mostly around the moving arm.
+On RoboTwin, the FFN router also computes the tokens that are about to change. Figure S10 extends Figure 5 to
+eight further successful RoboTwin episodes. On the head camera, the correlation averages 0.32 over the nine episodes of
+Figure 5 and Figure S10 and is positive in 92% of the chunks, against 0.01 with the image change of another episode.
+Within one episode, the cost of a chunk moves between 2.9 and 11.6 TF as the arm reaches, grasps and places.
+D.5
+Where in the Network Is Computation Skipped?
+Figure S11 locates the computation of DyWAM inside the network, from the routing decisions logged in the LIBERO
+and RoboTwin episodes of Section D.4 and in RoboCasa365 test episodes. The FFN router does not thin all layers alike
+(Figure S11a). The first layers keep every world token, a few early layers keep few, and the deeper layers keep most. On
+LIBERO, layer 5 passes 0.01% of the world tokens on average, while layers 1, 2 and 30 pass nearly all of them. Every
+allocation computes the world branch at the first denoising step (Figure S11b). Allocations that compute it at every
+30
+
+
+[PDF page 31]
+Chunk 2: 2.8 TF
+Chunk 6: 2.8 TF
+Chunk 7: 2.8 TF
+Chunk 10: 2.9 TF
+Chunk 1: 2.9 TF
+Chunk 6: 2.9 TF
+Chunk 7: 2.9 TF
+Chunk 12: 2.9 TF
+Chunk 1: 2.9 TF
+Chunk 6: 2.8 TF
+Chunk 8: 2.8 TF
+Chunk 12: 2.8 TF
+Chunk 1: 3.0 TF
+Chunk 7: 3.0 TF
+Chunk 13: 3.0 TF
+Chunk 23: 2.9 TF
+Less
+More
+LIBERO-Spatial, Task 7
+LIBERO-Object, Task 2
+LIBERO-Goal, Task 1
+LIBERO-Long, Task 2
+FFN computation vs. episode mean
+Figure S8: Token keep maps along four further LIBERO episodes, one per suite, drawn as in Figure 5. Red marks the
+world tokens that the FFN computes in more layers than the episode average. Boxes mark the cells of the third-person
+view that change most before the next chunk.
+1
+5
+10
+15
+20
+25
+30
+Layer
+0
+25
+50
+75
+100
+FFN Keep (%)
+Mean 73.2%
+(a)
+Third Person
+Wrist
+Padding
+(b)
+40
+70
+100
+FFN Keep (%)
+−0.5
+0.0
+0.5
+1.0
+Pearson r per Chunk
+0.0
+0.5
+1.0
+1.5
+2.0
+Density
+(c)
+Image Change of
+Another Episode
+The Same Chunk
+Figure S9: Statistics of the FFN router on LIBERO. (a) World tokens kept in the FFN of each layer. (b) Mean keep
+map over all chunks, on the layout of the policy input. (c) Per-chunk correlation between the keep map and the image
+change until the next chunk, for the same chunk (red) and for a random chunk of another episode (gray). Vertical lines
+mark the means.
+second or every computed step compute it again at later steps that SDS keeps. At the other steps, the action branch runs
+alone on the cached world keys and values.
+31
+
+
+[PDF page 32]
+Chunk 1: 11.5 TF
+Chunk 2: 11.6 TF
+Chunk 3: 2.9 TF
+Chunk 4: 3.0 TF
+Chunk 1: 9.6 TF
+Chunk 5: 9.7 TF
+Chunk 6: 3.4 TF
+Chunk 7: 9.7 TF
+Chunk 1: 9.7 TF
+Chunk 4: 9.7 TF
+Chunk 7: 9.7 TF
+Chunk 8: 3.3 TF
+Chunk 1: 11.9 TF
+Chunk 2: 6.1 TF
+Chunk 5: 3.2 TF
+Chunk 8: 6.4 TF
+Chunk 1: 6.0 TF
+Chunk 3: 6.2 TF
+Chunk 4: 3.2 TF
+Chunk 6: 6.1 TF
+Chunk 1: 11.4 TF
+Chunk 3: 5.8 TF
+Chunk 4: 11.7 TF
+Chunk 5: 5.8 TF
+Chunk 1: 11.4 TF
+Chunk 2: 5.9 TF
+Chunk 3: 5.8 TF
+Chunk 4: 11.5 TF
+Chunk 1: 11.7 TF
+Chunk 2: 6.0 TF
+Chunk 3: 6.0 TF
+Chunk 4: 6.0 TF
+Less
+More
+Open Laptop
+Dump Bin Bigbin
+Handover Block
+Put Object Cabinet
+Place Burger Fries
+Blocks Ranking RGB
+Beat Block Hammer
+Adjust Bottle
+FFN computation vs. episode mean
+Figure S10: Token keep maps along eight further RoboTwin episodes, drawn as in Figure 5. Boxes mark the cells of
+the head camera that change most before the next chunk. Titles give the TF of each chunk.
+1
+5
+10
+15
+20
+25
+30
+Layer of the World Branch
+0
+20
+40
+60
+80
+100
+FFN Keep (%)
+(a)
+LIBERO
+RoboTwin
+RoboCasa365
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+Denoising Step
+τ=.97, r=.75
+τ=.98, r=1
+τ=.99, r=.5
+74
+77
+SDS
+SDS
+SDS
+SDS
+SDS
+SDS
+79
+81
+79
+BDS
+SDS
+SDS
+SDS
+SDS
+SDS
+83
+SDS
+SDS
+80
+BDS
+SDS
+SDS
+SDS
+BDS
+SDS
+SDS
+SDS
+BDS
+(b)
+Figure S11: Where DyWAM computes. (a) Share of the world tokens that the FFN router computes in each layer. The
+band shows the interquartile range. (b) What the most used allocation of each world mask computes at each denoising
+step on RoboTwin. From top to bottom, the world branch is computed at every computed step, at every second one and
+at the first one only. SDS marks a skipped step and BDS a step that computes only the action branch. The numbers give
+the share (%) of world tokens that the FFN computes under TDS, averaged over the layers.
+32
+
+
+[PDF page 33]
+D.6
+Is DyWAM More Dynamic than Other Accelerators?
+Every baseline spends nearly the same computation on every chunk, while DyWAM spreads it over a factor of
+four. Figure S12 compares the cost of the RoboTwin chunks and episodes of DyWAM with those of the baselines of
+Table S4. TeaCache computes three of the ten steps in nearly every chunk. ToCa and Sparse-WAM compute all ten steps
+with a fixed share of the tokens. The cost per chunk of the baselines is therefore set by their configuration and not by the
+scene. The chunks of DyWAM range from 3.0 to 15.9 TF, and 81% of them are cheaper than a chunk of TeaCache, the
+cheapest baseline. Per episode, DyWAM is the cheapest method by a wide margin.
+0
+5
+10
+15
+20
+25
+30
+35
+TF / Chunk
+DyWAM
+TeaCache
+C3ache
+ToCa
+Sparse-WAM
+VLA-Cache
+Base (dense)
+(a)
+10
+1
+10
+2
+10
+3
+TF / Episode
+(b)
+Figure S12: Cost of DyWAM and the baselines on RoboTwin. (a) TF per chunk. (b) TF per episode on a log scale.
+Dots are chunks or episodes and diamonds are means.
+E
+Closed-Loop Rollouts and Imagined Futures
+This section shows DyWAM in closed loop, alone and next to the baselines, and the future frames that its world branch
+imagines.
+E.1
+Rollouts on LIBERO and RoboTwin
+Figure S13 follows DyWAM on OpenWAM through successful test episodes of LIBERO and RoboTwin. On RoboTwin,
+it switches within the episode between about 10 TF, when it computes the world branch at every computed step, and
+about 3 TF, when it computes the world branch at the first step only (Section D.1).
+E.2
+DyWAM and the Baselines on the Same Episode
+Figures S14 to S16 run DyWAM, the base model and three accelerators from the same initial state, one episode per
+benchmark. All five succeed on the LIBERO-Long and the RoboTwin episode, where DyWAM uses 10× and 4.0× less
+computation than the base model and less than every accelerator. On the RoboCasa365 episode, DyWAM succeeds with
+9.4× less computation than the base model, while TeaCache and Sparse-WAM time out. The trajectories drift apart over
+the episode, so the frames at the same step differ even when all methods succeed.
+E.3
+What Does DyWAM Imagine?
+DyWAM skips steps, the world branch and world tokens, and its world branch still imagines the future. Figure S17
+decodes the future frames of the world branch for the same chunk under the base model and under DyWAM, from the
+same observation and initial noise. The futures of DyWAM match those of the base model in the motion of the arm and
+of the objects, also for chunks that DyWAM computes at a tenth of the cost. Over 9 RoboTwin and 12 LIBERO chunks,
+the executed actions of the two differ by a median MSE of 1.2 × 10−5 and 9.4 × 10−4.
+Figure S18 adds the levels one at a time on these chunks. Skipping steps (13.2 TF) and computing the world branch
+only at the first step (3.5 TF) keep the futures of the base model (33.1 TF). Keeping a quarter of the attention blocks on
+top blurs the arm where it moves (RoboTwin, chunk 8). On that chunk, DyWAM keeps full attention and the world
+33
+
+
+[PDF page 34]
+2.8 TF
+LIBERO-Spatial
+2.8 TF
+2.8 TF
+2.8 TF
+2.8 TF
+2.8 TF
+2.9 TF
+2.9 TF
+2.9 TF
+LIBERO-Object
+2.9 TF
+2.9 TF
+2.9 TF
+2.9 TF
+2.9 TF
+2.9 TF
+5.7 TF
+2.8 TF
+LIBERO-Goal
+2.9 TF
+2.9 TF
+2.8 TF
+2.8 TF
+2.8 TF
+2.8 TF
+2.9 TF
+9.7 TF
+RoboTwin,
+Handover Block
+9.6 TF
+9.6 TF
+9.7 TF
+9.5 TF
+9.7 TF
+3.3 TF
+3.3 TF
+Success, 107 steps, 32 TF
+Success, 115 steps, 41 TF
+Success, 173 steps, 52 TF
+Success, 265 steps, 75 TF
+Figure S13: Episodes of DyWAM on OpenWAM. Frames are taken at evenly spaced chunks, with the TF of each
+chunk below the frame. The top right of each row gives the outcome, length and TF of the episode.
+branch at every computed step. On the next chunk, where the arm has left the view, it keeps 75% of the blocks and the
+world branch of the first step only.
+F
+Complete Results
+This section gives the results of Table 1 in full. FLOPs are counted as in Table 1 (Section H.3).
+F.1
+LIBERO
+Table S3 extends the LIBERO column of Table 1 for OpenWAM with the success per suite. DyWAM uses the fewest
+FLOPs per episode, 3.4× fewer than TeaCache, the cheapest baseline.
+Success rate (%)
+Method
+Spatial
+Object
+Goal
+Long
+Avg
+TF / ep.
+Base
+99.2
+99.2
+100.0
+98.6
+99.25
+512.4
+Official cache [5]
+99.2
+99.6
+99.6
+98.6
+99.25
+204.0
+TeaCache [16]
+99.2
+99.6
+99.0
+98.2
+99.00
+154.6
+ToCa [19]
+99.0
+100.0
+99.4
+98.6
+99.25
+273.5
+C3ache [17]
+98.8
+99.6
+99.2
+97.0
+98.65
+175.6
+Sparse-WAM [20]
+98.4
+98.0
+98.0
+94.8
+97.30
+333.0
+VLA-Cache [38]
+99.0
+99.4
+99.8
+98.0
+99.05
+498.9
+DyWAM (λ=3)
+99.4
+99.8
+98.6
+97.6
+98.85
+46.1
+Table S3: Success per LIBERO suite with OpenWAM.
+34
+
+
+[PDF page 35]
+DyWAM
+0
+40
+80
+130
+150
+190
+230
+Success
+231 steps
+71 TF
+Base
+0
+40
+80
+110
+130
+170
+210
+Success
+218 steps
+729 TF
+TeaCache
+0
+40
+80
+120
+140
+180
+220
+Success
+223 steps
+229 TF
+ToCa
+0
+40
+80
+120
+140
+180
+220
+Success
+224 steps
+409 TF
+Sparse-WAM
+0
+40
+80
+110
+130
+170
+210
+Success
+218 steps
+434 TF
+Figure S14: One LIBERO-Long episode under DyWAM and the baselines. Each row shows one method at evenly
+spaced chunks, with the environment step on each frame. The right column gives the outcome, length and TF of the
+episode.
+DyWAM
+0
+32
+96
+128
+160
+224
+256
+Success
+269 steps
+75 TF
+Base
+0
+32
+96
+128
+160
+224
+256
+Success
+272 steps
+299 TF
+TeaCache
+0
+32
+96
+128
+160
+224
+256
+Success
+275 steps
+90 TF
+ToCa
+0
+32
+96
+128
+160
+224
+256
+Success
+271 steps
+160 TF
+Sparse-WAM
+0
+64
+96
+160
+224
+256
+320
+Success
+352 steps
+217 TF
+Figure S15: One RoboTwin episode under DyWAM and the baselines, drawn as in Figure S14.
+35
+
+
+[PDF page 36]
+DyWAM
+0
+160
+352
+512
+576
+768
+928
+Success
+938 steps
+99 TF
+Base
+0
+160
+320
+480
+544
+704
+864
+Success
+888 steps
+928 TF
+TeaCache
+0
+320
+640
+992
+1152
+1472
+1792
+Failure
+1800 steps
+567 TF
+ToCa
+0
+160
+320
+480
+576
+736
+896
+Success
+912 steps
+591 TF
+Sparse-WAM
+0
+320
+640
+992
+1152
+1472
+1792
+Failure
+1800 steps
+1122 TF
+Figure S16: One RoboCasa365 episode under DyWAM and the baselines, drawn as in Figure S14.
+F.2
+RoboTwin 2.0
+Table S4 gives the RoboTwin 2.0 column of Table 1 with the reduction of the FLOPs per episode relative to the base.
+C3ache computes fewer FLOPs per chunk than the official cache but more per episode, because its failed episodes run
+until the step limit and its successful ones take 8.4 chunks on average, against 6.3 for the official cache.
+Method
+Success (%)
+TF / ep.
+Reduction
+Base
+93.98
+248.0
+1.0×
+Official cache [5]
+92.31
+103.3
+2.4×
+TeaCache [16]
+92.64
+75.8
+3.3×
+ToCa [19]
+93.98
+135.4
+1.8×
+C3ache [17]
+77.59
+122.4
+2.0×
+Sparse-WAM [20]
+87.63
+172.6
+1.4×
+VLA-Cache [38]
+91.97
+255.0
+1.0×
+DyWAM (λ=1)
+93.65
+47.9
+5.2×
+Table S4: RoboTwin 2.0 with OpenWAM. Reduction is the FLOPs per episode of the base divided by those of the
+method.
+Table S5 splits the successes by task. DyWAM succeeds in every test episode of 39 of the 50 tasks, and its cost per
+chunk varies across tasks (Section D.2).
+F.3
+Other Settings
+Table S6 gives the success of DyWAM per LIBERO suite on Cosmos Policy and FastWAM-Joint. On both backbones,
+LIBERO-Object is the easiest suite. On Cosmos Policy, a LIBERO-Long episode costs 177.1 TF, about twice an episode
+of the other suites, since it is longer.
+36
+
+
+[PDF page 37]
+Base
+DyWAM
+Base
+DyWAM
+Base
+DyWAM
+Base
+DyWAM
+RoboTwin, Dump Bin, Chunk 8
+RoboTwin, Dump Bin, Chunk 9
+LIBERO-Object, Chunk 12
+LIBERO-Spatial, Chunk 9
+Figure S17: Futures imagined by the base model and by DyWAM for the same chunk. Each pair of rows shows the
+eight decoded future frames of the main camera.
+Backbone
+Spatial
+Object
+Goal
+Long
+Avg
+TF / ep.
+Cosmos Policy
+96.0
+99.6
+95.4
+95.6
+96.65
+107.2
+FastWAM-Joint
+98.8
+100.0
+97.8
+95.4
+98.00
+41.9
+Table S6: Success (%) of DyWAM per LIBERO suite on Cosmos Policy and FastWAM-Joint.
+F.4
+Latency
+At deployment, the LoRA weights are merged, the routers run once per chunk before the first denoising step, and the
+text keys and values are computed once per episode. DyWAM and the base models run in eager PyTorch without
+torch.compile, CUDA Graphs or custom kernels, so the speedup comes from the computation that DyWAM skips.
+The base is the model without acceleration, with every denoising step computed. Each setting is measured on A100
+37
+
+
+[PDF page 38]
+Base
++ Step
++ Branch
++ Attention
+DyWAM
+Base
++ Step
++ Branch
++ Attention
+DyWAM
+Base
++ Step
++ Branch
++ Attention
+DyWAM
+Base
++ Step
++ Branch
++ Attention
+DyWAM
+RoboTwin, Dump Bin, Chunk 8
+RoboTwin, Dump Bin, Chunk 9
+LIBERO-Object, Chunk 12
+LIBERO-Spatial, Chunk 9
+Figure S18: Futures imagined as the levels are added on the chunks of Figure S17. Rows show the base model, step
+skipping, the world branch at the first step only, a quarter of the attention blocks, and DyWAM with its own allocation.
+Columns show future frames 2, 4, 6 and 8.
+GPU at batch size 1. The latency runs from the observation to the returned actions and includes preprocessing, routing,
+the VAE encoding of the camera image and the sampler.
+DyWAM lowers the latency per action chunk in every setting (Table 2, Table S7 and Figure S19), by 1.5–5.0× at the
+median and by 4.9× for OpenWAM on LIBERO.
+Table S8 splits the latency on LIBERO into its components. On OpenWAM and FastWAM-Joint, the world branch
+dominates the base model and shrinks by 7.8× and 6.0× under DyWAM, and the action branch becomes the largest
+part. On Cosmos Policy, the VAE encoding of the camera images takes about 100 ms in both models, which bounds the
+speedup there. The routers take 1.5–2.7 ms per chunk. DyWAM also lowers the peak memory of OpenWAM from 23.3
+to 13.6 GiB. At batch size 8 on Cosmos Policy, the throughput rises to 3.06 chunks per second for the base model and
+38
+
+
+[PDF page 39]
+Task
+n Base Cache Tea ToCa SW VLA Ours TF
+Task
+n
+Base Cache Tea ToCa SW VLA Ours TF
+Adjust Bottle
+6
+6
+6
+6
+6
+4
+6
+6
+6.2
+Place Can Basket
+6
+5
+5
+6
+6
+6
+6
+4
+6.3
+Beat Block Hammer
+6
+6
+6
+6
+6
+5
+6
+6
+6.3
+Place Cans Plasticbox
+6
+6
+6
+6
+6
+6
+6
+6
+5.4
+Blocks Ranking RGB
+6
+6
+6
+6
+6
+6
+6
+6
+5.4
+Place Container Plate
+6
+6
+5
+5
+5
+5
+6
+6
+5.6
+Blocks Ranking Size
+6
+3
+3
+3
+3
+4
+3
+2
+6.0
+Place Dual Shoes
+6
+6
+6
+6
+6
+4
+6
+6
+4.9
+Click Alarmclock
+6
+6
+6
+6
+6
+6
+6
+6
+6.7
+Place Empty Cup
+6
+6
+6
+6
+6
+6
+6
+6
+6.4
+Click Bell
+6
+6
+6
+6
+6
+6
+6
+6
+6.9
+Place Fan
+6
+6
+6
+6
+6
+6
+6
+6
+9.0
+Dump Bin Bigbin
+6
+6
+5
+6
+6
+6
+6
+6
+8.3
+Place Mouse Pad
+6
+6
+6
+5
+6
+4
+6
+6
+5.2
+Grab Roller
+6
+6
+6
+6
+6
+6
+6
+6
+5.8
+Place Object Basket
+6
+4
+5
+5
+5
+6
+5
+5
+6.3
+Handover Block
+6
+6
+6
+6
+6
+5
+5
+6
+6.7
+Place Object Scale
+6
+6
+6
+6
+6
+5
+6
+6
+5.4
+Handover Mic
+6
+5
+5
+6
+5
+6
+5
+6
+6.7
+Place Object Stand
+6
+6
+6
+6
+6
+5
+6
+6
+6.7
+Hanging Mug
+6
+3
+2
+3
+4
+0
+3
+4
+5.1
+Place Phone Stand
+6
+6
+6
+6
+6
+6
+6
+6
+6.4
+Lift Pot
+6
+6
+6
+6
+6
+6
+6
+6
+6.8
+Place Shoe
+6
+6
+6
+6
+6
+6
+6
+6
+6.3
+Move Can Pot
+6
+6
+6
+6
+6
+5
+6
+6
+6.5
+Press Stapler
+6
+6
+6
+6
+6
+6
+6
+6
+6.9
+Move Pillbottle Pad
+6
+6
+6
+6
+6
+6
+6
+6
+7.5
+Put Bottles Dustbin
+5
+5
+4
+5
+4
+5
+5
+4
+8.8
+Move Playingcard Away 6
+6
+6
+6
+6
+6
+6
+6
+6.2
+Put Object Cabinet
+6
+6
+4
+4
+4
+4
+4
+4
+6.0
+Move Stapler Pad
+6
+6
+6
+6
+6
+5
+6
+6
+6.8
+Rotate Qrcode
+6
+6
+6
+6
+6
+6
+6
+6
+7.3
+Open Laptop
+6
+6
+6
+6
+6
+6
+6
+6
+5.8
+Scan Object
+6
+6
+6
+5
+6
+4
+5
+5
+5.9
+Open Microwave
+6
+6
+6
+5
+6
+3
+6
+5
+5.7
+Shake Bottle
+6
+5
+5
+6
+6
+6
+5
+6
+6.4
+Pick Diverse Bottles
+6
+4
+4
+4
+4
+6
+4
+5
+5.1
+Shake Bottle Horizontally
+6
+6
+6
+6
+6
+6
+6
+6
+5.7
+Pick Dual Bottles
+6
+6
+6
+6
+6
+6
+6
+6
+6.1
+Stack Blocks Three
+6
+6
+6
+6
+6
+6
+6
+6
+5.3
+Place A2B Left
+6
+6
+6
+6
+6
+6
+6
+6
+6.8
+Stack Blocks Two
+6
+6
+6
+6
+6
+6
+6
+6
+5.8
+Place A2B Right
+6
+6
+6
+6
+6
+6
+6
+6
+5.8
+Stack Bowls Three
+6
+5
+5
+5
+5
+5
+1
+6
+5.4
+Place Bread Basket
+6
+5
+5
+5
+6
+5
+5
+5
+5.6
+Stack Bowls Two
+6
+6
+6
+6
+6
+5
+6
+6
+6.0
+Place Bread Skillet
+6
+6
+6
+5
+6
+5
+6
+6
+5.3
+Stamp Seal
+6
+6
+6
+6
+6
+5
+6
+6
+6.4
+Place Burger Fries
+6
+6
+6
+5
+5
+5
+6
+6
+5.0
+Turn Switch
+6
+3
+3
+3
+3
+3
+3
+3
+4.6
+All 299
+281
+276
+277
+281
+262
+275
+280
+6.1
+Table S5: Successes per RoboTwin task with OpenWAM. n is the number of test episodes of a task. Cache is the
+official cache, Tea is TeaCache, SW is Sparse-WAM and VLA is VLA-Cache. The last column gives the mean TF per
+chunk of DyWAM.
+0
+250
+500
+750
+1000
+1250
+1500
+1750
+2000
+Latency per Action Chunk (ms)
+OpenWAM × LIBERO
+OpenWAM × RoboTwin
+OpenWAM × RoboCasa365
+Cosmos Policy × LIBERO
+Cosmos Policy × RoboCasa
+FastWAM-Joint × LIBERO
+4.9×
+2.8×
+5.0×
+1.5×
+1.5×
+2.9×
+Base
+DyWAM
+Figure S19: Latency per action chunk. Bars show the median and ticks the 95th percentile of the base model (blue)
+and DyWAM (red). Labels give the speedup of the median.
+Base
+DyWAM
+Backbone
+Benchmark
+p50
+p95
+p50
+p95
+Speedup
+OpenWAM
+LIBERO
+788.1
+806.2
+159.6
+165.3
+4.9×
+RoboTwin 2.0
+810.1
+824.9
+287.9
+296.4
+2.8×
+RoboCasa365
+788.2
+809.0
+158.0
+171.2
+5.0×
+Cosmos Policy
+LIBERO
+433.9
+435.8
+282.5
+286.6
+1.5×
+RoboCasa
+479.1
+482.9
+315.6
+331.1
+1.5×
+FastWAM-Joint
+LIBERO
+743.2
+874.4
+258.4
+306.0
+2.9×
+Table S7: Latency per action chunk (ms) of the base model and DyWAM. The speedup is that of the median.
+39
+
+
+[PDF page 40]
+4.74 for DyWAM.
+Backbone
+Model
+Preproc.
+VAE
+Routers
+World
+Action
+Joint
+Sampler
+OpenWAM
+Base
+1.97
+8.72
+–
+462.58
+321.63
+39.39
+0.35
+DyWAM
+1.86
+8.92
+1.79
+59.10
+87.80
+4.50
+0.37
+Cosmos Policy
+Base
+15.35
+103.21
+–
+–
+–
+305.58
+2.06
+DyWAM
+12.49
+100.89
+2.73
+–
+–
+147.42
+1.83
+FastWAM-Joint
+Base
+0.12
+7.73
+–
+442.75
+294.15
+77.88
+0.68
+DyWAM
+0.14
+7.78
+1.48
+73.50
+164.05
+7.99
+0.66
+Table S8: Latency by component on LIBERO (median ms per chunk). World and Action are the forwards of the two
+branches. Joint is the shared attention of OpenWAM and FastWAM-Joint and the single DiT of Cosmos Policy.
+G
+Further Analyses
+This section extends Section 4.3: the full ablation on LIBERO, the levels on the other WAMs, the token budget and the
+compute price.
+G.1
+Full Ablation Results
+Table S9 repeats the ablations of Table 3 on 200 LIBERO test episodes and adds the share of world tokens that the FFN
+computes in each setting.
+Setting
+Succ.
+Keep (%)
+DyWAM (λ=3)
+199
+73.3
+(a) Levels disabled at inference
+w/o SDS
+198
+73.5
+w/o BDS
+195
+73.8
+w/o TDS
+194
+100
+all disabled
+196
+100
+(b) Token selection, 64% kept
+learned FFN router
+194
+64.2
+random
+183
+64.2
+fixed positions
+186
+64.2
+layer skip
+156
+63.3
+(c) Training
+w/o LoRA
+194
+64.5
+staged
+194
+77.1
+Table S9: Full ablation results on LIBERO. Succ. counts the successes out of 200 episodes, and Keep is the share of
+world tokens computed by the FFN.
+G.2
+Levels on the Other WAMs
+On the other WAMs, the step and branch levels also save computation. Table S10 repeats the level ablations of
+Table 3a with the deployed models of Table 1. One level computes in full at inference, and the routers choose as
+deployed. Computing one level in full changes success by less than one point, while the FLOPs per chunk rise by up to
+2.2× without SDS and by 4.1× without BDS on FastWAM-Joint.
+G.3
+Token Budget
+Table S11 gives the reduced budgets of Figure 6 on LIBERO with their FLOPs. Under the most used allocation, k of the
+360 world tokens of each layer pass through the FFN, chosen by the learned FFN router or at random. At equal k, the
+40
+
+
+[PDF page 41]
+Backbone
+Benchmark
+DyWAM
+w/o SDS
+w/o BDS
+w/o TDS
+Cosmos Policy
+RoboCasa
+12.24
+27.44
+16.59
+12.48
+FastWAM-Joint
+LIBERO
+2.68
+3.33
+10.99
+3.22
+Table S10: TF per chunk with one level disabled at inference on the other WAMs. A disabled level computes in full.
+cost per chunk is nearly the same. As fewer tokens are kept, random selection fails more often, and its failed episodes
+run longer, so it ends up more expensive per episode.
+k
+Keep (%)
+TF / chunk
+learned FFN router
+random
+231
+64.2
+2.70
+97.0 (46.6)
+91.5 (58.9)
+198
+55.0
+2.53
+96.5 (47.0)
+55.0 (98.0)
+162
+45.0
+2.34
+78.0 (65.5)
+1.5 (145.2)
+Table S11: Token budget on LIBERO. Entries give the success (%) and, in parentheses, the TF per episode.
+On FastWAM-Joint, the learned FFN router also matters more as fewer tokens are kept. Table S12 repeats the
+budget curve on FastWAM-Joint. The gap of random selection to the learned FFN router grows from 4.65 points at 55%
+to 25.45 points at 45%.
+Keep (%)
+learned FFN router
+random
+55
+96.25 (42.1)
+91.60 (46.7)
+45
+92.55 (44.3)
+67.10 (67.1)
+Table S12: Token budget on FastWAM-Joint (LIBERO), given as in Table S11.
+G.4
+Compute Price
+Table S13 lists every λ that we trained for OpenWAM on LIBERO, the data of Figure 7. A larger λ makes each chunk
+cheaper, but below some cost the failed episodes run until the time limit and the cost per episode rises again. λ = 3 has
+both the highest success and the lowest FLOPs per episode. Section H.5 gives the rule that selects λ for Table 1.
+λ
+SR
+TF/ep.
+TF/chunk
+Chunks
+FFN keep
+0
+97.5
+113.0
+6.82
+16.5
+96.7
+1
+98.5
+86.2
+5.39
+15.8
+87.2
+3
+99.5
+45.1
+2.89
+15.3
+73.3
+6
+96.0
+47.5
+2.72
+17.2
+62.0
+10
+93.5
+47.9
+2.46
+19.1
+49.3
+30
+28.5
+102.1
+1.99
+50.9
+22.2
+Table S13: Compute price on LIBERO with OpenWAM. Chunks is the number of chunks per episode, and FFN keep
+is the share (%) of world tokens computed by the FFN.
+On the test episodes, λ trades success against FLOPs per episode in the same way. Figure S20 trains DyWAM with
+further λ for OpenWAM on LIBERO and RoboTwin and runs them on the test episodes of Table 1. On LIBERO, λ = 1
+reaches 98.65% at 85.4 TF per episode. λ = 10 lowers the FLOPs per chunk from 2.89 to 2.46 TF but reaches only
+93.60% at 48.2 TF per episode, so λ = 3 remains the cheapest. On RoboTwin, λ = 0.3 succeeds as often as λ = 1 at
+71.6 TF per episode, and λ = 3 halves the FLOPs per episode of λ = 1 to 24.2 TF at 90.97% success.
+41
+
+
+[PDF page 42]
+0
+100
+200
+300
+400
+500
+TFLOPs / Episode
+93
+94
+95
+96
+97
+98
+99
+100
+Success (%)
+Official Cache
+TeaCache
+ToCa
+C3ache
+Sparse-WAM
+VLA-Cache
+Base
+λ=1
+λ=3
+λ=10
+OpenWAM × LIBERO
+0
+50
+100
+150
+200
+250
+TFLOPs / Episode
+80
+85
+90
+95
+Official Cache
+TeaCache
+ToCa
+C3ache
+Sparse-WAM
+VLA-Cache
+Base
+λ=0.3
+λ=1
+λ=3
+OpenWAM × RoboTwin
+Figure S20: Success against FLOPs per episode of DyWAM for several λ on the test episodes of OpenWAM. The
+large star marks the λ of Table 1, and the dots mark the methods of Table 1.
+H
+Method and Implementation Details
+This section complements Section 4.1 and Section 3: the backbones and allocations, training, FLOPs, evaluation, the
+selection of λ and the baselines.
+H.1
+Backbones and Allocations
+Table S14 summarizes the three backbones of Table 1. Each keeps its released checkpoint, sampler, action horizon and
+evaluation client. DyWAM adds the four routers and rank-16 LoRA adapters [24], which are merged into the weights
+for deployment.
+OpenWAM [5]
+Cosmos Policy [1]
+FastWAM-Joint [21]
+Benchmarks
+LIBERO, RoboTwin 2.0,
+RoboCasa365
+LIBERO, RoboCasa (24 tasks)
+LIBERO
+Denoising steps
+10 (flow matching)
+5 (EDM-style sampler)
+10 (flow matching)
+World branch
+360 world tokens
+visual latent frames
+video expert, 294 tokens
+Action branch
+32 action tokens
+action, proprioception and value
+frames
+action expert, 32 tokens
+Router input
+234-d
+233-d
+same construction
+Table S14: Backbones of Table 1.
+Allocations.
+An allocation ξ = (τ, b, r) (Section 3.5) consists of the threshold τ of SDS, the world mask b of BDS
+and the attention ratio r of TDS. The step router chooses τ ∈{.99, .98, .97, .95}, and each threshold also caps the
+number S of consecutive skipped steps, at 3, 5, 6 and 8. The world mask computes the world branch at every computed
+step, at every second one or at the first one only, and r ∈{1, .75, .5, .25}. This gives 48 allocations.
+Routers and LoRA.
+The step, branch and attention routers read the same input ϕ(ot), which concatenates an
+RGB thumbnail of the camera image, the proprioceptive state and a hashed bag of instruction words. They are two
+MLPs with one hidden layer. The first outputs the 12 logits of the joint choice (τ, b), so its softmax is the product
+RStep(τ | ot) RBranch(b | τ, ot) of Eq. (9), and the step and branch routers share its weights. The second is the attention
+router. It outputs 12×4 logits, of which the four of the chosen (τ, b) give RAttn
+Token(r | τ, b, ot). The three routers run
+once per chunk and together cost 135,168 FLOPs. OpenWAM generates 32 actions per chunk and executes the first
+n = 10, which L (Eq. (11)) compares with the demonstration. The FFN router has one small MLP gl per layer. In
+sparse world attention (Eq. (7)), the world tokens of OpenWAM form 12 blocks of 30 tokens. Each query block keeps
+the top ⌈rni⌉of the ni key blocks that the attention mask of the backbone lets it see and always attends to all action
+tokens. The coarse term attends from the pooled query to the pooled keys and values of the visible blocks and is scaled
+by a learned per-head scale γi = tanh(w⊤
+h ¯qi/
+√
+d + bh), with wh and bh initialized to zero so that training starts from
+42
+
+
+[PDF page 43]
+the selected blocks alone. Besides summarizing the skipped blocks, the coarse term lets the block scores be trained
+despite the discrete top-k. LoRA covers the attention projections and the FFN of every block in both branches.
+Cosmos Policy.
+Cosmos Policy [1] fine-tunes a latent video diffusion model to denoise the camera images, actions,
+proprioception and values of a chunk as latent frames of one video. Its world branch consists of the visual latent frames
+and its action branch of the others. With five denoising steps. The router input combines a thumbnail of the two cameras,
+the proprioception and the hashed instruction. LoRA covers the attention projections and the MLPs.
+FastWAM-Joint.
+FastWAM-Joint [21] pairs a video expert with an action expert of the same depth in one joint
+attention, in which the video tokens do not attend to the action tokens. We use its public LIBERO checkpoint. The world
+branch is the video expert, with 294 tokens for three latent frames of the two camera views, and the action branch is the
+action expert, with 32 action tokens. When the world branch is skipped (BDS), the action expert attends to the cached
+keys and values of the video tokens in every layer. DyWAM uses the recipe of OpenWAM without changes, with sparse
+world attention on blocks of 14 tokens.
+Algorithm 2 summarizes how DyWAM generates one chunk at inference, with the LoRA merged and the text keys and
+values computed once per episode.
+Algorithm 2 DyWAM inference for one action chunk
+Require: observation ot, routers, merged weights, text keys and values
+1: ξ = (τ, b, r) ←arg maxξ pψ(ξ | ot) {step, branch and attention routers, once per chunk}
+2: draw z1 and a1 from the noise distribution
+3: for k = 1, . . . , K do
+4:
+if δk > τ and fewer than S steps skipped in a row then
+5:
+(vw
+k , va
+k) ←(vw
+k−1, va
+k−1) {SDS: skip the step}
+6:
+else if bk = 1 then
+7:
+va
+k ←f a
+θ (ak, k; Kw, Vw, ot), vw
+k ←vw
+k−1 {BDS: action branch only}
+8:
+else
+9:
+compute the world branch with sparse world attention at ratio r and, in each layer l, the FFN only on the tokens with
+gl(xi) > 0 {TDS}
+10:
+cache Kw, Vw of every layer, compute the action branch and obtain (vw
+k , va
+k)
+11:
+end if
+12:
+zk+1 ←zk + ∆kvw
+k , ak+1 ←ak + ∆kva
+k
+13: end for
+14: execute the first n actions of aK+1
+Here δk is the cosine similarity of the two most recently computed world flows (Eq. (4)), so the first two steps are always
+computed.
+H.2
+Training
+All settings use AdamW with weight decay 0.01, learning rate 10−4 for LoRA, FFN-router and sparse-attention
+parameters and a constant 2×10−4 for the step, branch and attention routers, gradient clipping at norm 1, a global batch
+of 4 windows, rank-16 LoRA and exploration ϵ = 0.2 (Section C.6). Apart from these three routers, the learning rate
+rises linearly over 32 updates and then decays with a cosine schedule. Table S15 gives the number of updates of each
+setting. Every setting trains on one GPU and deploys its final checkpoint.
+OpenWAM trains on 96 windows of the training demonstrations and holds out 32 further windows for the analyses of
+Section B. The normalizers Dnorm and Cnorm of Eq. (11) and the reference losses of Section C.6 are computed once
+before training on the training windows. The normalizer Lnorm (Section 3.5) is the mean flow-matching loss of the
+pre-trained model on four of them.
+Router Gradient.
+The step, branch and attention routers are trained with the grouped estimator of Section C.6. For a
+sampled threshold and world mask, it evaluates all four attention ratios on the same window and gives the same expected
+gradient as Eq. (13).
+43
+
+
+[PDF page 44]
+Noise Levels.
+The flow-matching loss draws the noise levels of the world and action branches independently. The
+action branch thus also learns from world keys and values at another noise level, like those that BDS caches at an earlier
+step.
+FFN Router and Sparse Attention.
+The token mask ml,i = 1[gl(xi) > 0] is used in the forward pass and the
+gradient of σ(gl(xi)) in the backward pass. The inputs of the FFN router are detached, so token routing does not change
+the gradients of the backbone. The block selection of sparse attention is not differentiable. Its scores are trained through
+the coarse term, which uses them inside a softmax. The learned scales γi receive only the flow-matching loss.
+Backbone
+Benchmark
+λ
+Updates
+GPU h
+OpenWAM
+LIBERO
+3
+128
+1.4
+RoboTwin
+1
+128
+0.5
+RoboCasa365
+1
+1,024
+5.0
+FastWAM-Joint
+LIBERO
+3
+128
+0.2
+Table S15: Training runs of DyWAM.
+Figure S21 shows how the routers and the FFN router evolve during training. The routers start from a uniform distribution
+over the allocations and concentrate as training proceeds. For Cosmos Policy, the probability of the sampled allocations
+rises to about 70 times that of a uniform router, and for OpenWAM on RoboCasa365 the router entropy falls from ln 48
+to below 2 nats. The FFN router starts by keeping every world token and settles at 64–67% on the training windows of
+OpenWAM and FastWAM-Joint after about half of the updates.
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Training Progress
+10
+0
+10
+1
+Sampled Prob. (× uniform)
+(a)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Training Progress
+0
+1
+2
+3
+4
+Router Entropy (nats)
+uniform
+(b)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Training Progress
+60
+70
+80
+90
+100
+FFN Keep (%)
+(c)
+OpenWAM × LIBERO
+OpenWAM × RoboTwin
+OpenWAM × RoboCasa365
+Cosmos Policy × LIBERO
+Cosmos Policy × RoboCasa
+FastWAM-Joint × LIBERO
+Figure S21: Training of DyWAM against the fraction of the updates. (a) Mean router probability of the sampled
+allocations relative to a uniform router. (b) Router entropy. The dotted line marks a uniform router over the 48 allocations.
+(c) World tokens kept by the FFN router. Each panel shows the settings whose training logs record its quantity.
+H.3
+FLOPs Accounting
+FLOPs count the matrix multiplications that are executed, at 2 FLOPs per multiply-accumulate: the linear layers and
+the attention products (QK⊤and AV ) of both branches, the four routers and the block scores of the sparse attention.
+Skipped steps, branches and tokens are not executed and not counted. The VAE, the text and vision-language encoders
+and non-matrix operations are excluded for every model. Per chunk is the cost of generating one chunk, and per episode
+sums all chunks of an episode, including those of failed episodes. The base model and DyWAM of a backbone follow
+the same accounting, so FLOPs are comparable within a backbone.
+The cross-attention keys and values of the instruction depend only on the text. DyWAM computes them once per episode,
+and every method is charged the same way.
+Table S16 splits one full denoising step of each backbone by branch and by operator. Joint attention is charged to the
+branch of the query token. On OpenWAM and FastWAM-Joint, the world branch takes nearly all of the computation,
+which is why BDS and TDS save most there. On Cosmos Policy, the visual latent frames of the world take 44% and the
+other non-visual latent frames as much again. BDS and TDS act on the world frames only, while SDS saves on the
+whole network.
+44
+
+
+[PDF page 45]
+Share by branch (%)
+Share by operator (%)
+Backbone
+Layers
+TF / step
+World
+Action
+Other
+Attention
+FFN
+OpenWAM
+30
+3.31
+98.1
+1.9
+0.0
+42.0
+58.0
+Cosmos Policy
+28
+6.85
+43.6
+10.9
+45.5
+51.6
+48.4
+FastWAM-Joint
+30
+2.90
+94.7
+3.7
+1.6
+45.0
+55.0
+Table S16: FLOPs of one full denoising step on LIBERO. Other covers the remaining latent frames of Cosmos Policy
+and the layers outside the transformer blocks of FastWAM-Joint. Attention includes its projections.
+H.4
+Evaluation Protocols
+Every setting uses the official evaluation client of its benchmark and the released checkpoint of its backbone (Table S17),
+and the base model and DyWAM of a setting run on the same episodes, paired by initial state and seed. LIBERO
+validation episodes start from the initial states of the first three test trials and use another policy seed. OpenWAM on
+RoboTwin uses unseen instructions. One of its 300 test episodes fails to initialize in the simulator and is removed for
+every method.
+Backbone
+Benchmark
+Test episodes
+Validation episodes
+OpenWAM
+LIBERO
+4 suites × 10 tasks × 50 initial states,
+seed 42 (2,000)
+4 suites × 10 tasks × initial states
+0–2, seed 7 (120)
+RoboTwin 2.0
+50 tasks × 2 modes × episodes 0–2
+(299)
+episode 3 (100)
+RoboCasa365
+50 tasks × trials 0–9 (500)
+trials 10–11 (100)
+Cosmos Policy
+LIBERO
+as for OpenWAM (2,000)
+as for OpenWAM (120)
+RoboCasa
+24 tasks × 25 trials, seed 195 (600)
+24 tasks × 4 trials, seed 196 (96)
+FastWAM-Joint
+LIBERO
+as for OpenWAM (2,000)
+as for OpenWAM (120)
+Table S17: Evaluation episodes. Episode counts are in parentheses.
+H.5
+Selection of λ
+Each setting selects λ from {10, 3, 1} (OpenWAM on RoboCasa365: {3, 1, 0.3}). It runs the base model and every λ on
+the same validation episodes, and selects the cheapest λ (FLOPs per episode) whose success is at most 3 points below
+the base. If none qualifies, it selects the λ with the most successes, and ties go to fewer FLOPs. Only the selected λ is
+run on the test episodes.
+H.6
+Baselines
+All baselines run on the same checkpoints and samplers as DyWAM. Baselines with a tunable knob select it on the
+validation episodes with the rule of Section H.5.
+Official Cache.
+The released deployment of OpenWAM skips a denoising step and reuses the previous flows when the
+cosine similarity of consecutive world flows exceeds τ = 0.99, with at most three consecutive skipped steps. The base
+model computes all ten steps with the same code.
+TeaCache.
+TeaCache [16] accumulates a rescaled change of the timestep-modulated input between steps and reuses
+the residual of the whole transformer while the accumulated change stays below a threshold, which is 0.2 on OpenWAM
+and FastWAM-Joint.
+ToCa.
+ToCa [19] caches the features of each layer and recomputes a fraction R of the tokens, chosen by their attention
+and cache scores, with a full refresh every N steps. We set R = 0.3 and select N, which gives N = 4 on OpenWAM
+and FastWAM-Joint.
+45
+
+
+[PDF page 46]
+C3ache.
+C3ache [17] reuses computation across chunks. We use the configuration that [20] give for a joint WAM with
+ten denoising steps. Full chunks and cache-reuse chunks alternate. At the first five of the ten steps, a reuse chunk adds
+the transformer residuals that the preceding full chunk stored at the same step instead of running the transformer. On
+OpenWAM, it runs on top of the official cache.
+Sparse-WAM.
+Sparse-WAM [20] selects the informative world tokens with a training-free rule and computes the FFN
+only for them, at all denoising steps. On OpenWAM it keeps 59% of the world tokens. On FastWAM-Joint we use its
+configuration for joint WAMs.
+VLA-Cache.
+VLA-Cache [38] reuses the keys and values of observation tokens that stay static between consecutive
+control steps, except the most task-relevant ones, from a set of layers. We use the configuration released by its authors.
+In a WAM, only the observation frame is eligible for reuse.
+Fast-WAM Action-Only.
+This is the released Fast-WAM checkpoint that acts without imagining the future [21], run
+without acceleration with the official LIBERO client.
+I
+Extended Related Work
+This section extends Section 2. Table S18 places the accelerators that the main paper discusses along the three levels of
+DyWAM and two properties: whether the decision is learned, and whether it depends on the input.
+Method
+Domain
+Step
+Branch
+Token
+Learned
+Input-dependent
+DeepCache [15]
+image
+✓
+–
+–
+–
+–
+FORA [58]
+image
+✓
+–
+–
+–
+–
+∆-DiT [59]
+image
+✓
+–
+–
+–
+–
+FasterCache [40]
+video
+✓
+–
+–
+–
+–
+TeaCache [16]
+video
+✓
+–
+–
+–
+✓
+ToCa [19]
+image, video
+✓
+–
+✓
+–
+✓
+ToMeSD [18]
+image
+–
+–
+✓
+–
+✓
+Sparse VideoGen [41]
+video
+–
+–
+✓
+–
+✓
+Progressive distillation [12]
+image
+✓
+–
+–
+✓
+–
+DyDiT [23]
+image
+–
+–
+✓
+✓
+✓
+Official cache [4, 5]
+WAM
+✓
+–
+–
+–
+✓
+C3ache [17]
+WAM
+✓
+–
+–
+–
+–
+Flash-WAM [34]
+WAM
+✓
+–
+–
+✓
+–
+LingBot-VA [3]
+WAM
+–
+✓
+–
+–
+–
+Fast-WAM [21]
+WAM
+–
+✓
+–
+✓
+–
+Sparse-WAM [20]
+WAM
+–
+–
+✓
+–
+✓
+VLA-Cache [38]
+VLA
+–
+–
+✓
+–
+✓
+SpecPrune-VLA [39]
+VLA
+–
+–
+✓
+–
+✓
+DyWAM
+WAM
+✓
+✓
+✓
+✓
+✓
+Table S18: Accelerators by the computation they skip. Step, Branch and Token mark methods that skip or reuse
+denoising steps, the imagination of the future while acting, or tokens. Learned marks a trained skip, and Input-dependent
+a skip that changes with the input at inference.
+Caching in Diffusion Models.
+Feature caches exploit the similarity of consecutive denoising steps. DeepCache [15],
+FORA [58] and ∆-DiT [59] reuse features on a fixed schedule, FasterCache [40] also reuses the unconditional branch of
+classifier-free guidance, and TeaCache [16] decides from the change of the timestep-modulated input when to reuse.
+These caches decide at the step level with a rule set by hand. The official cache of OpenWAM [5] and DreamZero [4]
+brings the same idea to WAMs, with a threshold on the cosine similarity of the predicted flows. DyWAM learns the
+threshold per chunk from the action error, and combines it with the two finer levels.
+46
+
+
+[PDF page 47]
+Fewer Sampling Steps.
+Better solvers [10, 11] and distillation [12–14] reduce the number of denoising steps for every
+input alike, and Flash-WAM [34] distills both branches of a WAM to one step. DyWAM keeps the released sampler and
+decides per chunk how many of its steps to compute, so it is complementary to these methods.
+Token Reduction.
+Token merging [18], token-wise caching [19] and sparse attention [41, 42] cut the tokens of image
+and video diffusion transformers, and dynamic networks [23, 43, 48–51] learn which tokens to compute. For robot
+policies, VLA-Cache [38] and SpecPrune-VLA [39] reuse or prune static visual tokens, and Sparse-WAM [20] selects
+the informative world tokens of a WAM without training. DyWAM learns the token selection with the model, and
+applies it only at the denoising steps that the coarser levels compute.
+Imagination in WAMs.
+WAMs differ in how much of the future they imagine at deployment. LingBot-VA [3, 36]
+denoises the video only part of the way, and Fast-WAM [21] trains a model that acts without imagining at test time.
+Both fix the amount of imagination once for all inputs. DyWAM keeps the imagination of the released model and lets
+the input decide how much of it to compute: more at the start of a RoboTwin episode, and more of the world tokens
+where the scene is about to change (Section D).
+Outlook.
+The three levels of DyWAM are general: any WAM that denoises a world branch and an action branch with
+a multi-step sampler exposes them. Learning the allocation jointly with distillation, so that the router can also choose
+among few-step samplers, and extending the allocation to the vision-language encoder are natural next steps.
+47

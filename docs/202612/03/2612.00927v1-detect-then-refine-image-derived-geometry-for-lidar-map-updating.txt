@@ -1,0 +1,972 @@
+
+[PDF page 1]
+Detect Then Refine: Image-Derived Geometry for LiDAR Map Updating
+Chad Lin1
+Tat-Jun Chin1
+Sourav Garg2
+Feras Dayoub1
+Australian Institute for Machine Learning (AIML), Adelaide University, Australia1
+Robotics Research Center, IIIT-Hyderabad, India2
+{chad.lin, tat-jun.chin, feras.dayoub}@adelaide.edu.au
+sourav.garg@iiit.ac.in
+Abstract— City-scale LiDAR point-cloud maps are widely
+deployed in autonomous driving and urban planning, yet they
+decay as the world changes. Buildings are constructed, demol-
+ished, or remodeled. Keeping them current by re-surveying with
+LiDAR is accurate but costly, and thus updates occur only at
+low frequency. Cameras offer a complementary, high-frequency
+signal: 2D images are cheap and ubiquitous, and feed-forward
+image-to-3D predictors have advanced rapidly, making image-
+derived geometry an increasingly viable proxy for LiDAR,
+though still a noisier one. We frame camera-driven map
+maintenance as coupled change detection and change-object
+refinement, which raises an ordering question: refine image-
+derived points to LiDAR-grade quality and then detect change,
+or detect change first and refine the changed region only? We
+first characterize the gap between image-derived and LiDAR
+geometry, separating absolute pose error from relative shape
+error, and show that refinement is needed for existing image-
+derived geometry methods. We then compare optimization-
+based and learned refinement of the change-object points
+isolated by 3D change detection. We present the first systematic
+evaluation of image-derived geometry for LiDAR map updating,
+benchmarking on the SceneEditedV2 dataset, where our refine-
+ment reduces both P95 absolute error and relative shape error
+on VGGT-derived geometry from 1.521 m to 1.231 m and from
+0.530 m to 0.313 m, respectively. Our source code is available
+at: https://github.com/ChadLin9596/SceneUpdate-Detect-Then-
+Refine.
+I. INTRODUCTION
+High-definition (HD) point-cloud maps provide geometric
+priors for localization, perception, and motion planning,
+but their value depends on agreement with the physical
+environment. As urban scenes change, outdated geometry can
+undermine map-based autonomy [1], [2]. Repeated surveys
+with mapping-grade LiDAR provide accurate updates but
+are costly to perform frequently at city scale. Cameras
+offer a complementary source of current observations, and
+recent image-to-3D methods have substantially improved the
+geometry recoverable from RGB images [3], [4], [5], [6], [7].
+This raises a practical question: can image-derived geometry
+be made sufficiently accurate for updating an existing LiDAR
+map?
+Map updating imposes stricter requirements than conven-
+tional visual reconstruction. Image-derived geometry must be
+correctly positioned in the global map frame while remaining
+geometrically consistent across views. Refinement is par-
+ticularly difficult for changed regions because their current
+surfaces may be absent from the outdated map, violating the
+surface-overlap assumption underlying standard point-cloud
+Fig. 1: Why detect before refinement? The outdated LiDAR
+map (bottom left) does not contain the corresponding build-
+ing surface which can be seen by images (top left). Refining
+the complete image reconstruction (top right) therefore cre-
+ates invalid correspondences with obsolete geometry (middle
+right). We first localize the change and then refine only its
+image-derived points using persistent LiDAR surroundings
+as an indirect metric reference (bottom right).
+registration. We focus on additive building-surface changes
+and use persistent surroundings, including the ground and
+neighboring structures, as an indirect metric reference for
+geometry that has no current LiDAR observation.
+This asymmetry creates an ordering question. Refining
+the complete image reconstruction before detecting changes
+exposes the process to invalid correspondences between new
+surfaces and the outdated map. Alternatively, detecting the
+changed region first allows refinement to operate on its
+image-derived geometry using only persistent map context.
+We therefore investigate whether refinement should precede
+change detection or whether a detect-then-refine strategy
+produces more reliable map updates.
+A recent work introduced SceneEdited, a city-scale bench-
+mark for updating LiDAR point-cloud maps from current
+arXiv:2612.00927v1  [cs.CV]  1 Dec 2026
+
+
+[PDF page 2]
+RGB observations [8]. SceneEdited defined the image-guided
+point-cloud map-updating task, provided controlled outdated-
+map variants and multimodal change annotations, and evalu-
+ated initial image-to-3D baselines. The results exposed a gap
+between detecting where a map has changed and recovering
+geometry accurate enough to insert into it. The present
+work addresses that next stage. We extend SceneEdited with
+a building-focused collection, denoted SceneEditedV2, and
+investigate how reconstruction errors propagate through a
+change-aware map-updating pipeline.
+Our contributions are as follows:
+• We
+introduce
+SceneEditedV2,
+a
+building-surface-
+focused extension containing 104 scenes, with refine-
+ment supervision and geographically disjoint training,
+validation, and test partitions.
+• We introduce an evaluation protocol that separates abso-
+lute map-frame error from cross-frame relative consis-
+tency error, and use it to characterize COLMAP, Depth
+Anything 3, VGGT, and MapAnything at two sampling
+resolutions.
+• We propose scene-specific online flow matching for
+refining image-derived change geometry using persis-
+tent LiDAR context, without requiring current LiDAR
+observations of the changed surface.
+• We demonstrate that change localization is important for
+effective refinement: whole-scene refinement generally
+degrades geometry, whereas detect-then-refine enables
+substantial reductions in map-frame and cross-frame
+consistency errors.
+II. RELATED WORKS
+a) Long-term map maintenance and image-guided up-
+dating: Maintaining a geometrically consistent representa-
+tion of a changing environment is a longstanding problem
+in robotics. Early work on long-term 3D map maintenance
+investigated how repeated observations can be integrated
+while suppressing transient or dynamic geometry [9]. Sub-
+sequent systems have updated high-definition (HD) maps
+from crowdsourced vehicle LiDAR [10] or from semantic
+landmarks extracted from geo-referenced dashboard-camera
+videos [11]. Most directly related to the work, SceneEdited
+introduced a city-scale benchmark for updating LiDAR maps
+from current RGB observations, including controlled map
+edits, multimodal change annotations, and initial image-to-
+3D reconstruction baselines [8]. The present work builds on
+SceneEdited but addresses the subsequent geometric prob-
+lem: determining whether image-derived change geometry
+is sufficiently accurate for insertion into a metric map and
+refining its global placement and local shape using the
+unchanged LiDAR surroundings.
+b) Change detection in evolving 3D environments: Map
+change detection has been studied using both image-to-map
+comparison and multi-temporal 3D observations. Yew and
+Lee reconstruct point clouds from vehicle images collected
+at different times, apply learned non-rigid registration, and
+subsequently detect structural differences [12]; this repre-
+sents a refine-then-detect ordering, whereas we explicitly
+examine whether change localization should precede geomet-
+ric refinement. Diff-Net detects map changes by comparing
+features from current camera images with rendered HD-
+map observations [13]. For point-cloud inputs, ME-CPT
+introduces a cross-temporal transformer for learning change
+features from multi-temporal airborne LiDAR [14].
+Related work on persistent scene representations, includ-
+ing Living Scenes [15] and GaME [16], relocalizes objects
+or updates scene models as environments evolve. These
+approaches primarily detect change, associate repeated ob-
+servations, or update reconstructed scene representations.
+In contrast, we study the recovery of metrically consistent
+geometry for a changed object whose current surface is
+observed only in RGB images and has no valid counterpart
+in the outdated LiDAR map.
+c) Image-derived geometry and cross-source refine-
+ment: Classical structure-from-motion and multi-view stereo
+pipelines such as COLMAP recover camera poses and dense
+geometry through feature correspondence, geometric opti-
+mization, and multi-view fusion [3], [4]. More recent feed-
+forward models directly predict depth, point maps, camera
+parameters, or correspondences from one or more images.
+DUSt3R [17] and MASt3R [18] formulate reconstruction
+and matching in a common 3D representation, while VGGT
+jointly predicts cameras, depth, point maps, and tracks [5].
+MapAnything extends feed-forward reconstruction to met-
+rically grounded and heterogeneous geometric inputs [6],
+and Depth Anything 3 targets reconstruction from arbitrary
+collections of views [7]. The original SceneEdited study eval-
+uated DUSt3R, MASt3R, and VGGT as sources of geometry
+for map updating [8]. Once reconstructed, such geometry can
+be aligned using iterative closest point [19], [20], closed-
+form similarity alignment [21], robust correspondence-based
+estimators such as TEASER++ [22], or learned cross-source
+registration methods [23]. Recent approaches including Rec-
+tified Point Flow [24] and Register Any Point [25] instead
+formulate point-cloud registration as conditional point gen-
+eration using flow matching.
+Prior work has investigated camera-based map-change
+detection, LiDAR-based PCM updating, cross-source point-
+cloud registration, and the continual adaptation of neural
+scene representations. However, existing methods generally
+either stop at change localization, require a current range
+observation of the changed surface, or assume source–target
+surface overlap during registration. We instead study whether
+image-derived geometry for a changed object can be refined
+using only the unchanged LiDAR context that surrounds it,
+and whether this refinement should occur before or after
+change localization.
+III. METHODOLOGY
+A. Problem Formulation
+SceneEdited [8] proposes the map update problem formu-
+lation:
+  \b e gin {alig
+n
+ed} P _{\te
+x
+t
+ {up
+d}} & = 
+\texttt {MapUpdate}\ \!\bigl (P_{\text {out}}, \mathcal {I}_{\text {curr}}\bigr ), \\[4pt] \text {with} \qquad P_{\text {upd}} &\approx P^*_{\text {upd}} . \end {aligned} 
+(1)
+
+
+[PDF page 3]
+Here, Pout is the outdated 3-D LiDAR point cloud, Icurr is
+a set of geo-referenced RGB images observing the current
+scene, and P ∗
+upd is the ground-truth point cloud. We further
+reduce MapUpdate into Refinement and Update, sep-
+arating the quality of refinement from the question of what
+is inserted into Pout.
+  \beg i n {aligned
+}
+ \hat {\ma
+t
+h
+cal { I}}_{\
+t
+ext { curr}} &= \t
+e
+xttt {Refinement}\ \!\bigl (P_{\text {out}}, \mathcal {I}_{\text {curr}}\bigr ), \\[4pt] P_{\text {upd}} &= \texttt {Update}\ \!\bigl ( P_{\text {out}}, \mathcal {I}_{\text {curr}}, \hat {\mathcal {I}}_{\text {curr}} \bigr ). \end {aligned} 
+(2)
+B. Change Detection and Refinement
+Compared
+to
+the
+standard
+registration
+problem,
+Refinement
+takes
+asymmetric
+inputs,
+which
+makes
+incorrect association likely. We introduce change detection
+into the refinement process, which raises an ordering
+question: whether Refine then Detect or Detect
+then Refine.
+  \beg in { aligne d
+} 
+\tex t tt {Refine then 
+D
+etect
+}
+ & :
+\\ P _ {\text {cu
+r
+r}}^{ \ m
+athc
+a
+l {I} } &= \texttt 
+{
+ImgTo 3D P
+redi
+c
+to r}\
+ \!\ b ig l
+ ( \m athca
+l {I}_ {\te xt {cu r
+r }
+} \b i gr )\\ \hat {P}_
+{
+\text
+ 
+{curr } }^{\mathcal 
+{
+I}} & = 
+\tex
+t
+tt {R e fine m ent}\ 
+\
+!\bigl ( P_
+{
+\t e
+xt { o ut}}, P_{\
+t ext {c u r
+r}}^
+{
+\m ath
+cal { I} }
+ \big r ) \\ C_{\text {curr}} &= \texttt {ChangeDetect}\ \!\bigl (P_{\text {out}}, \hat {P}_{\text {curr}}^{\mathcal {I}} \bigr )\\ \hat {P}_{\text {curr}}^{\mathcal {I}, C} &\leftarrow \hat {P}_{\text {curr}}^{\mathcal {I}}, C_{\text {curr}} \\ \texttt {Detect then Refine} &:\\ P_{\text {curr}}^{\mathcal {I}} &= \texttt {ImgTo3DPredictor}\ \!\bigl ( \mathcal {I}_{\text {curr}} \bigr )\\ C_{\text {curr}} &= \texttt {ChangeDetect}\ \!\bigl (P_{\text {out}}, P_{\text {curr}}^{\mathcal {I}}\bigr ) \\ \hat {P}_{\text {upd}} &= P_{\text {out}} + \texttt {COLMAP}\ \!\bigl (\mathcal {I}_{\text {curr}}, C_{\text {curr}}\bigr )\\ \hat {P}_{\text {curr}}^{\mathcal {I}} &= \texttt {Refinement}\ \!\bigl ( \hat {P}_{\text {upd}}, P_{\text {curr}}^{\mathcal {I}} \bigr )\\ \hat {P}_{\text {curr}}^{\mathcal {I}, C} &\leftarrow \hat {P}_{\text {curr}}^{\mathcal {I}}, C_{\text {curr}} \\ \label {eq:form} \end {aligned} 
+(3)
+Here ˆP I,C
+curr
+is the changed object seen in the images but
+missing from Pout.
+C. Context-Guided Refinement
+1) Iterative-Closest Point (ICP): ICP [19], [20] is a well-
+studied method for point cloud registration. It iteratively
+finds nearest neighbor point pairs between source and target
+point clouds, estimates a rotation matrix by singular value
+decomposition (SVD) and computes a translation vector to
+minimize distances between rotated image-derived and Li-
+DAR point clouds. We utilize ICP to find one rotation matrix
+and one translation vector per image frame by minimizing the
+distance between image-derived and LiDAR points within
+the field of view (FOV) of the corresponding frame. We
+terminate when the process reaches 20 iterations, when the
+mean distance between nearest points fall below than 10−6 m
+or when the change in mean distance across iterations falls
+below 10−6 m. We constrain the rotation to yaw only and
+the translation to x and y.
+2) Graph-Optimization: Inspired by Pose Graph Opti-
+mization (PGO) [26] and Pseudo-LiDAR++ [27], we im-
+plement a graph-based optimization that treats each image-
+derived point as a vertex in the graph. Each vertex finds
+the displacement that minimizes average distance error from
+linked edges. We build cross LiDAR-image edges and inner-
+image edges to minimize distances between LiDAR and
+image-derived points while maintaining the image-derived
+relative geometry.
+• minimize distances between LiDAR and image points
+on the same pixels, where initial distance must be less
+than dlid
+img and both points belong to unchanged objects.
+• retain original distance between an image point and its
+K neighboring pixels, where the original distance must
+be less than dimg
+img
+We set dlid
+img to 3 m, K to 13, and dimg
+img to 10 m. In addition,
+we constrain the movable directions of each vertex along
+each pixel ray direction. For memory efficiency, we optimize
+this graph by Adam optimizer [28] with 301 steps and 0.03
+learning rate instead of building an n × m Jacobian matrix
+over edges and points.
+Fig. 2: Model Architecture
+3) Online Flow Matching: We also cast refinement as
+a generation problem. We train a flow matcher [29], [30]
+model to build a flow field between image-derived points
+and targeted LiDAR point clouds. We assume each scene will
+have different velocity fields, so we retrain the flow matching
+model for every scene. Fig. 2 shows the corresponding archi-
+tecture. In the training stage, we scale both image and LiDAR
+points within the FOV of their corresponding image frames
+and randomly sample 10, 000 point pairs and t between 0 and
+1 for 300 iterations. During inference, we take the velocity
+at t = 0.5 and estimate a one-step displacement for each
+image-derived point (midpoint sampling). We further form
+a grid Laplacian on each image to smooth the displacement
+magnitude of local patches.
+D. Map Update
+The goal is to insert buildings visible in the images but
+absent from the outdated LiDAR point cloud. We directly
+apply change detection on the refined image-derived point
+clouds and insert them into the outdated LiDAR point clouds,
+forming Pupd.
+IV. EXPERIMENTS AND RESULTS
+A. Datasets
+We annotate a new set of outdated scenes, SceneEditedV2,
+focusing on visible building surfaces. The train, valida-
+tion and test splits contain 64/10/30 scenes, which contain
+3969/680/1786 images, respectively.
+
+
+[PDF page 4]
+Abs. Err. (10% Res.)
+Rel. Err. (10% Res.)
+Abs. Err. (100% Res.)
+Rel. Err. (100% Res.)
+Lidar
+DepAny[7]
+COLMAP[3], [4]
+VGGT[5]
+MapAny[6]
+Fig. 3: Abs. and Rel. Err. per percentile and Abs. Err. Heat Map: The first and second rows show errors per percentiles
+averaged over the whole validation set. We visualize one scene by its RGB color and render the absolute error (without
+occlusion filtering) per point in the third and last row, respectively.
+TABLE I: Metric Comparison of image-derived geome-
+try: CD, MHD and MPD use unfixed point pair (nearest
+neighbor) to compute error, where PN is the maximum
+distance over the best N percent fixed point pair (pixel-level
+association and occlusion filtering).
+Abs. Err.
+Rel. Err.
+Method
+CD↓MHD↓MPD↓P50 ↓P85 ↓P95 ↓P50 ↓P85 ↓P95 ↓
+DepAny
+5.472
+1.301
+0.732
+1.066 4.613 9.364 1.053 2.940 4.036
+COLMAP 1.004
+0.293
+0.135
+0.271 2.217 7.703 0.036 0.110 0.376
+VGGT
+1.182
+0.445
+0.262
+0.662 2.055 5.290 0.051 0.237 0.696
+MapAny
+2.152
+0.690
+0.481
+1.023 2.913 6.427 0.087 0.209 0.332
+B. Evaluation
+a) Fixed Correspondences:
+The Chamfer Distance
+(CD), Modified Hausdorff Distance (MHD), and Median
+Point Distance (MPD) associate points by nearest neighbor,
+so the correspondence is chosen by the prediction being
+evaluated. Noisy geometry can therefore match whichever
+target point is closer, and the resulting scores conceal how
+much of an object is aligned and how much is displaced.
+Instead, we fix correspondences by pixel identity, projecting
+the target LiDAR map into frame t with known camera
+parameters. We retain the LiDAR point of smallest depth,
+discarding the rest as occluded, giving the visible set Pt,full.
+Every pixel holding both a retained LiDAR point and an
+image-derived point forms a pair regardless of whether they
+
+
+[PDF page 5]
+TABLE II: Quantitative Errors of Change Objects in test set
+VGGT[5]
+MapAny[6]
+Abs. Err.
+Rel. Err.
+Abs. Err.
+Rel. Err.
+Method
+P50 ↓
+P85 ↓
+P95 ↓
+P50 ↓
+P85 ↓
+P95 ↓
+P50 ↓
+P85 ↓
+P95 ↓
+P50 ↓
+P85 ↓
+P95 ↓
+wo. refinement
+0.359
+0.780
+1.521
+0.050
+0.241
+0.530
+1.076
+1.493
+2.192
+0.087
+0.190
+0.274
+No CD Map
++ icp
+0.541 ↗
+0.955 ↗
+1.653 ↗
+0.153 ↗
+0.325 ↗
+0.539 ↗
+0.908 ↘
+1.403 ↘
+2.096 ↘
+0.186 ↗
+0.415 ↗
+0.589 ↗
++ graph
+0.496 ↗
+1.204 ↗
+2.082 ↗
+0.065 ↗
+0.321 ↗
+0.609 ↗
+1.124 ↗
+1.761 ↗
+2.657 ↗
+0.097 ↗
+0.254 ↗
+0.441 ↗
++ flow match
+0.656 ↗
+1.162 ↗
+1.911 ↗
+0.073 ↗
+0.322 ↗
+0.685 ↗
+1.109 ↗
+1.763 ↗
+2.571 ↗
+0.120 ↗
+0.431 ↗
+0.953 ↗
+CD Map by
+(ME-CPT, VGGT)
++ icp
+0.368 ↗
+0.743 ↘
+1.458 ↘
+0.086 ↗
+0.237 ↘
+0.437 ↘
+0.691 ↘
+1.109 ↘
+1.812 ↘
+0.117 ↗
+0.282 ↗
+0.436 ↗
++ graph
+0.381 ↗
+0.895 ↗
+1.670 ↗
+0.061 ↗
+0.253 ↗
+0.550 ↗
+0.817 ↘
+1.273 ↘
+2.114 ↘
+0.073 ↘
+0.254 ↗
+0.556 ↗
++ flow match
+0.262 ↘
+0.563 ↘
+1.231 ↘
+0.057 ↗
+0.148 ↘
+0.313 ↘
+0.544 ↘
+0.924 ↘
+1.567 ↘
+0.093 ↗
+0.209 ↗
+0.313 ↗
+CD Map by
+(ME-CPT, MapAny)
++ icp
+0.375 ↗
+0.720 ↘
+1.437 ↘
+0.092 ↗
+0.245 ↗
+0.442 ↘
+0.705 ↘
+1.147 ↘
+1.830 ↘
+0.131 ↗
+0.296 ↗
+0.436 ↗
++ graph
+0.343 ↘
+0.839 ↗
+1.630 ↗
+0.065 ↗
+0.253 ↗
+0.574 ↗
+0.900 ↘
+1.401 ↘
+2.254 ↗
+0.086 ↘
+0.314 ↗
+0.673 ↗
++ flow match
+0.272 ↘
+0.558 ↘
+1.218 ↘
+0.057 ↗
+0.163 ↘
+0.347 ↘
+0.559 ↘
+0.953 ↘
+1.631 ↘
+0.092 ↗
+0.210 ↗
+0.342 ↗
+GT CD Map
++ icp
+0.350 ↘
+0.686 ↘
+1.405 ↘
+0.078 ↗
+0.208 ↘
+0.395 ↘
+0.660 ↘
+1.067 ↘
+1.758 ↘
+0.111 ↗
+0.243 ↗
+0.339 ↗
++ graph
+0.308 ↘
+0.660 ↘
+1.410 ↘
+0.056 ↗
+0.185 ↘
+0.379 ↘
+0.809 ↘
+1.164 ↘
+1.936 ↘
+0.061 ↘
+0.185 ↘
+0.351 ↗
++ flow match
+0.250 ↘
+0.520 ↘
+1.186 ↘
+0.056 ↗
+0.146 ↘
+0.310 ↘
+0.529 ↘
+0.886 ↘
+1.534 ↘
+0.091 ↗
+0.205 ↗
+0.296 ↗
+RGB + CD
+lidar
+VGGT
+refined by ICP
+refined by graph refined by flow
+GT
+Fig. 4: Qualitative Results across Refinement: Change masks predicted by ME-CPT(VGGT) are shown in the first column
+and their corresponding VGGT points are the white points from 3rd to 6th columns, where the white points in the last
+column are ground truth change object points.
+are the closest point pair.
+b) Occlusion Filtering: Because LiDAR returns on
+foreground objects are sparse, background points project
+through the gaps between them and pair with foreground
+image points. We remove these wrong associations by ex-
+ploiting the resolution dependence of the projection. We
+repeat the projection process but on a 10% resolution image
+plane, yielding Pt,low: the foreground object occludes a
+wider neighborhood, and the background object points that
+survived through the gaps are suppressed. Thus, we further
+filter Pt,full by Pt = Pt,full ∩Pt,low.
+c) Metrics: Absolute Error (Abs. Err.) is the L2 dis-
+tance between the LiDAR and image-derived points at each
+pixel in Pt, reported as a percentile distribution so that
+aligned and misaligned portions remain distinguishable. Rel-
+ative Error (Rel. Err.) measures the cross-frame consistency
+of image-derived geometry regardless of global pose. For
+pixels i ∈Ps and j ∈Pt in different frames, we only accept
+the pair when their LiDAR points satisfy ∥xlid
+i
+−xlid
+j ∥<
+dmax with dmax = 0.2 m, so that both pixels observe the
+same physical surface. Pixels with no partner within dmax
+are discarded. We then report Eq. (5). Association here is
+computed on LiDAR alone, so unlike CD or MHD it cannot
+be influenced by the geometry under evaluation.
+  \t ext {
+A
+bs. E
+r
+r .} &
+= \ b i g \
+{
+\, 
+\|x_ i^{i m
+g } - x_i
+^
+{ lid}
+\
+|_ 2 \;:\
+;
+ i \i
+n \
+ma t
+h c al { P }_t \, \b ig \}
+ 
+\ labe
+l { e q:ab
+s} \\[1pt] \text {Rel. Err.} &= \Big \{\, \big |\, \|x_i^{img} - x_j^{img}\|_2 - \|x_i^{lid} - x_j^{lid}\|_2 \,\big | \;:\; \nonumber \\ &\qquad i \in \mathcal {P}_s,\; j \in \mathcal {P}_t,\; s \neq t,\; \|x_i^{lid} - x_j^{lid}\|_2 < d_{max} \,\Big \} \label {eq:rel}
+(5)
+
+
+[PDF page 6]
+Outdated LiDAR
+GT
+RGB Img.
+CD Map (ME-CPT, VGGT)
+Absolute Error
+VGGT
+VGGT (flow match)
+MapAny
+MapAny (flow match)
+Relative Error
+VGGT
+VGGT (flow match)
+MapAny
+MapAny (flow match)
+Fig. 5: Qualitative Results across VGGT and MapAny: We visualize the errors by lines and render them based on their
+distance. MapAny points after refinement have lower absolute distances but their wall points on the left side are split into
+layers after refinement.
+C. Is current image-derived geometry accurate enough for
+map updating?
+To answer this question, we evaluate four sources of
+image-derived geometry: DepAny [7], COLMAP [3], [4],
+VGGT [5], and MapAny [6]. All operate at a common
+resolution (392 × 518), and are scored on the same Pt
+restricted to pixels where every method produces a valid
+point. Also, we employ DepAny [7] and YOLO[31] to further
+mask out pixels belonging to sky, pedestrian, and vehicles.
+Comparing Tab. I and Fig. 3, we first identify a limitation
+of the CD, MHD, and MPD metrics: they miss the shattered
+surface reconstruction seen in COLMAP. Also, any single
+average-based number will be misleading if two curves
+intersect, and most of the curves in Fig. 3 do.
+This also answers whether current image-derived geometry
+is accurate enough for map updating: no. COLMAP-based
+point clouds have shattered surfaces even though it reaches
+the lowest errors. VGGT has the smallest fraction of large
+absolute errors but larger relative errors. MapAny has the
+smallest fraction of large relative errors but its absolute errors
+are consistently higher than VGGT.
+D. Does detecting the change before refinement matter?
+a) 3D Change Detection Model:
+We adopt ME-
+CPT [14] as the 3D change detection model, which employs
+PointTransformerV3 [32] to predict per-voxel change labels
+between two point clouds. We retrain ME-CPT on the Sce-
+neEditedV2 training set in the cross-modal setting required
+
+
+[PDF page 7]
+TABLE III: Online flow-matching ablation using ground-
+truth change masks. P UC
+out denotes the unchanged subset
+of the outdated LiDAR map, while
+ˆPupd denotes the
+pseudo-updated target formed by inserting COLMAP points
+at changed pixels into Pout. “Post.” indicates whether
+grid-Laplacian smoothing is applied to the predicted point
+displacements. P50, P85, and P95 are the corresponding
+percentiles of absolute map-frame error (Abs. Err.) and cross-
+frame relative-consistency error (Rel. Err.); lower is better.
+Bold indicates the best result in each column.
+Abs Err.
+Rel Err.
+target
+Post. P50 ↓
+P85 ↓
+P95 ↓
+P50 ↓
+P85 ↓
+P95 ↓
+P UC
+out
+0.338
+0.642
+1.299
+0.063
+0.199
+0.426
+P UC
+out
+V
+0.357
+0.657
+1.317
+0.059
+0.193
+0.415
+ˆPupd
+0.247
+0.524
+1.189
+0.058
+0.156
+0.323
+ˆPupd
+V
+0.250
+0.520
+1.186
+0.056
+0.146
+0.310
+by our task, pairing the LiDAR reference map against image-
+derived geometry: one model for LiDAR–VGGT and one for
+LiDAR–MapAny. We select each model’s best checkpoint
+on the validation set. During inference of the test set, we
+voxelize the image-derived points, pass them to the corre-
+sponding model, and propagate the predicted voxel labels
+back to the image-derived points (pixels), which yields 2D
+change maps for the subsequent map update.
+b) Change Object Focused Metric: As in Sec. IV-C,
+we score on pixels valid across VGGT and MapAny, but
+we further restrict the point pairs for evaluation to change
+objects only using ground truth change labels. The ground
+truth change labels ensure that the number of evaluation point
+pairs is identical and unaffected by false positives or false
+negatives, so the predicted change map is the only factor
+affecting refinement quality in Eq. (3).
+c) Joint Change Detection and Refinement: We refine
+the SceneEditedV2 test scenes and compare both Refine
+then Detect (No CD Map block) and Detect then
+Refine in Tab. II. The results show that Refine then
+Detect genuinely makes the geometry worse. In contrast,
+Detect then Refine improves both absolute and rela-
+tive error on VGGT point clouds refined by ICP and flow
+matching and improves absolute error on MapAny point
+clouds for all refinement methods.
+E. Which refinement method is best, and why?
+From Tab. II, we observe that flow matching has the lowest
+P95 errors compared to the other two refinement methods
+across VGGT, MapAny and predicted change maps. We
+visualize refinement results in Fig. 4. Comparing the errors
+between VGGT and MapAny, VGGT has consistently lower
+absolute errors at all three measured percentiles, and lower
+relative shape error at P50 and P85 but not at P95. We also
+visualize and compare VGGT and MapAny in Fig. 5 using
+the change maps predicted from the LiDAR-VGGT model.
+In general, VGGT point clouds refined by flow matching
+are the best combination. They not only have the lowest
+absolute errors but also acceptable relative shape precision.
+F. Ablation Study for Online Flow Matching
+In the Detect then Refine pipeline, we insert
+COLMAP points at changed pixels into outdated LiDAR
+point clouds Pout, yielding a pseudo updated LiDAR ˆPupd.
+Here we distinguish it by training the velocity field between
+unchanged image-derived point clouds and unchanged Li-
+DAR point clouds P UC
+out , then mapping P I
+curr to ˆP I
+curr. The
+results are listed in Tab. III and show that the pseudo updated
+LiDAR ˆPupd reduces the absolute error substantially.
+V. CONCLUSION
+We introduced a building surface focused extension Sce-
+neEditedV2, demonstrated the limitation of existing evalua-
+tion metrics and introduced the absolute map-frame accuracy
+and relative shape precision across LiDAR point clouds
+and image-derived geometry modalities. We also discussed
+the ordering question caused by the asymmetry between
+outdated maps and current image scenes, and pivoted the map
+update problem into a Detect then Refine pipeline.
+We further analyzed and demonstrated the performance of
+three different refinement processes across different predicted
+change maps, showing promising improvements from flow
+matching. Future work will focus on conditional flow match-
+ing, incorporating semantic features in the flow matching
+process.
+REFERENCES
+[1] K. Jo, C. Kim, and M. Sunwoo, “Simultaneous localization and map
+change update for the high definition map-based autonomous driving
+car,” Sensors, vol. 18, no. 9, p. 3145, 2018.
+[2] D. Pannen, M. Liebner, W. Hempel, and W. Burgard, “How to keep hd
+maps for automated driving up to date,” in 2020 IEEE International
+Conference on Robotics and Automation (ICRA).
+IEEE, 2020, pp.
+2288–2294.
+[3] J. L. Sch¨onberger and J.-M. Frahm, “Structure-from-motion revisited,”
+in Proceedings of the IEEE conference on computer vision and pattern
+recognition, 2016, pp. 4104–4113.
+[4] J. L. Sch¨onberger, E. Zheng, J.-M. Frahm, and M. Pollefeys, “Pixel-
+wise view selection for unstructured multi-view stereo,” in European
+conference on computer vision.
+Springer, 2016, pp. 501–518.
+[5] J. Wang, M. Chen, N. Karaev, A. Vedaldi, C. Rupprecht, and
+D. Novotny, “Vggt: Visual geometry grounded transformer,” in Pro-
+ceedings of the Computer Vision and Pattern Recognition Conference,
+2025, pp. 5294–5306.
+[6] N. Keetha, N. M¨uller, J. Sch¨onberger, L. Porzi, Y. Zhang, T. Fischer,
+A. Knapitsch, D. Zauss, E. Weber, N. Antunes, et al., “Mapany-
+thing: Universal feed-forward metric 3d reconstruction; map-anything.
+github. io,” in 2026 International Conference on 3D Vision (3DV).
+IEEE, 2026, pp. 499–509.
+[7] H. Lin, S. Chen, J. Liew, D. Y. Chen, Z. Li, G. Shi, J. Feng, and
+B. Kang, “Depth anything 3: Recovering the visual space from any
+views,” arXiv preprint arXiv:2511.10647, 2025.
+[8] C.-J. Lin, T.-J. Chin, S. Garg, and F. Dayoub, “Sceneedited: A city-
+scale benchmark for 3d hd map updating via image-guided change
+detection,” in 2026 IEEE/CVF Winter Conference on Applications of
+Computer Vision (WACV).
+IEEE, 2026, pp. 6330–6339.
+[9] F. Pomerleau, P. Kr¨usi, F. Colas, P. Furgale, and R. Siegwart, “Long-
+term 3d map maintenance in dynamic environments,” in IEEE Inter-
+national Conference on Robotics and Automation (ICRA), 2014, pp.
+3712–3719.
+
+
+[PDF page 8]
+[10] C. Kim, S.-J. Cho, M. Sunwoo, P. Resende, B. Brada¨ı, and K. Jo,
+“Updating point cloud layer of high definition (HD) map based on
+crowd-sourcing of multiple vehicles installed LiDAR,” IEEE Access,
+vol. 9, pp. 8028–8046, 2021.
+[11] A. Zhanabatyrova, C. F. S. Leite, and Y. Xiao, “Automatic updating
+of semantic HD maps from crowdsourced dashcam videos,” IEEE
+Internet of Things Journal, vol. 10, no. 13, pp. 11 825–11 843, 2023.
+[12] Z. J. Yew and G. H. Lee, “City-scale scene change detection using
+point clouds,” in IEEE International Conference on Robotics and
+Automation (ICRA), 2021, pp. 13 362–13 369.
+[13] L. He, S. Jiang, X. Liang, N. Wang, and S. Song, “Diff-net: Image
+feature difference based high-definition map change detection for
+autonomous driving,” in IEEE International Conference on Robotics
+and Automation (ICRA), 2022, pp. 2635–2641.
+[14] L. Zhang, H. Wang, C. Liu, Z. Dong, and B. Yang, “Me-cpt: Multitask
+enhanced cross-temporal point transformer for urban 3-d change
+detection,” IEEE Transactions on Geoscience and Remote Sensing,
+vol. 64, pp. 1–17, 2026.
+[15] L. Zhu, S. Huang, K. Schindler, and I. Armeni, “Living scenes: Multi-
+object relocalization and reconstruction in changing 3d environments,”
+in IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), 2024, pp. 28 014–28 024.
+[16] V. Yugay, T. Kersten, L. Carlone, T. Gevers, M. R. Oswald, and
+L. Schmid, “GaME: Gaussian mapping for evolving scenes,” in
+IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), 2026, pp. 18 903–18 912.
+[17] S. Wang, V. Leroy, Y. Cabon, B. Chidlovskii, and J. Revaud, “DUSt3R:
+Geometric 3d vision made easy,” in IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 2024.
+[18] V. Leroy, Y. Cabon, and J. Revaud, “Grounding image matching in 3d
+with MASt3R,” in European Conference on Computer Vision (ECCV),
+2024.
+[19] P. J. Besl and N. D. McKay, “A method for registration of 3-d shapes,”
+IEEE Transactions on Pattern Analysis and Machine Intelligence,
+vol. 14, no. 2, pp. 239–256, 1992.
+[20] K. S. Arun, T. S. Huang, and S. D. Blostein, “Least-squares fitting
+of two 3-d point sets,” IEEE Transactions on pattern analysis and
+machine intelligence, no. 5, pp. 698–700, 1987.
+[21] S. Umeyama, “Least-squares estimation of transformation parameters
+between two point patterns,” IEEE Transactions on Pattern Analysis
+and Machine Intelligence, vol. 13, no. 4, pp. 376–380, 1991.
+[22] H. Yang, J. Shi, and L. Carlone, “TEASER: Fast and certifiable point
+cloud registration,” IEEE Transactions on Robotics, vol. 37, no. 2, pp.
+314–333, 2021.
+[23] C. Wang, Y. Gu, and X. Li, “LPRnet: A self-supervised registration
+network for LiDAR and photogrammetric point clouds,” arXiv preprint
+arXiv:2501.05669, 2025.
+[24] T. Sun, L. Zhu, S. Huang, S. Song, and I. Armeni, “Rectified point
+flow: Generic point cloud pose estimation,” in Advances in Neural
+Information Processing Systems (NeurIPS), 2025.
+[25] Y. Pan, T. Sun, L. Zhu, L. Nunes, I. Armeni, J. Behley, and C. Stach-
+niss, “Register any point: Scaling 3d point cloud registration by flow
+matching,” in European Conference on Computer Vision (ECCV),
+2026.
+[26] D.
+Borrmann,
+J.
+Elseberg,
+K.
+Lingemann,
+A.
+N¨uchter,
+and
+J. Hertzberg, “Globally consistent 3d mapping with scan matching,”
+Robotics and Autonomous Systems, vol. 56, no. 2, pp. 130–142, 2008.
+[27] Y. You, Y. Wang, W.-L. Chao, D. Garg, G. Pleiss, B. Hariharan,
+M. Campbell, and K. Q. Weinberger, “Pseudo-lidar++: Accurate
+depth for 3d object detection in autonomous driving,” arXiv preprint
+arXiv:1906.06310, 2019.
+[28] D. P. Kingma and J. Ba, “Adam: A method for stochastic optimiza-
+tion,” arXiv preprint arXiv:1412.6980, 2014.
+[29] Y. Lipman, R. T. Chen, H. Ben-Hamu, M. Nickel, and M. Le, “Flow
+matching for generative modeling,” arXiv preprint arXiv:2210.02747,
+2022.
+[30] Y. Lipman, M. Havasi, P. Holderrieth, N. Shaul, M. Le, B. Karrer,
+R. T. Chen, D. Lopez-Paz, H. Ben-Hamu, and I. Gat, “Flow matching
+guide and code,” arXiv preprint arXiv:2412.06264, 2024.
+[31] G. Jocher, J. Qiu, M. Liu, S. Lyu, F. C. Akyon, and M. E. Kalfaoglu,
+“Ultralytics yolo26: unified real-time end-to-end vision models,” arXiv
+preprint arXiv:2606.03748, 2026.
+[32] X. Wu, L. Jiang, P.-S. Wang, Z. Liu, X. Liu, Y. Qiao, W. Ouyang,
+T. He, and H. Zhao, “Point transformer v3: Simpler, faster, stronger,”
+in 2024 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR).
+IEEE, 2024, pp. 4840–4851.

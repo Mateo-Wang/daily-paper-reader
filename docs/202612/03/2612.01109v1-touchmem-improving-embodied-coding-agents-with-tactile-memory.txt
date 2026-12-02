@@ -1,0 +1,2393 @@
+
+[PDF page 1]
+TouchMem: Improving Embodied Coding Agents with
+Tactile Memory
+Jizhong Li1,2, Mufan Shi1,2, Nan Min1,2, DaLi Zhou1,2
+Shunlin Lu3, Ziyi Ye1,2, Zuxuan Wu1,2,3, Yu-Gang Jiang1,2
+1Institute of Trustworthy Embodied AI, Fudan University
+2 Shanghai Key Laboratory of Multimodal Embodied AI, 3NeoteAI
+Abstract
+Code-as-Policies enables vision-language models (VLMs) to perform robotic manipulation by
+generating code that coordinates perception and control. However, existing coding agents typically
+rely on visual and proprioceptive signals, while lacking mechanisms to manage and reuse tactile
+information for contact-rich manipulation.
+We introduce TouchMem, a robotic manipulation
+framework built on CaP-X that enables VLM-based coding agents to acquire, remember, and reuse
+tactile manipulation skills. Corresponding to these three operations, TouchMem integrates three
+components: tactile representation, memory compression, and memory retrieval. Specifically, the
+representation module acquires contact information by encoding raw sensor readings into compact
+physical features for code generation. Memory compression remembers interaction histories under a
+limited context budget as concise contact records and reusable skills, while memory retrieval reuses
+relevant records and skills verified against online sensor feedback for closed-loop control. To validate
+TouchMem, we build TouchMem-Bench, an eight-task simulation benchmark, and compare different
+representations and memory mechanisms across this benchmark and two real-world robot tasks.
+Experiments show that TouchMem reaches 86.3% and 77.5% average success in representation and
+memory evaluations on TouchMem-Bench, while also outperforming baselines on real-world tasks.
+The project page is available at https://flyingc2004.github.io/TouchMem/.
+1
+Introduction
+Vision-language models (VLMs) have shown strong capabilities in robotic manipulation by translating
+language instructions and visual observations into executable control programs [12, 16, 26, 28]. Unlike
+end-to-end policies that map observations directly to low-level actions, code-based agents connect perception
+to control through structured programs that express conditional logic, invoke modular motion primitives,
+and compose multi-stage behaviors [7, 16]. Recent agentic frameworks such as CaP-X [7], ASPIRE [19], and
+RoboSkill [31] further extend this paradigm to multi-turn closed-loop interaction, enabling robots to monitor
+execution feedback, recover from errors, and accumulate reusable skill libraries across tasks [8, 15].
+Coding agents rely mainly on visual observations and execution logs [7, 19] (Fig. 1(b), left), even when control
+depends on touch [1, 11, 34]. A pianist learns how finger pressure shapes a note and draws on that experience
+when playing a new piece. How can a coding agent retain contact experience and apply it to a new task?
+1
+arXiv:2612.01109v1  [cs.RO]  1 Dec 2026
+
+
+[PDF page 2]
+However, equipping coding agents with tactile memory is non-trivial within the shared embodied coding
+pipeline (Fig. 1(a)). First, tactile experiences are difficult to describe, requiring a suitable representation
+method for storage and reuse (tactile representation). Even contact onset and release can look similar
+in a single tactile image [33]. Raw tactile streams are unparseable for generated code, while linguistic
+descriptions [40] lack the numerical precision required for closed-loop control. Second, unlike vision [3, 24],
+touch is closely coupled with action, encompassing both contact experiences from individual attempts and
+reusable manipulation skills acquired through repeated interactions (memory management). Yet blindly
+reusing past execution logs or ungrounded skill edits triggers misleading code generation and grasp failure
+when object properties or contact conditions change (Fig. 1(b), left).
+To address these challenges, we intro-
+duce TouchMem, a tactile memory frame-
+work that equips robotic coding agents
+with structured tactile and memory uti-
+lization to acquire, remember, and reuse
+contact experience (Fig. 1(b), right). At
+each primitive call, a tactile representa-
+tion module acquires structured contact
+states by converting raw sensor inputs
+into compact physical features (normal
+contact, marker motion, and surface tex-
+ture) that generated code can query di-
+rectly. Building on these features, a mem-
+ory compression module remembers in-
+teraction histories under a limited con-
+text budget by merging multi-step con-
+tacts from onset to release into concise
+contact records and distilling verified ex-
+ecution logs into reusable manipulation
+skills.
+(a) Shared pipeline for embodied coding agents
+Instruction
+Visual Obs.
+Coding Agent
+(Code Gen.)
+Robot
+Primitives
+Tactile & Memory Utilization
+(Detailed in (b))
+Tactile & Memory Context
+(b) Tactile & Memory Utilization: Existing Agents vs. TouchMem
+Existing Coding Agents
+Unparseable
+raw touch
+Blind log
+reuse
+Misleading
+Code Gen.
+✕Failed (Slip)
+TouchMem (Ours)
+Compact tactile
+representations
+Reusable memory
+management
+Online-Verified
+Skills
+✓Succeeded
+Figure 1 Tactile & memory utilization in embodied coding agents. (a)
+Shared coding pipeline with tactile and memory context. (b) Existing
+agents (left) suffer from unparseable raw touch and blind log reuse,
+causing misleading code generation and slip, whereas TouchMem (right)
+uses compact tactile representations and reusable memory
+management to supply online-verified skills.
+At decision time, a memory retrieval module reuses this compressed memory by selecting records and skills
+matching the current task and contact state, verifying them against online contact features so the agent can
+adapt its code when conditions change. Through this closed loop, TouchMem turns transient contact signals
+into persistent, verifiable experience, enabling both closed-loop control and reliable skill reuse across turns
+and tasks.
+To test TouchMem, we build TouchMem-Bench, an eight-task simulation benchmark emphasizing tactile
+memory across tasks such as piano playing, blind retrieval, and compositional matching. We further compare
+different representations and memory mechanisms across this benchmark and two real-world manipulation
+tasks. Experimental results show that structured tactile features substantially outperform raw signals and
+linguistic descriptions, while TouchMem consistently improves task success and experience reuse over log-
+and skill-based baselines. Our main contributions are summarized as follows:
+• We introduce TouchMem, to our knowledge the first tactile memory framework for robotic coding agents.
+• We build TouchMem-Bench, an eight-task benchmark for tactile memory, and validate TouchMem across
+simulated and real-world tasks.
+• We systematically study tactile representations and memory mechanisms, identifying effective designs for
+programmatic manipulation.
+2
+
+
+[PDF page 3]
+2
+Related Work
+Direct VLMs and Code-as-Policies for manipulation.
+Recent frontier VLMs such as GPT-6-Astra map visual
+and sensor observations directly to target poses or action chunks via in-context prompting [18, 23, 39] or
+explicit action-space grounding [38], including feeding tactile images directly into the visual interface [35].
+However, querying a frontier model at every control step incurs high inference latency and token cost,
+struggles with fine-grained shear dynamics and numerical precision, and leaves prior experience implicit in
+long prompts [23, 35]. In contrast, Code-as-Policies [12, 16, 26] generates executable Python programs that
+delegate tight feedback loops and geometric computation to local execution. Building on this paradigm,
+multi-turn coding agents such as Voyager [28], CaP-X [7], ASPIRE [19], RoboSkill [31], and Astra-based
+harnesses [23] refine programs from execution feedback and accumulate reusable skill libraries. While recent
+efforts incorporate proprioception [17], wrist force-torque [27], or basic contact feedback [31] into coding
+agents, structured representation and verifiable cross-episode memory for high-resolution optical touch
+remain largely unexplored.
+Tactile representations for manipulation.
+Optical tactile sensors have motivated representations learned through
+self-supervised pretraining [10], multisensory fusion [11], and cross-modal alignment [36]. Seeing Touch
+from Motion [33] relates transient gel motion to cumulative deformation to distinguish contact states.
+OpenViTac [30] pairs simulated and real manipulation tasks to evaluate how tactile signals are represented
+and incorporated into policies. Reactive Diffusion Policy [34] and VLA-Touch [1] use touch to condition
+actions, while Octopi [40] describes tactile sequences in language. Our setting requires measurements that
+generated code can read, compare across contacts, and use in a control loop.
+Retrieving demonstrations and procedural skills.
+Di Palo and Johns [5] separate retrieval, alignment, and
+replay in manipulation. Their DINOBot system [4] uses visual features to select a demonstration and pixel
+correspondences to align the gripper before replay. MT3 [6] studies how this separation of alignment and
+interaction scales across tasks. At a finer temporal scale, STRAP [20] retrieves subsequences to train a policy
+for a target task, and RT-Cache [14] uses the current image to retrieve action snippets for immediate execution.
+VLA-Pro [25] transfers procedural knowledge by retrieving and combining task-specific LoRA adapters. In
+TouchMem, a transferable rule specifies the tactile condition for the generated code to check and the action to
+take when that condition holds.
+Compressing observations into memory.
+Embodied agents retain compressed latent tokens [9, 22, 24], object-
+centric states [3, 15], or skill documents derived from experience [8, 29, 37]. In streaming video, FluxMem [32]
+compresses visual tokens using redundancy across adjacent frames and within each frame. For insertion,
+Kamĳo et al. [13] encode a short history of touch and robot actions. TouchMem groups observations by
+physical contact and retains the object, action, and task phase so a later program can decide whether a past
+observation applies.
+3
+TouchMem
+In this section, we first introduce the pipeline of embodied coding agents (Sec. 3.1), and then present
+TouchMem (Fig. 2), detailing tactile representation (Sec. 3.2), memory compression (Sec. 3.3), and memory
+retrieval (Sec. 3.4).
+3.1
+Preliminaries
+Embodied coding-agent pipeline.
+Multi-turn embodied coding agents [7, 19, 31] formulate robotic manipulation
+as an iterative code generation and execution loop. In standard vision-based pipelines [7, 19], at each turn
+𝑡∈{1, . . . , 𝑇max}, a VLM policy 𝜋vlm synthesizes an executable Python program 𝑝𝑡= 𝜋vlm(𝑐𝑡) conditioned on
+the context:
+𝑐𝑡= 𝑔, 𝑣𝑡, ℎ𝑡
+
+,
+(1)
+3
+
+
+[PDF page 4]
+Task Instruction
+Goals & Primitive APIs
+Visual Obs.
+RGB-D & Object Poses
+Reuse Skill
+Consistent Prior
+Adapt Code
+Mismatch / Slip
+Acquire Tactile RGB · Depth · Marker Flow
+Action Logs
+Retrieved Records & Skills
+Online-Verified Skills · Reuse Consistent or Adapt Code
+Live 7D Tactile State · Query Matching Situation Keys
+Acquire · Remember · Reuse Tactile Manipulation Skills
+Contact Depth
+Marker Motion
+Coding Agent
+Code Gen. (Frozen VLM)
+Control Program
+if touch.lr_tilt:
+  realign_grip()
+Robot Primitives
+Live
+Touch
+Live Touch Check
+Compare Prior vs. Live
+Tactile Representation
+Acquire
+L / R Fingertips
+Optical Sensor
+7D Tactile Feature Vector
+Memory Compression
+Remember
+Summarize Contact Records
+Contact-Event Records
+Code · Stage · Key · Shift
+Distill Reusable Skills
+Sense
+Act
+Place
+Tactile Skill Library
+Evidence-Backed Rules
+Memory Retrieval
+Reuse
+Situation-Key Lookup
+Turn-Level Records
+Task-Level Routing
+Compatible Skills
+Figure 2 Overview of the TouchMem architecture. Top: Within the CaP-X closed loop, a frozen VLM synthesizes
+tactile-guided control programs by comparing live touch features against retrieved memory priors, reusing valid skills
+when consistent and adapting code upon mismatch. Bottom: TouchMem operates through three modules: (1) tactile
+representation encodes tactile RGB, surface distance, and marker motion into compact physical features for each fingertip;
+(2) memory compression merges multi-step contacts into keyed contact-event records within an episode and distills
+verified logs into reusable Sense, Act, and Place skills; and (3) memory retrieval combines turn-level situation-key
+matching with task-level skill routing to supply evidence-backed priors for code generation.
+where 𝑔specifies the task instruction and primitive APIs, 𝑣𝑡denotes the current visual observation (e.g.,
+RGB-D frames and grounded object poses), and ℎ𝑡= {(𝑝𝑘, 𝑜𝑘)}𝑡−1
+𝑘=1 records the log history of prior programs
+𝑝𝑘and action logs 𝑜𝑘. Executing 𝑝𝑡invokes robot primitives and appends the new action log 𝑜𝑡to form ℎ𝑡+1,
+alongside updated visual observations 𝑣𝑡+1. Frameworks such as CaP-X [7] further track visual transitions
+across turns and accumulate validated routines into a reusable skill library.
+Problem formulation with tactile memory.
+While ℎ𝑡records recent execution traces, handling long-horizon
+dependencies under a limited context budget requires an external memory bank ℬ𝑡to acquire, remember,
+and reuse experience via three operations [8, 15, 29]: representation (encoding raw observations into structured
+units), compression (ℬ𝑡= Update(ℬ𝑡−1, ·) to merge redundant steps and distill reusable skills), and retrieval
+(ℳ𝑡= Retrieve(ℬ𝑡, 𝑞𝑡) to select relevant experience given query 𝑞𝑡). Existing agentic memories apply these
+operations only to visual observations or text logs, leaving transient physical contact unaddressed. To bridge
+this gap, TouchMem augments the coding-agent context with online tactile state 𝜏𝑡and retrieved tactile
+memory ℳ𝑡:
+˜𝑐𝑡= 𝑔, 𝑣𝑡, 𝜏𝑡, ℎ𝑡, ℳ𝑡
+
+.
+(2)
+3.2
+Tactile Representation
+To acquire contact information that generated code can directly query, TouchMem converts raw sensor
+readings into a compact tactile state 𝜏𝑡. Specifically, each fingertip 𝑠∈𝒮(e.g., 𝒮= {𝐿, 𝑅}) is equipped with a
+vision-based tactile sensor (e.g., GelSight) that outputs three raw signals upon contact: a tactile RGB image, a
+surface distance map, and a 2D marker-motion field. Rather than passing these high-dimensional arrays to
+the VLM, we summarize each fingertip observation into a tuple of seven physical feature channels:
+𝑓𝑠
+𝑡= 𝑐𝑠
+𝑡, 𝑧𝑠
+𝑡, 𝑑𝑠
+𝑡, 𝜅𝑠
+𝑡, 𝑢𝑠
+𝑡, 𝑎𝑠
+𝑡, 𝑟𝑠
+𝑡
+
+.
+(3)
+4
+
+
+[PDF page 5]
+The directional channel 𝑢𝑠
+𝑡∈ℝ2 contains two scalars, so the tuple flattens into eight scalar fields per fingertip.
+With 𝜏𝑡= ( 𝑓𝑠
+𝑡)𝑠∈𝒮, these features span three groups:
+• Normal Contact (𝑐𝑠
+𝑡, 𝑧𝑠
+𝑡): Captures whether and how closely each fingertip approaches or presses an object.
+From the distance map, we extract the minimum fingertip-to-surface distance 𝑧𝑠
+𝑡≥0 and a binary indicator
+𝑐𝑠
+𝑡∈{0, 1} that activates once a surface enters the sensing range. Comparing (𝑐𝐿
+𝑡, 𝑧𝐿
+𝑡) and (𝑐𝑅
+𝑡, 𝑧𝑅
+𝑡) reveals
+whether contact is balanced or off-center.
+• Marker Motion (𝑑𝑠
+𝑡, 𝜅𝑠
+𝑡, 𝑢𝑠
+𝑡): Captures how strongly and in what direction the sensor surface deforms sideways.
+Tracking surface markers from their initial positions yields overall motion magnitude 𝑑𝑠
+𝑡≥0, average 2D
+shift 𝑢𝑠
+𝑡∈ℝ2, and directional consistency 𝜅𝑠
+𝑡∈[0, 1] (ratio of ∥𝑢𝑠
+𝑡∥2 to average per-marker motion). Pressing
+straight down spreads markers outward so they cancel (𝜅𝑠
+𝑡→0), whereas lateral pull or slip shifts markers
+together in one direction (𝜅𝑠
+𝑡→1).
+• Surface Texture (𝑎𝑠
+𝑡, 𝑟𝑠
+𝑡): Captures directional patterns and fine-scale roughness of the contacted surface. On
+the grayscale tactile image, 𝑎𝑠
+𝑡compares horizontal and vertical intensity gradients to detect directional
+patterns (𝑎𝑠
+𝑡≈1 for uniform surfaces). On the contact height map, 𝑟𝑠
+𝑡subtracts the smooth overall object
+curvature (via a quadratic fit) and measures the remaining height variation to distinguish rough from
+smooth surfaces.
+Every primitive returns the updated state 𝜏𝑡alongside its action log upon completion, allowing generated
+Python programs to combine these complementary features in closed-loop control while supplying compact
+tactile representation logs to downstream memory.
+3.3
+Memory Compression
+Logging every primitive call in full would quickly fill the prompt with redundant details. To remember
+interaction histories under a limited context budget, TouchMem compresses them at two levels (Fig. 2):
+episode-level contact records and reusable tactile skills.
+Contact records.
+Within an episode, TouchMem merges each continuous physical interaction into a single
+event rather than logging every primitive call separately. An event starts when any fingertip enters active
+contact and ends when all fingertips release, turning a multi-step sequence (e.g., closing, lifting, and rotating)
+into one record:
+𝑒𝑖= 𝑝𝑖, 𝑏𝑖, 𝑘𝑖, Δ𝜏𝑖, 𝜌𝑖
+
+,
+(4)
+where 𝑝𝑖is the triggering code segment, 𝑏𝑖denotes the target object and task stage, 𝑘𝑖indexes the discretized
+initial contact state (Sec. 3.4), Δ𝜏𝑖is the tactile feature change across the event, and 𝜌𝑖is the interaction
+outcome (e.g., stable hold or contact loss). Recording feature changes Δ𝜏𝑖rather than raw readings makes
+records comparable across episodes.
+Tactile skill library.
+While contact records summarize individual events, TouchMem also distills execution
+logs across episodes into a reusable library of tactile skills. Each skill is a concise, evidence-backed guideline
+linking contact features to a control strategy (e.g., checking |𝑧𝐿
+𝑡−𝑧𝑅
+𝑡| and marker motion after grasping to
+re-align an off-center grip), paired with boundary cases where the rule does not apply. Skills are organized
+by physical function into three families:
+• Sense: how to query tactile features to infer object properties or contact states (e.g., surface roughness or
+uneven contact).
+• Act: how to adjust robot motion from tactile feedback during approaching, grasping, inserting, rotating, or
+probing.
+• Place: how to carry an object, release it stably, and verify placement.
+Skill extraction and update.
+After each episode, a coding agent reviews the execution trace and contact records
+to update the skill library. From successful interactions, it extracts new skills only when supported by concrete
+5
+
+
+[PDF page 6]
+Weight Sorting
+Bulb Tightening
+Piano Playing
+Compositional Matching
+Bulb Tightening
+Blind Retrieval
+Head
+Wrist
+Head
+Wrist
+(a) Real-World Setup
+(b) Real-World Manipulation Tasks
+(c) Representative Simulation Tasks
+Wrist
+Camera
+Xense
+Tactile Sensors
+Head Camera
+(3rd View)
+3D SpaceMouse
+Figure 3 Overview of evaluation tasks. We evaluate TouchMem on TouchMem-Bench, covering Property & Composition
+(Weight, Roughness, Hardness, and Compositional Matching) and Contact-Guided Manipulation (Bulb Tightening,
+Piano Playing, Blind Retrieval, and Strap Pulling), along with two real-world tasks (Weight Sorting and Bulb Tightening).
+tactile measurements (e.g., observed Δ𝜏𝑖changes) rather than chance success. Across episodes, it refines
+the library from new outcomes: rules that consistently hold are retained with accumulated measurement
+evidence, whereas rules that fail under new poses or physical parameters are revised or removed.
+3.4
+Memory Retrieval
+At each decision turn 𝑡, TouchMem constructs the retrieved memory context ℳ𝑡= (𝑅𝑒,𝑡, 𝑅skill) from both
+memory levels: it routes task-relevant skills 𝑅skill once at the start of an episode and queries matching
+contact-event records 𝑅𝑒,𝑡at every turn.
+Record lookup via situation keys.
+During active interaction at turn 𝑡, TouchMem retrieves prior contact records
+that began under a contact state similar to the live reading 𝜏𝑡. Because raw sensor measurements vary across
+episodes, objects, and grasp poses, exact numerical matching fails. We therefore partition each selected scalar
+channel 𝑑∈𝒟from 𝜏𝑡(Eq. 3) into ordered intervals [ℓ𝑑,𝛽, ℓ𝑑,𝛽+1) based on sensor repeatability, mapping 𝜏to a
+discrete situation key:
+𝑘(𝜏) = 𝑘𝑑(𝜏)
+𝑑∈𝒟,
+𝑘𝑑(𝜏) = 𝛽⇐⇒ℓ𝑑,𝛽≤𝜏[𝑑] < ℓ𝑑,𝛽+1.
+(5)
+At turn 𝑡, the system computes 𝑘(𝜏𝑡) automatically from the live reading and collects all task-scoped records
+{𝑒𝑖: 𝑘𝑖= 𝑘(𝜏𝑡)} to form 𝑅𝑒,𝑡.
+Task-level skill routing.
+Each skill in 𝑅skill is annotated with applicable task types so compatible rules are
+loaded at episode start while incompatible ones are withheld. For example, a skill treating range entry (𝑐𝑠
+𝑡= 1)
+as approaching the target object helps on an open tabletop, but is excluded in Blind Retrieval, where container
+walls trigger 𝑐𝑠
+𝑡= 1 before a ball is reached.
+Verifying memory with live touch.
+Retrieved priors may not hold when object properties or contact conditions
+shift across episodes. To prevent blind reuse, each retrieved record or skill in ℳ𝑡is provided alongside
+its supporting historical measurements. At each turn, the VLM compares these retrieved expectations
+against live tactile state 𝜏𝑡, reusing valid rules when consistent and adapting its generated code when live
+feedback disagrees. Throughout this loop, the VLM backbone, primitive APIs, and low-level controller
+remain unchanged, isolating the effect of tactile representation and memory.
+6
+
+
+[PDF page 7]
+Table 1 (RQ1) Comparison of tactile representations across eight simulation tasks. We report per-task and macro-
+average success rates (Avg. SR, %), mean physics steps (Steps), and mean token usage in thousands (Tokens) over 30
+seeds.
+Tactile Representation
+Property & Composition
+Contact-Guided Manipulation
+Overall
+Weight
+Rough.
+Hard.
+Comp.
+Bulb
+Piano
+Blind
+Strap
+Avg. SR
+Steps
+Tokens
+Vision-Only
+40.0%
+0.0%
+40.0%
+6.7%
+0.0%
+0.0%
+0.0%
+0.0%
+10.8%
+1459
+9.31
+Raw Sensor Maps
+53.3%
+0.0%
+33.3%
+13.3%
+0.0%
+0.0%
+0.0%
+0.0%
+12.5%
+1629
+11.70
+Text Descriptions (Octopi-1.5 [40])
+30.0%
+23.3%
+63.3%
+43.3%
+0.0%
+0.0%
+0.0%
+0.0%
+20.0%
+1839
+9.53
+Physical Features (TouchMem)
+86.7%
+86.7%
+90.0%
+73.3%
+80.0%
+93.3%
+90.0%
+90.0%
+86.3%
+2338
+13.74
+4
+Experimental Setup
+We next describe our simulation and real-world evaluation platforms (Sec. 4.1), baseline methods and
+protocols (Sec. 4.2), and evaluation metrics (Sec. 4.3).
+4.1
+Tasks and Platforms
+Simulation benchmarks.
+Existing coding-agent benchmarks [7] evaluate visual manipulation without tactile
+feedback, whereas prior tactile benchmarks [30] focus on reactive contact control rather than retaining and
+reusing tactile memory. To bridge this gap, we introduce TouchMem-Bench, an eight-task tactile memory
+benchmark in Isaac Lab (Fig. 3). Experiments run on two robot embodiments: for Piano Playing, we use a
+Shadow Hand with an index-finger GelSight Mini sensor; for the remaining seven tasks, we use a Franka
+parallel gripper with dual fingertip sensors. These tasks fall into two categories:
+• Property & Composition: The robot must touch visually identical objects to tell their hidden properties
+apart. Three tasks test single properties—Weight, Roughness (Rough.), and Hardness (Hard.)—while
+Compositional Matching (Comp.) requires combining touch feedback across multiple properties at once.
+• Contact-Guided Manipulation: The robot uses continuous tactile feedback to guide actions where vision
+alone is not enough. This group includes Bulb Tightening (Bulb; screwing a bulb into a socket), Piano
+Playing (Piano; pressing keys with target forces), Blind Retrieval (Blind; grasping unseen objects inside a
+box with only a third-person view and no wrist camera), and Strap Pulling (Strap; stretching an elastic
+strap to target forces).
+Cross-benchmark and real-world setup.
+In simulation, we run 30 random seeds per task with varied object
+positions and physical properties, and further evaluate two external tasks—Can Select from OpenViTac [30]
+and Lift Can from UniVTAC [2]—under the same 30-seed, zero-demonstration protocol. In the real world, we
+test Weight Sorting and Bulb Tightening for 20 trials each on a Franka Panda arm with a Robotiq gripper, a
+pair of Xense tactile sensors, and a RealSense RGB-D camera (Fig. 3).
+4.2
+Baselines and Protocols
+For a fair comparison, all methods run on CaP-X [7] within a unified Claude Code harness, using GPT-6-Astra
+(with extra-high reasoning effort) for code generation and sharing the same robot control primitives.
+Representation baselines.
+To isolate tactile representation quality from online memory updates, we freeze the
+memory bank across episodes and evaluate four input formats in Tab. 1: Vision-Only provides no tactile
+input, relying solely on visual observations and action logs; Raw Sensor Maps expose raw GelSight RGB,
+depth, and marker RGB in the Python workspace for generated code to parse via NumPy/OpenCV; Text
+Descriptions use Octopi-1.5 [40] to translate tactile frames into natural-language captions; and Physical
+Features (TouchMem) supplies our seven compact physical features (Eq. 3) for direct programmatic querying.
+7
+
+
+[PDF page 8]
+Table 2 (RQ2) Comparison of cross-episode memory mechanisms across eight simulation tasks. We report per-task
+and macro-average success rates (Avg. SR, %), mean physics steps (Steps), and mean token usage in thousands (Tokens)
+over 30 seeds.
+Memory Method
+Property & Composition
+Contact-Guided Manipulation
+Overall
+Weight
+Rough.
+Hard.
+Comp.
+Bulb
+Piano
+Blind
+Strap
+Avg. SR
+Steps
+Tokens
+Log-based Memory
+Raw Log (𝐾= 1)
+26.7%
+100.0%
+96.7%
+33.3%
+0.0%
+50.0%
+6.7%
+0.0%
+39.2%
+2421
+10.98
+Log Summary (𝐾= 1)
+60.0%
+93.3%
+90.0%
+50.0%
+0.0%
+50.0%
+20.0%
+13.3%
+47.1%
+2476
+8.89
+Log Summary (𝐾= 3)
+76.7%
+90.0%
+100.0%
+73.3%
+0.0%
+76.7%
+30.0%
+16.7%
+57.9%
+2514
+9.39
+Skill-based Memory
+Vanilla Skill Library
+93.3%
+96.7%
+100.0%
+60.0%
+13.3%
+100.0%
+56.7%
+26.7%
+68.3%
+2588
+8.47
+SkillOpt [37]
+100.0%
+83.3%
+90.0%
+10.0%
+0.0%
+60.0%
+20.0%
+0.0%
+45.4%
+2324
+10.32
+TouchMem (Ours)
+100.0%
+100.0%
+100.0%
+73.3%
+33.3%
+100.0%
+66.7%
+46.7%
+77.5%
+2664
+8.78
+Memory baselines.
+To evaluate cross-episode experience accumulation, we equip all methods with our
+physical tactile features and run episodes sequentially from a shared initial memory bank (Tab. 2). Under
+log-based memory, Raw Log (𝐾= 1) passes the full generated code and execution log from the preceding
+episode, Log Summary (𝐾= 1) condenses that trace into a concise text summary, and Log Summary (𝐾= 3)
+retains summaries of the three most recent episodes alongside the best prior rollout. Under skill-based memory,
+Vanilla Skill Library distills execution logs directly into unverified text rules after each episode, whereas
+SkillOpt [37] rewrites the skill library via text-only reflection on past successes and failures.
+4.3
+Evaluation Metrics
+We evaluate performance across task success, execution length, and token cost. Task success is measured
+by per-task and macro-average success rates (Avg. SR). Per episode, execution length (Steps) records the
+mean simulation physics steps, while token cost (Tokens) reports the mean combined input and output VLM
+tokens in thousands.
+5
+Results and Analysis
+We organize our experimental evaluation around three primary research questions:
+• RQ1 (Tactile Representations): Which tactile representation best supports contact-rich manipulation?
+• RQ2 (Memory Mechanisms): How effectively does TouchMem manage contact experience across episodes?
+• RQ3 (Generalization): Does TouchMem generalize to unseen tasks on external visuo-tactile benchmarks?
+5.1
+Tactile Representations (RQ1)
+In simulation (Tab. 1), Physical Features improves average success by +66.3% over the strongest baseline and
+unlocks all four contact-guided manipulation tasks, where all baselines fail. Two limitations explain this
+gap. With Raw Sensor Maps (+1.7% Avg. SR over Vision-Only), the VLM writes fragile array-processing
+code instead of control logic, easily confusing contact area with surface roughness and failing when grasp
+poses shift. Conversely, Text Descriptions help identify discrete object properties (+36.6% on Compositional
+Matching over Vision-Only), but lack exact numerical values and directions—leaving Python loops without
+clear thresholds to control pressing force, strap tension, or slip.
+8
+
+
+[PDF page 9]
+Real-world experiments (Fig. 4) show the same
+trend: Physical Features improve success by +15%
+on Weight Sorting and +55% on Bulb Tightening
+at comparable runtime.
+On the real robot, raw
+sensor maps and text captions fail to detect off-center
+grasps or tell when the bulb is seated in the socket,
+whereas querying our compact physical features
+(e.g., contact depth and marker motion) enables
+simple closed-loop checks that operate reliably on
+real Xense sensors. Overall, coding agents require
+compact physical features rather than raw sensor
+maps or text descriptions to close the tactile control
+loop.
+Weight
+Bulb
+0
+25
+50
+75
+100
+Success Rate (%)
+0
+50
+100
+150
+200
+Time (s)
+Vision Only
+Text Description
+Raw Sensor Maps
+Physical Features (Ours)
+Success rate
+Time
+Figure 4 (RQ1) Real-world comparison of tactile
+representations. Task success rate and mean runtime over
+20 trials per task on Weight Sorting and Bulb Tightening.
+5.2
+Memory Mechanisms (RQ2)
+In simulation (Tab. 2), TouchMem ranks first or tied first on every task, improving average success by +19.6%
+over the strongest log-based baseline (Log Summary, 𝐾= 3) and by +9.2% over Vanilla Skill Library at similar
+token cost. Two comparisons explain why structured memory matters. First, summarizing recent trajectories
+from Raw Log (𝐾= 1) to Log Summary (𝐾= 3) brings a +18.7% overall gain (+40.0% on Compositional
+Matching) yet remains at 0.0% on Bulb Tightening, showing that episode summaries help retain discrete
+object properties but cannot form reusable feedback rules. Second, while Vanilla Skill Library unlocks
+contact-guided tasks (+26.7% on Blind Retrieval and +13.3% on Bulb Tightening over 𝐾= 3 summaries),
+SkillOpt drops by 22.9% below Vanilla Skill Library—collapsing on Bulb Tightening, Strap Pulling, and
+Compositional Matching—because text-only reflection without measurement evidence overwrites valid
+thresholds after noisy failures.
+1
+5
+10
+15
+20
+25
+30
+Seed Index
+0
+20
+40
+60
+80
+Cumulative Success Rate (%)
+Comp.
+Blind
+Strap
+Bulb
+73.3%
+66.7%
+46.7%
+33.3%
+0
+50
+100
+Raw Log
+SkillOpt
+Ours
+Raw Log
+SkillOpt
+Ours
+Success Rate (%)
+0
+100
+200
+Time (s)
+Weight
+Bulb
+Figure 5 (RQ2) Performance progression with tactile memory.
+Cumulative success rate (%) of TouchMem across 30 sequential
+episodes on four challenging tasks (Comp., Blind, Strap, and Bulb).
+Starting from a shared initial memory bank, performance steadily
+rises as contact records and verified skills accumulate.
+Figure 6 (RQ2) Real-world comparison of
+memory mechanisms. Task success rate and
+mean runtime over 20 sequential trials per task on
+Weight Sorting and Bulb Tightening.
+As shown in Fig. 5, starting from a shared initial memory bank, early episodes fail due to unknown contact
+thresholds and occluded geometry; however, by admitting skills only when supported by tactile feature
+changes and pairing them with situation-keyed contact records, TouchMem steadily raises cumulative success
+without sharp regressions. On the real robot (Fig. 6), TouchMem similarly achieves the highest success on
+9
+
+
+[PDF page 10]
+Table 3 (RQ3) Cross-benchmark generalization on OpenViTac [30] and UniVTAC [2]. We report per-task and
+macro-average success rates (Avg. SR, %) and mean tokens in thousands (Tokens) over 30 seeds for TouchMem, alongside
+published baseline results [35].
+Method
+Can Select
+Lift Can
+Avg. SR
+Tokens
+𝜋0.5 [21]
+48.0%
+59.0%
+53.5%
+–
+FTP-1 [41]
+50.0%
+65.0%
+57.5%
+–
+GPT-6-Astra Direct [35]
+50.0%
+100.0%
+75.0%
+983
+TouchMem (Ours)
+83.3%
+90.0%
+86.7%
+12.1
+Table 4 Component ablations on four representative tasks. We report per-task and macro-average success rates (Avg.
+SR, %) over 30 seeds when removing individual tactile feature groups (Sec. 3.2) or tactile skill families (Sec. 3.3).
+Variant
+Comp.
+Bulb
+Blind
+Strap
+Avg. SR
+TouchMem (Full)
+73.3%
+80.0%
+90.0%
+90.0%
+83.3%
+Representation Ablations
+w/o Normal Contact
+26.7%
+40.0%
+66.7%
+13.3%
+36.7%
+w/o Marker Motion
+36.7%
+33.3%
+60.0%
+0.0%
+32.5%
+w/o Surface Texture
+23.3%
+33.3%
+33.3%
+0.0%
+22.5%
+Memory Ablations
+w/o Act Skills
+0.0%
+0.0%
+0.0%
+10.0%
+2.5%
+w/o Place Skills
+0.0%
+76.7%
+20.0%
+86.7%
+45.9%
+w/o Sense Skills
+3.3%
+20.0%
+16.7%
+0.0%
+10.0%
+contact-rich Bulb Tightening while maintaining comparable runtime, confirming that grounding retrieved
+skills in live Xense feedback prevents premature stops and stale threshold reuse. Overall, reliable tactile
+experience reuse requires situation-keyed contact records and measurement-verified skills rather than
+trajectory summaries or ungrounded skill editing.
+5.3
+Generalization (RQ3)
+To test whether TouchMem generalizes beyond our benchmark and contact solver, we evaluate it on two
+external tasks under TacEx tactile simulation (Tab. 3): Can Select (identifying and placing an empty can
+among visually identical filled cans) and Lift Can (stably grasping and lifting a cylindrical can). We compare
+against a pretrained VLA policy (𝜋0.5 [21]), a specialist visuo-tactile policy (FTP-1 [41]), and a direct VLM
+policy (GPT-6-Astra Direct [35]), which feeds raw visual and tactile images into GPT-6-Astra at every control
+step. TouchMem achieves the highest average success, outperforming FTP-1 by +29.2% and GPT-6-Astra
+Direct by +11.7% while using 81× fewer tokens. End-to-end specialist policies struggle on Can Select because
+reactive action mapping lacks explicit memory to compare weight cues across multiple objects. Meanwhile,
+although step-by-step image prompting helps GPT-6-Astra Direct on single-stage Lift Can, reading subtle
+weight differences directly from raw tactile images proves unreliable on Can Select—causing repeated probing
+and resending full image histories across turns. By querying compact shear features in Python and reusing
+verified weight thresholds across episodes, TouchMem boosts Can Select by +33.3% over GPT-6-Astra Direct
+at a small fraction of the token cost. Overall, TouchMem generalizes effectively to unseen external tasks
+and tactile simulators, outperforming both specialist policies and direct VLM control in task accuracy and
+token efficiency.
+5.4
+Ablation and Qualitative Analysis
+Component ablations.
+Tab. 4 ablates individual tactile feature groups and skill families across four represen-
+tative tasks. On the representation side, removing any single feature group causes a sharp performance
+drop, confirming that the three channels capture complementary contact cues that cannot substitute for one
+10
+
+
+[PDF page 11]
+another: Normal Contact governs grasp centering and contact-onset detection, Marker Motion is essential
+whenever lateral shift drives tension or slip control (e.g., Strap Pulling), and Surface Texture provides the
+roughness and pattern cues needed to separate target objects from container surfaces (e.g., Blind Retrieval
+and Compositional Matching). On the memory side, the three skill families show clear functional modularity.
+Without Sense or Act skills, performance collapses across the board because the agent can neither interpret
+contact states nor adjust motion in closed loop. In contrast, removing Place skills selectively degrades tasks
+that require carrying and stably releasing objects, while leaving in-place manipulation (Bulb Tightening and
+Strap Pulling) largely intact—verifying that each skill family targets its intended interaction stage.
+Qualitative case studies.
+Fig. 7 illustrates how TouchMem’s three modules resolve typical contact-rich failure
+modes. For tactile representation (a) on Weight Sorting, qualitative Octopi text descriptions omit quantitative
+load cues and leave the arm stalling mid-air, whereas TouchMem queries lift-induced vertical shifts in 𝑢𝑠
+𝑡to
+classify mass and place the block onto the target pad. For memory compression (b) on Bulb Tightening, a 𝐾= 1
+log summary loses prior safe-grip bounds and crushes the bulb with a 20.5 mm closure, whereas TouchMem
+retains a verified 27.2 mm grip skill in its skill library to seat the bulb intact. For memory retrieval (c) on
+Blind Retrieval, removing Act skills leaves the gripper closing repeatedly on empty air, whereas TouchMem
+routes an Act probing skill into 𝑅skill ⊂ℳ𝑡and checks live 𝜏𝑡to confirm GelSight ball contact before delivery.
+Overall, compact physical features, two-level memory, and online-verified retrieval work together to
+enable robust programmatic manipulation.
+6
+Conclusion
+We presented TouchMem, a tactile memory framework that enables embodied coding agents to acquire,
+remember, and reuse contact experience across episodes. TouchMem encodes raw optical touch into compact
+physical features for programmatic querying, compresses multi-step interactions into situation-keyed contact
+records and measurement-backed skills, and verifies retrieved priors against live tactile feedback for closed-
+loop control. Extensive evaluations across TouchMem-Bench, external OpenViTac and UniVTAC tasks, and
+real-world manipulation demonstrate consistent gains over raw sensor maps, text descriptions, trajectory
+summaries, ungrounded skill editing, specialist visuo-tactile policies, and direct VLM prompting. Currently,
+TouchMem queries tactile feedback at discrete primitive boundaries rather than continuous servo loops;
+coupling symbolic tactile memory with reactive high-frequency controllers is a promising direction for future
+work.
+LLM Usage Statement
+We used OpenAI Codex and Claude Code to assist with literature review, code implementation and
+debugging, experiment orchestration, result analysis, and manuscript drafting, revision, translation, and
+LaTeX preparation.
+LLMs also serve as components of the evaluated system: GPT-6-Astra generates
+robot-control programs, and Claude Code supports skill extraction and refinement in the corresponding
+experimental conditions, as described in the paper. Reported quantitative results are derived from recorded
+experimental runs. The authors take full responsibility for validating the code, data, analyses, and references,
+and for all scientific claims and content in the final submission.
+11
+
+
+[PDF page 12]
+(a) Tactile Representation
+(b) Memory Compression
+(c) Memory Retrieval
+GelSight
+GelSight
+GelSight
+GelSight
+GelSight
+GelSight
+Figure 7 Qualitative case studies across TouchMem modules. Each row contrasts a failure case (left) against TouchMem
+(right) with GelSight insets: (a) Text Descriptions vs. Physical Features for Weight Sorting, (b) 𝐾= 1 Log Summary vs.
+Verified Skills for Bulb Tightening, and (c) removing Act skills vs. routing Act probing skills for Blind Retrieval.
+12
+
+
+[PDF page 13]
+References
+[1] Jianxin Bi, Kevin Yuchen Ma, Ce Hao, Mike Zheng Shou, and Harold Soh. VLA-Touch: Enhancing vision-
+language-action models with dual-level tactile feedback. arXiv preprint arXiv:2507.17294, 2025. URL https:
+//arxiv.org/abs/2507.17294.
+[2] Baĳun Chen, Weĳie Wan, Tianxing Chen, Xianda Guo, Congsheng Xu, Yuanyang Qi, Haojie Zhang, Longyan Wu,
+Tianling Xu, Zixuan Li, et al. Univtac: A unified simulation platform for visuo-tactile manipulation data generation,
+learning, and benchmarking. arXiv preprint arXiv:2602.10093, 2026.
+[3] Nhat Chung, Taisei Hanyu, Toan Nguyen, Huy Le, Frederick Bumgarner, Duy Minh Ho Nguyen, Khoa Vo,
+Kashu Yamazaki, Chase Rainwater, Tung Kieu, Anh Nguyen, and Ngan Le. Rethinking progression of memory
+state in robotic manipulation: An object-centric perspective. arXiv preprint arXiv:2511.11478, 2025. URL https:
+//arxiv.org/abs/2511.11478.
+[4] Norman Di Palo and Edward Johns. DINOBot: Robot manipulation via retrieval and alignment with vision foundation
+models. In IEEE International Conference on Robotics and Automation, 2024. URL https://arxiv.org/abs/2402.13181.
+[5] Norman Di Palo and Edward Johns. On the effectiveness of retrieval, alignment, and replay in manipulation. IEEE
+Robotics and Automation Letters, 9(3):2032–2039, 2024. doi: 10.1109/LRA.2024.3349832. URL https://arxiv.org/
+abs/2312.12345.
+[6] Kamil Dreczkowski, Pietro Vitiello, Vitalis Vosylius, and Edward Johns. Learning a thousand tasks in a day. Science
+Robotics, 10(108):eadv7594, 2025. doi: 10.1126/scirobotics.adv7594. URL https://arxiv.org/abs/2511.10110.
+[7] Letian Fu, Justin Yu, Karim El-Refai, Ethan Kou, Haoru Xue, Huang Huang, Wenli Xiao, Guanzhi Wang, Dantong
+Niu, Fei-Fei Li, Guanya Shi, Jiajun Wu, Shankar Sastry, Yuke Zhu, Ken Goldberg, and Linxi Fan. CaP-X: A framework
+for benchmarking and improving coding agents for robot manipulation. arXiv preprint arXiv:2603.22435, 2026. URL
+https://arxiv.org/abs/2603.22435v2.
+[8] Minghao Guo, Qingyue Jiao, Xiujin Liu, Jianhong Pang, Ruimeng Yang, Naihao Xu, Liwei Che, Haochen Xue, Ziqi
+Wang, Xinying Cai, et al. Seeing, maintaining, and learning: The evolution of multimodal agent memory. arXiv
+preprint arXiv:2610.19366, 2026.
+[9] Xinying Guo, Chenxi Jiang, Hyun Bin Kim, Yuhang Han, Ying Sun, Yang Xiao, and Jianfei Yang. Chameleon:
+Control-indexed prospective memory for visuomotor manipulation. arXiv preprint arXiv:2603.24576, 2026. URL
+https://arxiv.org/abs/2603.24576.
+[10] Carolina Higuera, Akash Sharma, Chaithanya Krishna Bodduluri, Taosha Fan, Patrick Lancaster, Mrinal Kalakrishnan,
+Michael Kaess, Byron Boots, Mike Lambeta, Tingfan Wu, and Mustafa Mukadam. Sparsh: Self-supervised
+touch representations for vision-based tactile sensing.
+arXiv preprint arXiv:2410.24090v1, 2024.
+URL https:
+//arxiv.org/abs/2410.24090v1.
+[11] Carolina Higuera, Akash Sharma, Taosha Fan, Chaithanya Krishna Bodduluri, Byron Boots, Michael Kaess,
+Mike Lambeta, Tingfan Wu, Zixi Liu, Francois Robert Hogan, and Mustafa Mukadam. Tactile beyond pixels:
+Multisensory touch representations for robot manipulation. arXiv preprint arXiv:2506.14754v1, 2025. URL https:
+//arxiv.org/abs/2506.14754v1.
+[12] Wenlong Huang, Chen Wang, Ruohan Zhang, Yunzhu Li, Jiajun Wu, and Li Fei-Fei. VoxPoser: Composable 3d value
+maps for robotic manipulation with language models. In Proceedings of the Conference on Robot Learning (CoRL), 2023.
+[13] Tatsuya Kamĳo, Mai Nishimura, Cristian C. Beltran-Hernandez, Nodoka Shibasaki, and Masashi Hamaya. Tactile
+memory with soft robot: Robust object insertion via masked encoding and soft wrist. arXiv preprint arXiv:2601.19275v1,
+2026. URL https://arxiv.org/abs/2601.19275v1.
+[14] Owen Kwon, Abraham George, Alison Bartsch, and Amir Barati Farimani. RT-Cache: Training-free retrieval for
+real-time manipulation. In IEEE-RAS International Conference on Humanoid Robots, 2025. URL https://arxiv.org/
+abs/2505.09040.
+[15] Seungjae Lee, Daniel Ekpo, Haowen Liu, Furong Huang, Abhinav Shrivastava, and Jia-Bin Huang. Imagine, verify,
+execute: Memory-guided agentic exploration with vision-language models. arXiv preprint arXiv:2505.07815v3, 2025.
+URL https://arxiv.org/abs/2505.07815v3.
+13
+
+
+[PDF page 14]
+[16] Jacky Liang, Wenlong Huang, Fei Xia, Peng Xu, Karol Hausman, Brian Ichter, Pete Florence, and Andy Zeng.
+Code as policies: Language model programs for embodied control. arXiv preprint arXiv:2209.07753, 2022. URL
+https://arxiv.org/abs/2209.07753.
+[17] Chen-Yu Lin, Jing-Wen Chen, Hsueh-En Chang, Hung-An Chen, Sheng-Hsun Chang, Chi-Pin Huang, Fu-En Yang,
+Min-Hung Chen, Yi-Ting Chen, Yu-Chiang Frank Wang, and Shao-Hua Sun. PhysCaP: Grounding code-as-policy
+agent with physics-informed exploration. arXiv preprint arXiv:2608.21031, 2026. URL https://arxiv.org/abs/
+2608.21031v2.
+[18] Fangcheng Liu, Yeqing Shen, Anda Cheng, Weishi Mi, Chao Tang, Chenyuan Liu, Yushun Xiang, Tingguang Li, Yong-
+Lu Li, and Yehui Tang. RoboICL: Embodied in-context learning with GPT-6 Astra. arXiv preprint arXiv:2609.34261,
+2026. URL https://arxiv.org/abs/2609.34261.
+[19] Runyu Lu, Yubo Wu, Ethan Kou, Haotian Lin, Letian Fu, Wenli Xiao, Ajay Mandlekar, Yinzhen Xu, Guanya Shi, Ken
+Goldberg, Ang Chen, Mosharaf Chowdhury, Jan Kautz, Yuke Zhu, Linxi Fan, and Guanzhi Wang. ASPIRE: Agentic
+skill discovery for robotics. arXiv preprint arXiv:2607.00272, 2026. URL https://arxiv.org/abs/2607.00272.
+[20] Marius Memmel, Jacob Berg, Bingqing Chen, Abhishek Gupta, and Jonathan Francis. STRAP: Robot sub-trajectory
+retrieval for augmented policy learning. In International Conference on Learning Representations, 2025. URL https:
+//arxiv.org/abs/2412.15182.
+[21] Physical Intelligence, Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, Manuel Y. Galliker, Dibya Ghosh, Lachy Groom, Karol Hausman, Brian
+Ichter, et al. 𝜋0.5: a vision-language-action model with open-world generalization. arXiv preprint arXiv:2504.16054,
+2025. URL https://arxiv.org/abs/2504.16054.
+[22] Hongyu Qu, Jianzhe Gao, Xiaobin Hu, Shaohuan Yang, Xinlei Yu, Rui Yan, Wenguan Wang, Xiangbo Shu, and
+Shuicheng Yan. Dual latent memory in vision-language-action models for robotic manipulation. arXiv preprint
+arXiv:2607.07608, 2026. URL https://arxiv.org/abs/2607.07608.
+[23] SenseNova Joint Research Team, Zhongang Cai, Ziang Cao, Tailai Chen, Han Chong Chua, Linjun Dai, Hanming
+Deng, Hokin Deng, Haiwen Diao, Chenjing Ding, Weichen Fan, et al. Has GPT-6-Astra achieved embodied
+intelligence? arXiv preprint arXiv:2610.22471, 2026. URL https://arxiv.org/abs/2610.22471.
+[24] Hao Shi, Bin Xie, Yingfei Liu, Lin Sun, Fengrong Liu, Tiancai Wang, Erjin Zhou, Haoqiang Fan, Xiangyu Zhang, and
+Gao Huang. MemoryVLA: Perceptual-cognitive memory in vision-language-action models for robotic manipulation.
+arXiv preprint arXiv:2508.19236, 2025. URL https://arxiv.org/html/2508.19236v2.
+[25] Shengyu Si, Yuanzhuo Lu, Ruimeng Yang, Ziyi Ye, Zuxuan Wu, and Yu-Gang Jiang. VLA-Pro: Cross-task procedural
+memory transfer for vision-language-action models. In Advances in Neural Information Processing Systems, 2026. URL
+https://arxiv.org/abs/2605.29562.
+[26] Ishika Singh, Valts Blukis, Arsalan Mousavian, Ankit Goyal, Danfei Xu, Jonathan Tremblay, Dieter Fox, Jesse
+Thomason, and Animesh Garg. ProgPrompt: Generating situated robot task plans using large language models. In
+Proceedings of the IEEE International Conference on Robotics and Automation (ICRA), 2023.
+[27] Xiao Tan, Yixuan Wang, Zhexi Wang, and Wenzhen Yuan. FORCA: A force-aware coding agent for contact-rich
+robot manipulation. arXiv preprint arXiv:2610.31841, 2026. URL https://arxiv.org/abs/2610.31841.
+[28] Guanzhi Wang, Yuqi Xie, Yunfan Jiang, Ajay Mandlekar, Chaowei Xiao, Yuke Zhu, Linxi Fan, and Anima Anandkumar.
+Voyager: An open-ended embodied agent with large language models. arXiv preprint arXiv:2305.16291, 2023. URL
+https://arxiv.org/abs/2305.16291.
+[29] Zihao Wang, Shaofei Cai, Anji Liu, Yonggang Jin, Jinbing Hou, Bowei Zhang, Haowei Lin, Zhaofeng He, Zilong Zheng,
+Yaodong Yang, Xiaojian Ma, and Yitao Liang. Jarvis-1: Open-world multi-task agents with memory-augmented
+multimodal language models. arXiv preprint arXiv:2311.05997v3, 2023. URL https://arxiv.org/abs/2311.05997v3.
+[30] Yifan Wu, Qin Li, Nan Min, Guojin Zhong, Haoyu Zhao, Zhiyuan Li, Houze Xu, Shengqi Xu, Xingyao Lin, Zĳie Diao,
+Zhaoxiang Liu, Shiguo Lian, Shunlin Lu, Shihao Zhao, Ziyi Ye, Zuxuan Wu, and Yu-Gang Jiang. OpenViTac: Learning
+and benchmarking visuo-tactile policies in a unified sim-and-real framework. arXiv preprint arXiv:2610.10384, 2026.
+URL https://arxiv.org/abs/2610.10384.
+14
+
+
+[PDF page 15]
+[31] Sicheng Xie, Yi-Tong Chen, Hai-Dong Cao, Shun-Lin Lu, Zu-Xuan Wu, and Yu-Gang Jiang. Explore, execute,
+evolve: A skill acquisition and reuse loop for embodied agents. arXiv preprint arXiv:2609.37810, 2026. URL
+https://arxiv.org/abs/2609.37810.
+[32] Yiweng Xie, Bo He, Junke Wang, Xiangyu Zheng, Ziyi Ye, and Zuxuan Wu. FluxMem: Adaptive hierarchical
+memory for streaming video understanding. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2026. URL https://arxiv.org/abs/2603.02096.
+[33] Shengqi Xu, Yang Liu, Guojin Zhong, Fanjie Wang, Hu Luo, Hanyu Zhou, Weiyao Zhang, Ziyi Ye, Zuxuan Wu,
+and Yu-Gang Jiang. Seeing touch from motion: A unified modality-aware visuo-tactile policy with tactile motion
+correlation. In Computer Vision – ECCV 2026, pages 251–269, 2026. doi: 10.1007/978-3-032-37138-6_14.
+[34] Han Xue, Jieji Ren, Wendi Chen, Gu Zhang, Yuan Fang, Guoying Gu, Huazhe Xu, and Cewu Lu. Reactive diffusion
+policy: Slow-fast visual-tactile policy learning for contact-rich manipulation. arXiv preprint arXiv:2503.02881v3, 2025.
+URL https://arxiv.org/abs/2503.02881v3.
+[35] Chen Yang, Linzhe Shi, Hang Zhang, Mu Xu, Jiansheng Fan, and Chen Wang. GPT-6 Astra is a native visuo-tactile
+policy for contact-rich manipulation. arXiv preprint arXiv:2610.26846, 2026. URL https://arxiv.org/abs/2610.
+26846.
+[36] Fengyu Yang, Chao Feng, Ziyang Chen, Hyoungseob Park, Daniel Wang, Yiming Dou, Ziyao Zeng, Xien Chen, Rit
+Gangopadhyay, Andrew Owens, and Alex Wong. Binding touch to everything: Learning unified multimodal tactile
+representations. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2024.
+[37] Yifan Yang, Ziyang Gong, Weiquan Huang, Qihao Yang, Ziwei Zhou, Zisu Huang, Yan Li, Xuemei Gao, Qi Dai, Bei
+Liu, Kai Qiu, Yuqing Yang, Dongdong Chen, Xue Yang, and Chong Luo. SkillOpt: Executive strategy for self-evolving
+agent skills. arXiv preprint arXiv:2605.23904, 2026. URL https://arxiv.org/abs/2605.23904.
+[38] Jingkun Yi, Shujie Zhang, Zirui Zhou, Haoxiao Wang, Haiyang Sun, Yuhang Dong, Xudong Xu, Xing Shen,
+Tao Zhang, Yong Liu, and Jiangning Zhang. VLMs are native action models: Unleashing the manipulation
+capabilities of VLMs with explicit action-space grounding. arXiv preprint arXiv:2610.12832, 2026. URL https:
+//arxiv.org/abs/2610.12832.
+[39] Haibao Yu, Jiaqi Meng, Zĳian Zhang, Bowen Jing, Lei Yang, Yue Hu, Chenchen Ge, Yiming Hou, et al. LLM4Robot-
+Bench: How far can GPT-6 Astra go in robotic manipulation? a hierarchical, paired sim-real benchmark. arXiv
+preprint arXiv:2610.34527, 2026. URL https://arxiv.org/abs/2610.34527.
+[40] Samson Yu, Kelvin Lin, and Harold Soh. Demonstrating the Octopi-1.5 visual-tactile-language model. In Proceedings
+of Robotics: Science and Systems, 2025. doi: 10.15607/RSS.2025.XXI.058. URL https://www.roboticsproceedings.
+org/rss21/p058.html.
+[41] Chengbo Yuan, Zicheng Zhang, Mingjie Zhou, Wendi Chen, Yi Wang, Zhuoyang Liu, Dantong Niu, Shuo Wang,
+Hui Zhang, Wenkang Zhang, et al. Ftp-1: A generalist foundation tactile policy across tactile sensors for contact-rich
+manipulation. arXiv preprint arXiv:2606.13102, 2026.
+15
+
+
+[PDF page 16]
+Supplementary Material
+Overview
+This supplementary material provides evaluation protocol clarifications, extended quantitative and real-world
+analyses, benchmark configurations, implementation details, and execution traces complementing the main
+paper:
+• Appendix A (Evaluation Protocol Clarifications): Clarification of initial skills (𝐵0) versus post-accumulation
+libraries (𝐵30) across Tabs. 1–4 (Sec. A.1), alongside unified sandbox isolation and RQ1–RQ3 protocols
+(Sec. A.2).
+• Appendix B (Additional Experimental Results): Reference evaluation of the frozen initial library 𝐵0
+alongside 10-episode stage progressions (Sec. B.1, Fig. S1, Tab. S1), detailed real-world results (Sec. B.2,
+Tab. S2), execution length and early-termination analysis on tactile representations (Sec. B.3, Tab. S3), and
+residual failure analysis of TouchMem (Sec. B.4).
+• Appendix C (Tasks and Platforms): Simulation and real-world hardware configurations (Sec. C.1, Fig. S2)
+and the complete task catalog with randomization ranges and native success criteria (Sec. C.2, Tab. S4).
+• Appendix D (Method Implementation Details): Programmatic tactile interface and physical feature
+extraction (Sec. D.1, Fig. S3), two-level memory compression and verification principles (Sec. D.2), and
+runtime context construction (Sec. D.3).
+• Appendix E (Prompts, Distilled Skills, and Rollout Cases): Core execution and skill-distillation prompt
+templates (Sec. E.1), end-to-end traces of verified skill reuse versus ungrounded threshold rewriting
+(Sec. E.2), and complete multi-stage rollout sequences across all simulated and real-world tasks (Sec. E.3,
+Figs. S4 and S5).
+A
+Evaluation Protocol Clarifications
+A.1
+Initial Skills and Two-Stage Evaluation Order
+For the simulation experiments, the shared initial library 𝐵0 contains 30 foundational skills constructed offline
+from 50 expert trajectories: following predefined maintenance rules, Claude Code examined action–tactile
+records to organize basic sensor scales, generic probing procedures, and applicability conditions into initial
+entries without task-specific target forces or hidden parameters. Our main experiments evaluate two distinct
+stages of the pipeline:
+• Stage 1 — Sequential memory accumulation (Tab. 2, Fig. 5, and Fig. 6): All memory methods start from
+the same initial foundation (𝐵0 in simulation; unit-aligned foundational skills for Xense on hardware) with
+identical online Physical Features, accumulating experience sequentially across Seeds 1 →30 (1 →20
+trials on hardware). Strict causal ordering is enforced so Episode 𝑛accesses only artifacts committed from
+Episodes {1, . . . , 𝑛−1}. Reported success rates cover the entire accumulation trajectory including early
+exploration failures (see frozen-𝐵0 reference and 10-episode stage breakdowns in Sec. B.1, Tab. S1). We
+denote the resulting library produced by TouchMem as 𝐵30.
+• Stage 2 — Post-accumulation frozen evaluation (Tabs. 1, 3, and 4, and Fig. 4): Representation comparisons,
+external benchmark transfers, and component ablations run subsequently with cross-episode memory
+updates disabled, using frozen, modality-compatible versions of the converged skill library (adapting
+guidance for non-feature baselines to raw array inputs or linguistic captions without scalar feature thresh-
+olds). Thus, Stage 2 measures steady-state execution and transfer with a converged library—explaining
+why contact-guided success in Tab. 1 (e.g., 80.0%–90.0% on Bulb, Blind, and Strap) exceeds Stage 1’s
+full-trajectory averages in Tab. 2 (33.3%–66.7%), which include early cold-start exploration prior to skill
+crystallization—whereas the two stages do not constitute a matched update-on versus update-off ablation.
+16
+
+
+[PDF page 17]
+A.2
+Sandbox Isolation and RQ1–RQ3 Protocols
+Unified sandbox and non-oracle isolation.
+All coding-agent conditions execute inside a unified CaP-X [7]
+multi-turn Python sandbox powered by GPT-6-Astra (with visual differencing enabled), sharing identical
+observation interfaces, control primitives, and per-task step budgets. Across all tasks, latent physical classes,
+thread parameters, and ground-truth task evaluators remain strictly hidden from both the online execution
+agent and offline memory editors.
+RQ1 protocol (Tactile representations; Tab. 1 and Fig. 4).
+All four conditions disable cross-episode updates on
+top of modality-adapted 𝐵30 priors to isolate the tactile interface: Vision-Only withholds all tactile readings
+and tactile skills; Raw Sensor Maps exposes raw tactile RGB, marker-overlay images, and uncalibrated depth
+arrays for agent-authored NumPy/OpenCV parsing, paired with skill guidance adapted to raw array inputs
+without precomputed scalar thresholds; Text Descriptions queries Octopi-1.5 [40] over recent contact frames
+for natural-language captions paired with linguistic skill hints; and Physical Features (TouchMem) supplies
+our seven per-pad physical quantities alongside the frozen skill library 𝐵30.
+RQ2 protocol (Cross-episode memory; Tab. 2, Fig. 5, and Fig. 6).
+All six memory methods receive the identical
+online Physical Features interface and evolve sequentially from the shared initial library across Seeds 1 →30
+(1 →20 trials on hardware) under strict causal isolation, with ground-truth labels and evaluator forces
+stripped from all logs. Among log-based baselines, Raw Log (𝐾= 1) passes the preceding episode’s generated
+code and execution trace, Log Summary (𝐾= 1) condenses each completed trace via VLM reflection into a
+structured summary, and Log Summary (𝐾= 3) retains the three most recent summaries alongside the best
+prior successful rollout. Among skill-based baselines, Vanilla Skill Library distills execution logs after each
+episode directly into unverified text rules without contact-event abstraction or measurement gating, whereas
+SkillOpt [37] iteratively rewrites existing skills and parameters via text-only reflection on past outcomes.
+RQ3 protocol (External benchmarks and hardware transfer; Tab. 3 and Sec. 5.3).
+On OpenViTac [30] and UniVTAC [2]
+(Tab. 3), “zero-demonstration” means no target-task demonstrations from either external benchmark are
+used: TouchMem directly transfers its programmatic tactile interface and the frozen skill library 𝐵30 obtained
+on TouchMem-Bench, without modifying any skills or performing further cross-episode updates. On the
+physical workstation, the low-level driver maps dual Xense tactile streams into the same physical feature
+schema, with manual fixture resets before each trial.
+B
+Additional Experimental Results
+B.1
+Cross-Episode Progression and Frozen-𝐵0 Reference
+To compare how different memory mechanisms evolve over sequential episodes beyond the single-method
+curves in Fig. 5, Fig. S1 and Tab. S1 track 10-episode stage success rates (Seeds 1–10, 11–20, and 21–30)
+alongside full 30-seed performance (All) across the four multi-stage tasks (Compositional Matching, Blind
+Retrieval, Strap Pulling, and Bulb Tightening). To anchor TouchMem’s starting point prior to online updates
+under the same 10-episode sample size, the leftmost numeric column (Frozen 𝐵0) reports performance on 10
+held-out seeds disjoint from the 50 initialization trajectories with cross-episode updates disabled.
+Without online updates, Frozen 𝐵0 reaches only 40.0% on Compositional Matching, 20.0% on Blind Retrieval, 0.0%
+on Strap Pulling, and 10.0% on Bulb Tightening (17.5% 4-task average). Enabling online accumulation from 𝐵0,
+TouchMem rises steadily across windows (40.0→50.0→80.0→90.0% on Comp., 20.0→40.0→80.0→80.0%
+on Blind, 0.0 →20.0→50.0→70.0% on Strap, and 10.0→10.0→30.0→60.0% on Bulb), lifting 4-task stage
+average from 17.5% (frozen 𝐵0) and 30.0% (Seeds 1–10) to 75.0% (Seeds 21–30). Together, these results
+suggest that the initial library alone is insufficient for reliable task completion and support the value of
+subsequent experience accumulation. In contrast, windowed trajectory summaries (Log Summary, 𝐾= 3)
+improve on Compositional Matching (70.0% →80.0%) yet remain flat on Bulb Tightening (0.0%) and Strap
+Pulling (20.0% →10.0%); concrete rule-editing traces are examined in Sec. E.2.
+17
+
+
+[PDF page 18]
+B0
+1–10 11–20 21–30 All
+0
+20
+40
+60
+80
+100
+Success Rate (%)
+(a) Comp. Matching
+90%
+40%
+B0
+1–10 11–20 21–30 All
+(b) Blind Retrieval
+80%
+20%
+B0
+1–10 11–20 21–30 All
+(c) Strap Pulling
+70%
+0%
+B0
+1–10 11–20 21–30 All
+(d) Bulb Tightening
+60%
+10%
+B0
+1–10 11–20 21–30 All
+(e) 4-Task Average
+75%
+17.5%
+55%
+Pre-Update Anchor (Frozen B0), Sequential 10-Episode Stage Windows (Seeds 1–10, 11–20, 21–30), and Full 30-Seed Overall SR (All)
+TouchMem (Ours)
+Vanilla Skill Library
+Log Summary (K=3)
+Log Summary (K=1)
+Frozen B0 (No Update)
+Figure S1 Cross-episode performance evolution across memory mechanisms. (a–d) Stage-wise success rates (%) over
+sequential 10-episode windows (Seeds 1–10, 11–20, and 21–30) alongside the pre-accumulation initial-library reference
+(Frozen 𝐵0, 10 held-out seeds, updates disabled) and full 30-seed overall performance (All) across four multi-stage tasks.
+(e) Four-task macro-average progression, where TouchMem rises monotonically from 17.5% (Frozen 𝐵0) and 30.0% (Seeds
+1–10) to 75.0% (Seeds 21–30), complementing Fig. 5 and Tab. S1.
+Table S1 Stage-wise success rates (%) over sequential 10-episode windows. Leftmost numeric column (Frozen 𝐵0)
+anchors TouchMem prior to online accumulation over 10 held-out seeds (updates disabled), followed by sequential
+10-seed windows (1–10, 11–20, 21–30) and full 30-seed SR (All).
+Task
+Method
+Frozen 𝐵0
+1–10
+11–20
+21–30
+All
+Comp.
+Log Sum. (𝐾= 1)
+–
+30.0
+50.0
+70.0
+50.0
+Log Sum. (𝐾= 3)
+–
+70.0
+70.0
+80.0
+73.3
+Vanilla Skill
+–
+60.0
+50.0
+70.0
+60.0
+TouchMem
+40.0
+50.0
+80.0
+90.0
+73.3
+Blind
+Log Sum. (𝐾= 1)
+–
+20.0
+10.0
+30.0
+20.0
+Log Sum. (𝐾= 3)
+–
+20.0
+50.0
+20.0
+30.0
+Vanilla Skill
+–
+70.0
+30.0
+70.0
+56.7
+TouchMem
+20.0
+40.0
+80.0
+80.0
+66.7
+Strap
+Log Sum. (𝐾= 1)
+–
+10.0
+20.0
+10.0
+13.3
+Log Sum. (𝐾= 3)
+–
+20.0
+20.0
+10.0
+16.7
+Vanilla Skill
+–
+20.0
+40.0
+20.0
+26.7
+TouchMem
+0.0
+20.0
+50.0
+70.0
+46.7
+Bulb
+Log Sum. (𝐾= 1)
+–
+0.0
+0.0
+0.0
+0.0
+Log Sum. (𝐾= 3)
+–
+0.0
+0.0
+0.0
+0.0
+Vanilla Skill
+–
+0.0
+20.0
+20.0
+13.3
+TouchMem
+10.0
+10.0
+30.0
+60.0
+33.3
+18
+
+
+[PDF page 19]
+B.2
+Detailed Real-World Quantitative Results
+Tab. S2 reports the exact trial counts, success rates, and mean wall-clock runtimes underlying the real-world
+representation comparison in Fig. 4 (RQ1) and the real-world memory comparison in Fig. 6 (RQ2), evaluated
+over 20 trials per task on the physical Franka + Robotiq + Xense workstation. On Weight Sorting (RQ1), Physical
+Features reaches 15/20 (75.0%), outperforming Text Descriptions (12/20, 60.0%), Raw Sensor Maps (10/20,
+50.0%), and Vision-Only (8/20, 40.0%) at comparable execution time (48.2–57.8 s). On contact-intensive Bulb
+Tightening, where unaligned grasps or premature stops cause visual, raw-array, and linguistic baselines to fail
+on 15–18 of 20 trials, Physical Features reaches 16/20 (80.0%) without increasing mean runtime (187.7 s vs.
+165.5–193.0 s).
+Task complexity and when tactile memory matters.
+Comparing RQ2 memory results across both simulation
+(Tab. 2) and physical hardware (Tab. S2, bottom) reveals a consistent boundary on where structured skill
+evolution provides the greatest value. On single-property diagnostic tasks—such as simulated Weight, Roughness,
+and Hardness (where several baselines already reach 90%–100% in Tab. 2) and real-world Weight Sorting—once
+compact physical features are exposed, a single lift or squeeze suffices to separate binary object classes.
+Consequently, cross-episode skill refinement offers limited additional headroom on real-world Weight
+Sorting: all three memory methods perform comparably within a single-trial margin (13/20 vs. 14/20), and
+directly reusing the preceding script (Raw Log, 18.3 s) avoids the extra runtime of TouchMem’s conservative
+re-centering checks (56.0 s) when initial Xense contact is slightly asymmetric. In contrast, on multi-stage,
+contact-guided tasks (e.g., simulated Comp., Bulb, Blind, Strap and real-world Bulb Tightening), success hinges on
+retaining calibrated safety bounds, multi-step probing logic, and slip-recovery thresholds across changing
+contact states. Here, naive log reuse and ungrounded rewrites degrade sharply, whereas TouchMem
+consistently accumulates verifiable experience to achieve the strongest performance (16/20, 80.0% on physical
+Bulb Tightening vs. 75.0% for SkillOpt and 65.0% for Raw Log at matched ∼188 s runtime).
+Table S2 Detailed real-world results over 20 trials per task corresponding to Fig. 4 (RQ1, top) and Fig. 6 (RQ2, bottom).
+Setting / Method
+Weight Sorting
+Bulb Tightening
+SR (%)
+Time (s)
+SR (%)
+Time (s)
+RQ1: Tactile Representations (Fig. 4)
+Vision-Only
+40.0 (8/20)
+48.2
+10.0 (2/20)
+184.2
+Raw Sensor Maps
+50.0 (10/20)
+50.7
+25.0 (5/20)
+193.0
+Text Descriptions
+60.0 (12/20)
+50.8
+10.0 (2/20)
+165.5
+Physical Features
+75.0 (15/20)
+57.8
+80.0 (16/20)
+187.7
+RQ2: Memory Mechanisms (Fig. 6)
+Raw Log (𝐾= 1)
+70.0 (14/20)
+18.3
+65.0 (13/20)
+187.5
+SkillOpt
+70.0 (14/20)
+46.3
+75.0 (15/20)
+189.7
+TouchMem (Ours)
+65.0 (13/20)
+56.0
+80.0 (16/20)
+187.7
+B.3
+Execution Length and Early-Termination Analysis on RQ1
+In Tab. 1, Vision-Only (1459 steps), Raw Sensor Maps (1629 steps), and Text Descriptions (1839 steps)
+exhibit lower overall mean physics step counts than Physical Features (2338 steps). To clarify the source of
+this difference, Tab. S3 disaggregates the overall physics steps (Steps) and combined input/output VLM
+token usage (Tokens, in thousands) of Tab. 1 across all eight TouchMem-Bench tasks.
+As shown in Tab. S3, the shorter rollouts of visual, raw-array, and text baselines on contact-guided tasks (e.g.,
+109–182 steps on Bulb Tightening and 909 steps for Vision-Only on Compositional Matching) do not reflect
+faster task completion; rather, episodes terminate prematurely upon glass fracture, empty-hand motion
+stalls, or early program halts when the interface cannot resolve contact load or thread seating. Conversely,
+19
+
+
+[PDF page 20]
+Physical Features (TouchMem) sustains complete multi-stage closed-loop execution (e.g., 2697 steps for full
+multi-turn bulb threading, six-note piano sequences, and multi-row blind sweeps) at only a modest context
+token increase (13.74k mean VLM tokens vs. 9.31k–11.70k for baselines, with > 85% of tokens arising from
+prompt context and visual differencing rather than generated code).
+Table S3 (RQ1) Per-task mean physics steps and VLM token usage (in thousands) across tactile representations over
+all 30 seeds per task, disaggregating the Overall columns in Tab. 1.
+Representation / Metric
+Weight
+Rough.
+Hard.
+Comp.
+Bulb
+Piano
+Blind
+Strap
+Overall
+Mean Physics Steps (↓)
+Vision-Only
+364
+494
+372
+909
+109
+5342
+2008
+2072
+1459
+Raw Sensor Maps
+516
+505
+402
+1733
+182
+4826
+3080
+1784
+1629
+Text Descriptions (Octopi-1.5)
+381
+725
+773
+2759
+1555
+2141
+4908
+1467
+1839
+Physical Features (TouchMem)
+918
+1168
+1109
+3095
+2697
+4965
+3008
+1740
+2338
+Mean Combined VLM Tokens (k, ↓)
+Vision-Only
+8.27
+8.80
+8.37
+10.77
+8.94
+11.40
+8.48
+9.44
+9.31
+Raw Sensor Maps
+10.18
+11.11
+9.64
+15.15
+12.58
+11.81
+12.14
+10.98
+11.70
+Text Descriptions (Octopi-1.5)
+9.23
+8.90
+8.99
+10.64
+10.29
+8.62
+9.82
+9.69
+9.53
+Physical Features (TouchMem)
+15.17
+14.93
+14.56
+15.92
+14.07
+7.48
+13.57
+14.25
+13.74
+B.4
+Residual Failure Analysis of TouchMem
+Beyond early exploration episodes prior to skill crystallization (Sec. B.1), TouchMem’s remaining failures
+under converged skills (13.7% in Tab. 1; 20.0%–25.0% on physical hardware in Tab. S2) primarily stem from
+three factors:
+• Primitive-boundary open-loop drift: Because TouchMem queries tactile features at discrete primitive
+boundaries rather than inside a high-frequency servo loop, within-primitive contact shifts go uncorrected—
+e.g., viscoelastic gel relaxation or slight shear-gain calibration error nudging strap load outside the ±0.5 N
+band during fixed-height holds on Strap Pulling, or mid-turn rotational slip on Bulb Tightening.
+• Multi-stage kinematic and alignment limits: Over long grasp–recenter–thread or blind-sweep horizons,
+small initial grasp offsets and repeated wrist re-indexing can hit arm IK limits or stall short of full thread
+seating (Bulb Tightening), or exhaust the episode step budget just before release (Blind Retrieval).
+• Downstream placement and code-guard edge cases: On multi-object tasks (e.g., Compositional Matching
+and Lift Can), episodes occasionally classify tactile properties accurately yet fail during open-loop
+transport/release near target boundaries, alongside rare single-turn Python syntax or overly strict self-
+authored guard exceptions.
+C
+Tasks and Platforms
+C.1
+Simulation and Real-World Platforms
+Our evaluation spans multiple robot embodiments, optical tactile sensors, and contact environments across
+simulation and physical hardware. In simulation, seven TouchMem-Bench tasks mount dual GelSight Mini
+pads on a Franka Emika Panda parallel-jaw gripper in Isaac Lab (PhysX coupled with finite-element elastomer
+contact simulation), returning visual keyframes and tactile readings at primitive boundaries alongside a
+unified episode step counter. Blind Retrieval intentionally omits the wrist camera and provides only a fixed
+third-person scene view so objects inside the opaque container cannot be localized visually. Piano Playing
+mounts a five-finger Shadow Hand on the Franka flange (actuating the index finger with remaining joints
+fixed) equipped with an index-finger GelSight Mini sensor. External generalization tasks (Can Select from
+OpenViTac [30] and Lift Can from UniVTAC [2]) run on a Franka parallel gripper with dual GelSight Mini
+sensors in Isaac Lab. In the real world (Fig. S2), we deploy TouchMem on a Franka Emika Panda arm with a
+Robotiq 2F gripper, dual fingertip Xense optical tactile sensors, an Intel RealSense wrist-mounted RGB-D
+camera for local close-up observations, and an external third-person Intel RealSense RGB-D camera.
+20
+
+
+[PDF page 21]
+Franka Panda
+(1 kHz Control)
+Robotiq 2F &
+Wrist Camera
+Bulb & Socket
+Dual Xense Pads
++ Test Bottle
+Sorting Bins
+(Light / Heavy)
+3rd-Person
+RealSense
+Weight Sorting
+Xense Pads
+Light Bin
+Heavy Bin
+Bulb Socket Rig (Seated)
+Fixed Socket
+<2 mm Match
+z = 0.112 m
+Table Base
+||Δu|| = 1.50 px
+Lifted (+4 cm)
+Peak 0.14 mm
+Depth Map
+Xense Hardware & Signals
+Tactile RGB
+700×400 px
+Marker Grid
+35×20 (700 pts)
+Pad IDs
+OG000846 / 1512
+Lift Score S
+2.02 < 2.69
+Bulb Stop
+A=2.03, C=7.54
+(a) Physical Workstation
+(b) Task Fixtures & Fiducials
+(c) Dual Xense Optical Tactile Sensing (OG001512; Shear ×22)
+Figure S2 Real-world experimental platform. (a) Tabletop workstation pairing a 1 kHz Franka Emika Panda arm, Robotiq
+2F gripper with an Intel RealSense wrist camera, dual fingertip Xense optical tactile pads, a third-person Intel RealSense
+RGB-D camera, and task fixtures. (b) Wrist-camera close-ups of Weight Sorting and Bulb Tightening, highlighting the
+fixed socket rig and < 2 mm one-turn fiducial reference marks. (c) Live Xense optical tactile readings (700 × 400 RGB,
+35 × 20 marker grid, and reconstructed contact depth) comparing table-supported grasp against +4 cm suspended lift.
+C.2
+Task Catalog and Success Criteria
+Tab. S4 specifies all twelve tasks evaluated in the paper, separating the 30-seed simulation protocol (8
+TouchMem-Bench tasks and 2 external benchmark tasks) from the 20-trial real-world protocol (2 physical
+tasks). Across all simulated tasks, standard benchmark runs index deterministic scene initializations over
+Seeds 1–30 (with disjoint held-out seeds used for the frozen-𝐵0 reference in Tab. S1), while ground-truth
+physical labels, thread leads, and evaluator forces remain hidden from the agent. Every simulated episode
+initializes from a clean simulator state to guarantee zero cross-episode physical carryover, and real-world
+trials perform manual fixture resets to predefined initializations before each rollout.
+21
+
+
+[PDF page 22]
+Table S4 Complete task catalog, per-trial randomization, and native success criteria. Simulated tasks run over 30
+matched seeds per condition; real-world tasks run over 20 sequential trials per condition.
+Task (Abbr.)
+Eval.
+Randomized Variations
+Task Objective
+Native Success Criterion
+A. TouchMem-Bench: Property & Composition (Simulation)
+Weight
+30 seeds Block pose; latent mass class
+(light vs. heavy; reference block
+out of reach)
+Probe single visually uniform
+block and place onto matching
+plate (blue: light, yellow:
+heavy)
+Block rests on correct plate within
+4 cm XY, 1 cm Z, and 15◦upright tilt
+Roughness
+(Rough.)
+30 seeds Prism pose; latent surface
+texture (rough ridged vs.
+smooth)
+Probe prism texture across two
+grip depths and place onto
+orange (rough) or green
+(smooth) pad
+Prism rests on correct pad within
+2 cm XY, 1 cm Z, and 15◦upright tilt
+Hardness (Hard.)
+30 seeds Block pose; latent compliance
+(soft compliant vs. hard rigid; no
+reference in reach)
+Probe gel depth response
+across two grip squeezes and
+place onto blue (soft) or yellow
+(hard) plate
+Block rests on correct plate within
+4 cm XY, 1 cm Z, and 15◦upright tilt
+Compositional
+Matching (Comp.)
+30 seeds Poses of 1 reference + 2
+candidate cans; 2 × 2 × 2 (texture
+× weight × hardness) twin
+assignment
+Probe reference can and two
+visually identical candidates;
+place matching twin onto target
+slot
+True matching candidate rests on
+target slot without displacing
+non-matching can onto slot
+B. TouchMem-Bench: Contact-Guided Manipulation (Simulation)
+Bulb Tightening
+(Bulb)
+30 seeds Socket/bulb pose; hidden
+thread direction and per-seed
+thread lead (6.5 mm free travel)
+Infer thread direction and lead
+by touch; rotate and advance
+bulb into socket without
+crushing glass
+Net threaded advance
+0.5 ≤turns ≤2.0, phase error
+< 2 mm, seated without overload
+(< 170 N)
+Piano Playing
+(Piano)
+30 seeds 6-note white-key sequence and
+per-note target dynamic band
+(light vs. heavy press)
+Move Shadow Hand across
+keys and press each note
+within its target force band and
+hold duration
+All 6 notes pressed in order, held
+inside target force band for ≥0.12 s,
+and released without over-force
+Blind Retrieval
+(Blind)
+30 seeds Hidden positions of 12 spheres
+(4 hard, 4 soft, 4 textured;
+𝑟= 30 mm) inside opaque box
+Search box interior by touch
+alone (no wrist cam, no ball
+poses), extract one textured ball
+into bowl
+Textured sphere lifted with bilateral
+pad contact clear of box rim
+(𝑧= 0.19 m) and settled inside bowl
+Strap Pulling
+(Strap)
+30 seeds Per-seed elastic strap modulus
+and two-stage target tension
+sequence (e.g., 8.0 N then 12.5 N
+or 12 N/18 N)
+Grasp strap tab, calibrate
+shear-to-load response, and
+hold two target tension stages
+sequentially
+Both target stages held continuously
+within ±0.5 N of true strap tension
+for full required duration
+C. External Visuo-Tactile Benchmarks (Simulation)
+Can Select [30]
+30 seeds Poses of Fanta and Pepsi cans;
+random assignment of which
+brand is empty vs. filled
+Probe both visually identical
+cans by touch/lift and place the
+empty can into the basket
+Empty can rests inside basket (16 cm
+square) while filled can remains
+outside
+Lift Can [2]
+30 seeds Pose and orientation of
+horizontal cylindrical can on
+tabletop
+Grasp horizontal can, rotate
+upright in place around can
+axis, and release stably on table
+Can stands upright on tabletop
+within position and tilt tolerance
+after gripper release
+D. Physical Robot Evaluation (Real World)
+Weight Sorting
+20 trials
+Initial object placement and
+hidden mass class across
+visually identical test bottles
+Probe object weight via Xense
+shear shift upon lift and place
+into designated sorting zone
+Correct mass bin selected and object
+stably placed upright within target
+boundary
+Bulb Tightening
+20 trials
+Initial socket alignment offset
+and engagement phase of
+physical light bulb
+Align off-center grip via Xense
+contact/motion cues and
+thread bulb until physically
+seated
+Bulb physically seated and engaged
+in socket threads (verified
+independently of controller state)
+22
+
+
+[PDF page 23]
+D
+Method Implementation Details
+Seated Grasp
+Torsional Shear
+Quantity (L pad)
+Seated
+Shear
+Depth z (mm, c=1)
+27.20
+27.17
+Coord. |δ| d (px)
+1.42
+5.19 (3.7×)
+Coherence κ
+0.28
+0.95
+Shear u (px)
+(+0.59, +0.23)
+(-7.48, +2.62)
+Anisotropy a
+1.01
+1.01
+Smooth Prism
+Rough Ridged
+Quantity (L pad)
+Smooth
+Rough
+Depth z (mm, c=1)
+20.74
+20.51
+Coord. |δ| d (px)
+88.44
+64.62
+Coherence κ
+0.66
+0.73
+Anisotropy a
+1.20
+2.05 (+71%)
+Slope Δa/|Δz| (/mm)
+0.025
+0.132 (5.3×)
+Smooth Sphere
+Textured Sphere
+Quantity (L pad)
+Smooth
+Textured
+Depth z (mm, c=1)
+27.66
+26.80
+Coord. |δ| d (px)
+2.84
+6.99
+Coherence κ
+0.13
+0.47
+Anisotropy a
+1.09
+1.12
+Relief r (mm)
+0.021
+0.232 (11×)
+(a) Normal Contact & Marker Motion
+Bulb Tightening (quiver arrows ×2.4)
+(b) Directional Ridge Anisotropy
+Roughness (matched firm ~20.6 mm grip)
+(c) Curvature-Detrended Relief
+Blind Retrieval (spherical contact probes)
+Figure S3 Physical tactile feature extraction on recorded TouchMem-Bench contacts (Left GelSight Mini pad; unscaled
+dictionary scalars reported in tables). (a) On Bulb Tightening, torsional threading leaves depth 𝑧𝑠
+𝑡nearly unchanged
+(27.20 →27.17 mm) while turning radial squeeze (𝑑𝑠
+𝑡= 1.42 px, 𝜅𝑠
+𝑡= 0.28, 𝑢𝑠
+𝑡= (+0.59, +0.23) px) into uniform shear flow
+(𝑑𝑠
+𝑡= 5.19 px, 𝜅𝑠
+𝑡= 0.95, 𝑢𝑠
+𝑡= (−7.48, +2.62) px; quiver arrows scaled ×2.4 for display only). (b) On Roughness, matched
+firm grips (𝑧𝑠
+𝑡≈20.6 mm) separate smooth shading (𝑎𝑠
+𝑡= 1.20) from ridge banding (𝑎𝑠
+𝑡= 2.05; squeeze slope Δ𝑎/|Δ𝑧|:
+0.025 →0.132 mm−1). (c) On Blind Retrieval, quadratic detrending cancels sphere curvature (𝑎𝑠
+𝑡≈1.1) and isolates fine
+surface relief (𝑟𝑠
+𝑡: 0.021 vs. 0.232 mm).
+D.1
+Programmatic Tactile Interface and Feature Extraction
+At the end of every motion primitive or explicit tactile query, TouchMem summarizes raw optical tactile signals
+for each active fingertip pad 𝑠∈𝒮(𝒮= {𝐿, 𝑅} on parallel grippers; 𝒮= {𝐿} on Piano Playing) into the seven
+physical feature channels 𝑓𝑠
+𝑡= (𝑐𝑠
+𝑡, 𝑧𝑠
+𝑡, 𝑑𝑠
+𝑡, 𝜅𝑠
+𝑡, 𝑢𝑠
+𝑡, 𝑎𝑠
+𝑡, 𝑟𝑠
+𝑡) of Eq. 3 (where the 2D vector 𝑢𝑠
+𝑡= (𝑢𝑠
+𝑡,𝑥, 𝑢𝑠
+𝑡,𝑦) ∈ℝ2
+counts as one directional channel in the 7-tuple and flattens into eight scalar fields ∈ℝ8 per pad in the
+returned Python dictionary alongside a 120 Hz step counter):
+• Normal Contact (𝑐𝑠
+𝑡, 𝑧𝑠
+𝑡): Extracted from the surface distance map relative to the unloaded gel far plane
+(34.0 mm on GelSight Mini), reporting minimum surface-to-pad distance 𝑧𝑠
+𝑡and binary range activation
+𝑐𝑠
+𝑡∈{0, 1} (returning zero on inactive pads).
+• Marker Motion (𝑑𝑠
+𝑡, 𝜅𝑠
+𝑡, 𝑢𝑠
+𝑡): Let 𝛿𝑠
+𝑡,𝑗= (𝛿𝑠
+𝑡,𝑗,𝑥, 𝛿𝑠
+𝑡,𝑗,𝑦) ∈ℝ2 (𝑗= 1, . . . , 𝑀) denote 2D marker UV displacements
+relative to the unloaded reset frame (captured with gripper open to cancel static mounting offsets). The
+interface reports per-coordinate mean absolute shift 𝑑𝑠
+𝑡=
+1
+2𝑀
+Í𝑀
+𝑗=1(|𝛿𝑠
+𝑡,𝑗,𝑥| + |𝛿𝑠
+𝑡,𝑗,𝑦|), net 2D lateral shift
+𝑢𝑠
+𝑡=
+1
+𝑀
+Í𝑀
+𝑗=1 𝛿𝑠
+𝑡,𝑗, and directional coherence 𝜅𝑠
+𝑡= ∥𝑢𝑠
+𝑡∥2/( 1
+𝑀
+Í𝑀
+𝑗=1 ∥𝛿𝑠
+𝑡,𝑗∥2 + 𝜀) ∈[0, 1]. Because 𝑑𝑠
+𝑡averages
+coordinate-wise ℓ1/2 magnitude whereas 𝜅𝑠
+𝑡normalizes by mean Euclidean (ℓ2) marker motion (0.5∥𝛿∥2 ≤
+1
+2∥𝛿∥1 ≤
+√
+2
+2 ∥𝛿∥2), coherent shear legitimately yields ∥𝑢𝑠
+𝑡∥2 > 𝑑𝑠
+𝑡while strictly satisfying 1
+2∥𝑢𝑠
+𝑡∥1 ≤𝑑𝑠
+𝑡and
+𝜅𝑠
+𝑡≤1 (Fig. S3a).
+• Surface Texture (𝑎𝑠
+𝑡, 𝑟𝑠
+𝑡): Quantifies directional ridge banding via the row-to-column grayscale gradient
+ratio 𝑎𝑠
+𝑡= |∇𝑦𝐼𝑠
+𝑡|/(|∇𝑥𝐼𝑠
+𝑡| + 𝜀) (𝑎𝑠
+𝑡≈1 on isotropic surfaces; Fig. S3b) and isolates fine-scale relief 𝑟𝑠
+𝑡=
+ 1
+|Ω|
+Í
+(𝑥,𝑦)∈Ω(ℎ𝑠
+𝑡(𝑥, 𝑦) −ˆ𝑞(𝑥, 𝑦))21/2 by subtracting a least-squares quadratic surface fit ˆ𝑞over active
+indentation pixels Ω to cancel macroscopic curvature (e.g., sphere geometry in Blind Retrieval; Fig. S3c).
+On Piano Playing, where hinged keys rotate with the finger and keep gel indentation shallow while tilting the
+pad face, an offline-calibrated depth-and-tilt mapping additionally supplies an estimated normal pressing
+23
+
+
+[PDF page 24]
+force. On real-world Xense sensors, the hardware driver similarly extracts the seven physical quantities in
+consistent physical units prior to code execution.
+D.2
+Two-Level Memory Compression and Verification Principles
+Within-episode contact-event segmentation.
+Because cumulative marker displacements depend on each episode’s
+reset baseline, single-step raw readings are not directly comparable across trials; instead, relative feature
+changes across a bounded interaction remain invariant.
+Within an episode, TouchMem merges con-
+secutive primitive returns by active contact state rather than logging every step separately: an event
+𝑒𝑖= (𝑝𝑖, 𝑏𝑖, 𝑘𝑖, Δ𝜏𝑖, 𝜌𝑖) opens upon initial pad engagement (𝑐𝑠
+𝑡= 1), attaches intermediate tactile reads, and
+closes when all pads release, recording the triggering code 𝑝𝑖, stage context 𝑏𝑖, onset situation key 𝑘𝑖, net
+feature shift Δ𝜏𝑖, and outcome 𝜌𝑖.
+Measurement-backed skill updates.
+Across sequential episodes in Stage 1, an offline coding agent reviews
+the execution trace, contact-event records, and a concise cross-episode summary to propose skill additions,
+revisions, or removals under three verification principles:
+1. Empirical measurement grounding: Admitting or revising a learned rule requires concrete tactile
+measurement evidence corroborated across episodes rather than single-trial chance outcomes. Rules
+contradicted by new observations or implicated in execution aborts are removed rather than tightened into
+brittle preconditions.
+2. Scene-invariant abstraction: Candidate rules containing raw 3D world-frame coordinates or restated task
+scoring formulas are filtered out, ensuring that distilled skills express transferable physical relationships
+(what a tactile reading means) rather than memorizing seed-specific object poses.
+3. Bounded context maintenance: Verified rules are maintained as concise single-line entries within a
+bounded active skill budget, keeping prompt length stable over long episode chains.
+D.3
+Runtime Context Construction and Skill Routing
+To construct the runtime prompt context ˜𝑐𝑡(Eq. 2; template in Sec. E.1) without brittle floating-point matching,
+selected scalar channels in 𝜏𝑡are quantized into calibrated descriptor bands (e.g., unloaded, light, or firm
+depth; balanced vs. tilted bilateral contact; radial press vs. tangential slip) to retrieve matching task-scoped
+contact records 𝑅𝑒,𝑡. At episode start, task-level routing loads compatible Sense, Act, and Place skills matching
+the task’s interaction structure while withholding geometry-incompatible rules (e.g., excluding open-tabletop
+range-entry triggers in Blind Retrieval and omitting free-placement Place skills on threaded or anchored tasks).
+Finally, a prompt-level usage guard instructs the VLM to treat retrieved rules as physical interpretations
+verified against live 𝜏𝑡rather than rigid abort assertions.
+E
+Prompts, Distilled Skills, and Rollout Cases
+E.1
+Core Prompt Templates
+To operationalize TouchMem within multi-turn coding agent frameworks, the execution VLM and offline
+skill-editing agents are governed by structured prompt templates enforcing strict formatting contracts.
+Online execution context (˜𝑐𝑡).
+At turn 𝑡, the execution agent receives the task goal, public primitive docstrings,
+visual observations (with visual-differencing feedback on turns 𝑡> 1), inline tactile readings 𝜏𝑡from prior
+primitive calls, and retrieved memory (ℳ𝑡):
+24
+
+
+[PDF page 25]
+You are controlling a Franka Emika robot with tactile sensors on both fingertips.
+The API is described
+below.
+Goal:
+<task-specific objective and scene object names>
+AVAILABLE PRIMITIVES:
+goto_pose(position, quaternion_wxyz, z_approach=0.0) -> dict
+move_delta(dx, dy, dz, ..., coord="world", stop_on=None) -> dict
+close_gripper(force_threshold=None, position=None) -> dict
+open_gripper() / rotate_gripper(...)
+/ get_tactile_data()
+TACTILE SKILLS (routed to current task):
+- depth-grip-scale:
+GelSight depth_mm is 34.0 unloaded,
+27.5 at light contact, and <=20.0 at firm press;
+0.0 means inactive pad.
+- <task-routed Sense / Act / Place skills & matched contact records ...>
+The learned notes below describe what readings mean.
+Verify them against live tactile feedback rather than
+treating them as rigid abort conditions.
+- <verified learned skill entries ...>
+Write ONLY executable Python code.
+Offline skill-distillation prompt.
+After episode 𝑛terminates, the offline agent reviews the current skill library
+alongside episode 𝑛’s execution log and contact-event records to propose verified updates:
+SYSTEM: Maintain a concise cross-episode summary and a bounded set of one-line tactile skill rules.
+Verification guidelines:
+- Ground every candidate rule in observed tactile measurements and feature shifts, never unverified
+assumptions.
+- Express transferable physical relationships (what a tactile reading means), never world-frame coordinates,
+scoring formulas, or hard abort assertions.
+- Admit or revise a rule only when consistent measurement evidence holds across episodes.
+- Remove rules contradicted by new measurements or implicated in execution failures rather than tightening
+defective preconditions.
+Return structured updates:
+{"summary":
+"...", "operations":
+[{"op":
+"add|revise|delete", "name":
+"...",
+"rule":
+"..."}]}
+E.2
+End-to-End Traces: Verified Skill Reuse vs. Ungrounded Rewriting
+Case 1: Verified distillation and programmatic adoption (Strap Pulling, Seeds 17 →18).
+Below we trace a recorded
+cross-episode cycle on Strap Pulling, showing how contact measurements become verified skill entries, enter
+the next episode’s prompt, guide generated Python control code, and generalize to a new seed with unseen
+strap stiffness:
+1. Recorded interaction log (Seed 17, physics step 1,168): In earlier failed episodes, generated loops either
+calibrated shear before confirming bilateral pad indentation (34.0 mm unloaded) or chased viscoelastic
+gel drift mid-hold, resetting the hold timer. On Seed 17, the program acquired the target band via
+sub-millimeter steps and held a fixed height for the full step-clock window:
+{’event’:
+’hold_14_5N’, ’height_m’:
+0.3192, ’elapsed_ticks’:
+287, ’required_ticks’:
+264,
+’force_estimate_N’: 14.53, ’reading’:
+{’step’:
+1168, ’left_depth_mm’:
+25.629, ’right_depth_mm’:
+25.226,
+’left_shear’:
+[55.81, 38.33], ’right_shear’:
+[5.58, 35.76], ’shear_difference_px’:
+50.30,
+’left_contact’:
+True, ’right_contact’:
+True}}
+Task check:
+SUCCESS (Steps:
+1168)
+2. Verified skill update (after Seed 17): Corroborating Seed 17’s contact shifts with prior recorded episodes,
+the offline update refines validate-hold-calibration and admits correct-before-fixed-hold along-
+side existing contact-verification skills (quarantine-unilateral-shear-jumps and validate-grasp-
+before-calibration).
+3. Retrieved skill block delivered to Seed 18:
+25
+
+
+[PDF page 26]
+- validate-hold-calibration:
+Use bilateral baseline-subtracted shear to acquire the target, then freeze
+the corrected height and measure hold duration by step ticks; treat later force drift as diagnostic unless
+contact consistency fails.
+- quarantine-unilateral-shear-jumps:
+Check shear components after every ramp and hold command; a one-pad
+reversal with smooth depth on the opposite pad invalidates the norm estimate.
+- validate-grasp-before-calibration:
+Before calibrating shear, verify bilateral contact and indentation
+below the gel face; 34 mm depth with noise-level shear indicates an empty grasp.
+- correct-before-fixed-hold:
+After initial shear-based target acquisition, apply small height corrections
+until within
+0.35 N, then hold the fixed pose for the full step-clock duration without feedback chasing.
+4. Synthesized Python control loop on Seed 18: Facing an unseen strap modulus and new target stages
+(8.0 N for 3.0 s, then 12.5 N for 1.5 s), Seed 18’s generated code directly translates these retrieved skills into
+modular checks and control loops:
+def grasp_valid(r):
+# <– validate-grasp-before-calibration
+return all(r.get(s+"_contact") and 0.0 < r.get(s+"_depth_mm",0) < 28.3 for s in ("left","right"))
+# Target acquisition with sub-2mm corrections (<– correct-before-fixed-hold)
+error = target - force
+if abs(error) <= 0.30:
+break
+dz = max(-0.0005, error/gain) if error < 0 else min(0.002, error/gain)
+p[2] += dz; r = goto_pose(p, q)
+# Fixed-height hold by 120 Hz step clock (<– validate-hold-calibration)
+start = int(r["step"]); required_ticks = int(np.ceil((duration + 1.0) * 120))
+while int(r["step"]) - start < required_ticks:
+r = goto_pose(p.copy(), q)
+if unilateral_jump(previous, shear(r)):
+verified = False
+5. Execution outcome on Seed 18 (physics step 1,374): Seed 18 calibrates the new strap’s gain on the first
+grasp and converges within ±0.30 N across both target stages, holding fixed height (𝑧= 0.3195 m) through
+viscoelastic relaxation to succeed in 1,374 steps.
+Case 2: Ungrounded threshold rewriting failure (Bulb Tightening, Seeds 2 →3).
+In contrast, when skill editing
+rewrites numerical parameters from text-only reflection without measurement verification (e.g., SkillOpt), a
+single noisy failure can corrupt a valid safety bound:
+• Calibrated safety prior (bulb-close-force):
+Grasp the glass bulb using close_gripper(force_-
+threshold=27.2) (27.2 mm target depth). In GelSight depth units (34.0 mm unloaded), smaller millimeter
+values correspond to deeper, firmer squeezes, and targets below 26.5 mm exceed the 170 N glass-fracture limit.
+• Ungrounded post-failure rewrite (after Seed 2): Following a rotational slip failure on Seed 2, text-only
+reflection concludes: “change the initial close_gripper(force_threshold=26.5) to a lower target”, losing
+the calibrated 27.2 mm anchor and conflating a smaller depth number with gentler force.
+• Downstream execution failure (Seed 3, step 467): Conditioned on the rewritten rule, Seed 3 commands
+a 20.5 mm closure via close_gripper(force_threshold=20.5), driving the jaws past the compliance
+limit (depth_mm = 24.54, pad load > 170 N) and shattering the bulb at step 467. Requiring empirical
+measurement support and removing rather than over-tightening failed rules prevents such threshold
+collapse.
+E.3
+Task Rollout Sequences
+To keep every visual case legible in print, Figs. S4 and S5 present complete multi-stage rollouts across all
+eight TouchMem-Bench simulation tasks and both physical robot tasks—pairing five chronological scene
+keyframes per task with zoomed tactile sensor cutouts at decisive contact moments and the core generated
+Python logic governing each tactile decision. Complete continuous videos across all simulated and real-world
+tasks are provided in the supplementary video.
+26
+
+
+[PDF page 27]
+Approach Block
+1
+28.5 mm Grasp
+2
++3 cm Lift Probe
+3
+Carry to Plate
+4
+Seat on Yellow
+5
+z = 28.6 mm
+||Δu|| = 0.03 px
+Light Block
+z = 26.2 mm
+||Δu|| = 0.87 px
+Heavy Block
+close_gripper(force_threshold=28.5, adaptive=True);  base = shear_difference(read_gel("rest"))
+move_delta(dz=0.03);  shift_px = np.linalg.norm(shear_difference(read_gel("lift")) - base)
+plate = "yellow_plate" if shift_px >= 0.20 else "blue_plate";  seat_upright_on(plate)
+SUCCESS
+853 physics steps
+Heavy -> yellow_plate
+Approach Prism
+1
+Light 27.5 mm
+2
+Firm 20.5 mm
+3
+Lift & Carry
+4
+Seat on Orange
+5
+a = 1.20
+Δa/Δz = 0.025
+Smooth Prism
+a = 2.05 (+71%)
+Δa/Δz = 0.132
+Rough Ridged
+light, firm = read_grip(27.5), read_grip(20.5)   # standardized light vs. firm squeeze
+slopes = [(firm[s+"_marker_anisotropy"] - light[s+"_marker_anisotropy"]) / dz(s) for s in ("left", "right")]
+pad_name = "orange_pad" if np.mean(slopes) >= 0.06 else "green_pad";  place_upright_on(pad_name)
+SUCCESS
+Rough -> orange_pad
+5.3× slope separation
+Approach Block
+1
+Open 0.10 Touch
+2
+Open 0.06 Press
+3
+Carry Over Target
+4
+Seat on Yellow
+5
+z = 27.3 mm
+Δz = 0.86 mm
+Soft Compliant
+z = 26.3 mm
+Δz = 1.58 mm
+Hard Rigid
+d_loose, d_tight = read_grip(opening=0.10), read_grip(opening=0.06)   # fixed-travel squeeze
+depth_gain = min_pad_depth(d_loose) - min_pad_depth(d_tight)   # gel indentation yield (mm)
+plate = "yellow_plate" if depth_gain >= 1.20 else "blue_plate";  translate_and_seat(plate)
+SUCCESS
+Hard -> yellow_plate
+Δz = 1.58 >= 1.20 mm
+Probe Ref Can
+1
+Probe Cand. L
+2
+Probe Cand. R
+3
+Lift True Twin
+4
+Place on Slot
+5
+z = 21.9 mm (soft)
+dist = 0.37
+Cand. L (Twin)
+z = 26.6 mm (rigid)
+dist = 2.68
+Cand. R (Other)
+for obj in ("reference_object", "candidate_left", "candidate_right"):
+    trace["loose"], trace["firm"] = close_position(0.50), close_position(0.25);  move_delta(dz=0.02)
+twin = min(candidates, key=lambda c: equal_prop_dist(records["reference_object"], records[c]))
+SUCCESS
+Matched: candidate_left
+Seated on match_slot
+Incremental Close
+1
+Table Baseline
+2
++4 cm Hover
+3
+Route Light Bin
+4
+Upright Release
+5
+z_EE = 0.112 m
+baseline 3.0 s
+Table Base
+||Δu|| = 1.50 px
+S = 2.02 < 2.69
+Lifted (+4 cm)
+baseline, _ = sample_phase("table_supported", duration_s=3.0);  paced_goto(pos + [0, 0, 0.04], "lift")
+hover, _ = sample_phase("suspended_hover", duration_s=3.0);  S = sum_pad_vector_norms(hover, baseline)
+dest = [0.40, 0.20, 0.20] if S >= 2.6916 else [0.40, -0.16, 0.20];  goto_and_release(dest)
+SUCCESS
+S = 2.02 -> Light bin
+Physical upright place
+(a) Weight (Sim): Single-Block Gravitational Shear Shift Probing & Target Plate Placement
+(b) Roughness (Sim): Two-Grip Anisotropy Slope Probing on Visually Identical Prisms
+(c) Hardness (Sim): Two-Opening Gel Indentation Compliance Test (Soft vs. Rigid Block)
+(d) Compositional Matching (Sim): 3-Property Twin Identification Across Visually Identical Cans
+(e) Weight Sorting (Real World): Dual-Xense Lift Shear Classification on Physical Workstation
+Figure S4 Property and composition rollouts across simulation (TouchMem-Bench) and the real world. (a) Weight:
+Single-block gravitational shear-shift probing (+3 cm lift, ∥Δ𝑢∥= 0.87 px) and upright placement onto yellow_plate.
+(b) Roughness: Two-grip anisotropy slope probing (27.5 →20.5 mm, Δ𝑎/|Δ𝑧| = 0.132 mm−1) separating ridged from
+smooth prisms. (c) Hardness: Two-opening fixed-travel squeeze (0.10 →0.06, Δ𝑧= 1.58 mm) separating rigid from
+compliant blocks. (d) Compositional Matching: One-grasp three-property probing across reference and candidate cans
+to seat the matching twin (candidate_left, distance 0.37) on the target slot. (e) Real-World Weight Sorting: Physical
+Franka + Robotiq + dual Xense rollout measuring +4 cm lift shear shift (𝑆= 2.02 < 2.69; vectors ×24) and placing upright
+into the Light bin.
+27
+
+
+[PDF page 28]
+27.2 mm Grasp
+1
+±30° Dir. Test
+2
+Lead Calib.
+3
+Helix Thread
+4
+Seated Stop
+5
+κ = 0.95 (slip)
+Δs = -0.92 mm
++30° Slip Leg
+κ = 0.29 (seated)
+sunk = 5.94 mm
+Seated Stop
+close_gripper(force_threshold=27.2);  direction = 1 if leg_slide(+30, 6.0) > leg_slide(-30, 6.0) else -1
+lead_mm = calibrate_overshoot_lead(direction * 15.0, feed_mm=11.0)   # -> 4.43 mm/turn
+while not seated:  step_helix_with_90deg_wrist_regrasp(direction * 15.0, lead_mm)
+SUCCESS
+2,419 physics steps
+Seated intact (5.94 mm)
+Press A4 (0.50N)
+1
+Press B4 (0.51N)
+2
+Press F4 (0.50N)
+3
+Press G4 (0.36N)
+4
+Press E4 (0.37N)
+5
+Target: 0.35 N
+Est: 0.361 N
+Light Note (G4)
+Target: 0.50 N
+Est: 0.505 N
+Heavy Note (B4)
+for name, midi, target_N in [("A4",69,0.50), ("B4",71,0.50), ("F4",65,0.50), ("G4",67,0.35), ("D4",62,0.35), ("E4",64,0.35)]:
+    goto_pose(key_hover(midi), quat);  goto_pose(key_press(midi), quat);  res = close_gripper(press_force_N=target_N)
+    move_delta(dz=0.005);  open_gripper()   # unload gel pad before finger extension to avoid force spike
+SUCCESS
+All 6 notes in band
+Held >= 0.12 s cleanly
+Grid Descent
+1
+Smooth Probe
+2
+Textured Grasp
+3
+Clear Box Rim
+4
+Bowl Release
+5
+z = 27.7 mm
+r = 0.021 mm
+Smooth Ball
+z = 26.8 mm
+r = 0.232 mm (11×)
+Textured Ball
+close_gripper(position=0.60, adaptive=False);  t = get_tactile_data()
+if all(0.06 < t[s + "_height_roughness_mm"] <= 0.30 for s in ("left", "right")):   # reject smooth (<0.05 mm)
+    close_gripper(force_threshold=26.5, adaptive=True);  lift_clear_of_rim_and_release_in_bowl()
+SUCCESS
+3,154 physics steps
+Textured sphere in bowl
+Tab Grasp (0.22)
+1
+2-Step Gain Calib
+2
+Hold 9.0 N (2.5s)
+3
+Ramp to 14.5 N
+4
+Hold 14.5 N (2.0s)
+5
+z = 25.5 mm
+Δu_x = 29.5 px
+Baseline Grasp
+gain = 2.24 px/mm
+Δu_x = 50.3 px
+14.5 N Hold
+close_gripper(position=0.22, adaptive=False);  base, gain = calibrate_two_step_shear_gain(dz_mm=2.0)
+for target_N, hold_s in [(9.0, 2.5), (14.5, 2.0)]:
+    z = acquire_within_0_3N(target_N, base, gain);  hold_fixed_pose_by_step_ticks(z, required_s=hold_s)
+SUCCESS
+1,168 physics steps
+Held 9.0 N & 14.5 N
+R1 Grasp (0.041m)
+1
+9.9° Seg. Turn
+2
+Inter-Round Open
+3
+R7 Seg 2 Arrival
+4
+Seated Release
+5
+A: 5.70 -> 2.03 px
+C: 5.70 -> 7.54 px
+Gray: S1
+Cyan: Cum C
+Gold: S2 Stop
+R7 Shift Vectors
+1-turn ref mark
+error < 2.0 mm
+Fiducial Match
+for rnd in range(1, 8):  set_gripper_width(0.0408);  B = capture_temporal_median_baseline(SERIALS)
+    for seg in range(1, 7):  Q = window_pre();  rotate_wrist_rad(np.deg2rad(9.9));  P = window_post()
+        if rnd == 7 and seg >= 2 and arrival_rule(A=norm(P - Q), C=norm(P - B), A1, C1):  release_and_return()
+SUCCESS
+Stopped at R7 Seg 2
+Fiducial match < 2 mm
+(a) Bulb Tightening (Sim): Tactile Direction Probing, Lead Calibration & Slide-Collapse Seating
+(b) Piano Playing (Sim): Shadow-Hand 6-Note Dynamic Force Control & Unload-Before-Open Release
+(c) Blind Retrieval (Sim): Pure-Touch Interior Search & Textured Sphere Extraction (No Wrist Cam)
+(d) Strap Pulling (Sim): Shear-to-Tension Gain Calibration & Two-Stage Step-Clock Force Hold
+(e) Bulb Tightening (Real World): 7-Round Segmented Wrist Threading & Tactile Arrival Stopping
+Figure S5 Contact-guided manipulation rollouts across simulation (TouchMem-Bench) and the real world. (a) Bulb
+Tightening (Sim): Glass-safe 27.2 mm grasp, ±30◦slip-asymmetry direction probing (𝜅𝑠
+𝑡= 0.95 vs. 0.29; vectors ×2.3),
+overshoot lead calibration (4.43 mm/turn), and segmented threading until seated (5.94 mm). (b) Piano Playing: Shadow
+Hand with index-finger GelSight Mini pressing six notes inside target force bands (0.50 N heavy vs. 0.35 N light) with
+unload-before-open release. (c) Blind Retrieval: Pure-touch interior search without a wrist camera, rejecting smooth
+spheres (𝑟𝑠
+𝑡= 0.021 mm) and extracting a textured sphere (𝑟𝑠
+𝑡= 0.232 mm) into the bowl. (d) Strap Pulling: Bilateral
+tab grasp (0.22 opening), two-step shear-gain calibration (2.24 px/mm), and step-clock holds at 9.0 N and 14.5 N. (e)
+Real-World Bulb Tightening: Seven-round segmented wrist threading (9.9◦/seg) stopping upon Round 7 Segment 2
+tactile arrival (𝐴= 2.03, 𝐶= 7.54) within < 2 mm fiducial alignment.
+28

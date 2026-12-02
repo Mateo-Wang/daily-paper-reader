@@ -45,17 +45,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-03</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 47 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 79 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>47</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>79</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 19:18:27 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 19:38:59 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -66,7 +66,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本日对 162 篇已提取完整 PDF 文本的候选逐篇执行三维防通胀评分与原文核验，最终精读并入库 47 篇覆盖全部 9 条研究轴的优质论文（优先精读 4 篇为 RoboPSer、RoMA、Success Rates Are Not Model Properties 与 S-JEPA，另有 43 篇常规全文本精读；其余已核验存在短板或综述性质的 32 篇保留于待续线索）。本日研究显著收束向“同视角与三维物理不变量解耦、单步概率及 MeanFlow+CBF 实时控制、因果与记忆捷径切分，以及直刺榜单/基线假象的评测科学深水审计”。</p>
+<p>2026-12-03 本轮完成多源去重检索（锁定 897 篇未读候选），提取完整 PDF 全文 89 篇（5 篇初筛超时未成，留作待续），按反通胀标尺精读并正式入库 79 篇覆盖全部 9 条轴的高质量成果（含 4 篇 priority_reading：Beyond Infraction Scores、Perceptive Whole-Body Loco-Manipulation、Freehand 与 Contact-WAM；以及 75 篇 regular_intake，全面贯通驾驶安全去偏与极速渲染、触觉灵巧实操与 1-NFE 流加速、VLA 机理寄存器引导与长程有界记忆、以及 RLVR 抗作弊/防坍缩理论验证）。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -75,12 +75,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">47 篇</strong>
+    <strong class="dpr-home-dashboard-count">79 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="RoboPSer: Reliable and Diverse Robotic Pen Spinning via Guided Model-to-Policy Refinement">RoboPSer: Reliable and Diverse Robotic Pen Spinning via Guided Model-to-Policy Refinement</span></li><li><span class="dpr-home-dashboard-paper-title" title="RoMA: VLM as Universal Robot Policy via Environment Scaling">RoMA: VLM as Universal Robot Policy via Environment Scaling</span></li><li><span class="dpr-home-dashboard-paper-title" title="Success Rates Are Not Model Properties: Controlled Diagnostics for VLA Evaluation">Success Rates Are Not Model Properties: Controlled Diagnostics for VLA Evaluation</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Beyond Infraction Scores: Failure-Boundary Profiles for Closed-Loop Evaluation of Driving and Robot Navigation Agents">Beyond Infraction Scores: Failure-Boundary Profiles for Closed-Loop Evaluation of Driving and Robot Navigation Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Perceptive whole-body loco-manipulation in the wild">Perceptive whole-body loco-manipulation in the wild</span></li><li><span class="dpr-home-dashboard-paper-title" title="Freehand: The Bitter Lesson Comes to Agent Harnesses">Freehand: The Bitter Lesson Comes to Agent Harnesses</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>27</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>16</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>15</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>12</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>11</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>9</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>43</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>25</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>25</strong></span><span class="dpr-home-dashboard-tag">General / Foundation <strong>20</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>20</strong></span><span class="dpr-home-dashboard-tag">Memory &amp; TTT <strong>17</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
