@@ -45,17 +45,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-03</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-04</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 79 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 55 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>79</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>55</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 19:38:59 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-03 19:18:23 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -66,7 +66,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>2026-12-03 本轮完成多源去重检索（锁定 897 篇未读候选），提取完整 PDF 全文 89 篇（5 篇初筛超时未成，留作待续），按反通胀标尺精读并正式入库 79 篇覆盖全部 9 条轴的高质量成果（含 4 篇 priority_reading：Beyond Infraction Scores、Perceptive Whole-Body Loco-Manipulation、Freehand 与 Contact-WAM；以及 75 篇 regular_intake，全面贯通驾驶安全去偏与极速渲染、触觉灵巧实操与 1-NFE 流加速、VLA 机理寄存器引导与长程有界记忆、以及 RLVR 抗作弊/防坍缩理论验证）。</p>
+<p>2026-12-04 完成 55 篇自动驾驶与具身智能全文精读（优先精读 4 篇 + 核心/审计精读 51 篇），聚焦单步 WAM 与异频双系统实时控制、结构化 3D/物理世界表示、因果安全护栏及多模态雷达/MoE 可靠性审计。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -75,12 +75,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">79 篇</strong>
+    <strong class="dpr-home-dashboard-count">55 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Beyond Infraction Scores: Failure-Boundary Profiles for Closed-Loop Evaluation of Driving and Robot Navigation Agents">Beyond Infraction Scores: Failure-Boundary Profiles for Closed-Loop Evaluation of Driving and Robot Navigation Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Perceptive whole-body loco-manipulation in the wild">Perceptive whole-body loco-manipulation in the wild</span></li><li><span class="dpr-home-dashboard-paper-title" title="Freehand: The Bitter Lesson Comes to Agent Harnesses">Freehand: The Bitter Lesson Comes to Agent Harnesses</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="G0.5: One Autoregressive Stream for Robot Reasoning and Action">G0.5: One Autoregressive Stream for Robot Reasoning and Action</span></li><li><span class="dpr-home-dashboard-paper-title" title="Praxis-1: From Video Pretraining to Robot Control">Praxis-1: From Video Pretraining to Robot Control</span></li><li><span class="dpr-home-dashboard-paper-title" title="EmbodiVerse: Benchmarking General Physical Intelligence for Open-World Embodiments">EmbodiVerse: Benchmarking General Physical Intelligence for Open-World Embodiments</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>43</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>25</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>25</strong></span><span class="dpr-home-dashboard-tag">General / Foundation <strong>20</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>20</strong></span><span class="dpr-home-dashboard-tag">Memory &amp; TTT <strong>17</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>31</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>21</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>15</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>12</strong></span><span class="dpr-home-dashboard-tag">General / Foundation <strong>12</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>12</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">

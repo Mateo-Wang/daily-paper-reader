@@ -1,0 +1,2860 @@
+
+[PDF page 1]
+EPGS-World: Contactable Physical Gaussian Worlds for Real-Time Simulation
+of Robot Interaction with Elastoplastic Environments
+Zhenyu Liang
+HKUST
+Taicong Chen
+SCUT
+Luyu Ju
+HKUST
+Jack C.P. Cheng
+HKUST
+Chi-Keung Tang
+HKUST
+Contactable Gaussians
+Elastoplastic footprint
+Real-time factor (simulated time / wall-clock time) = 1.177 > 1
+Figure 1. Step on it, sink in, drive through, all in real time. EPGS-World turns 3D Gaussian splatting scenes into real-to-sim digital
+twins in which robots interact with photorealistic and mechanically faithful elastoplastic terrain. A Unitree G1 presses its foot directly
+onto the rendered lunar Gaussians, which deform and keep the footprint after the foot lifts off. A Scout rover carves permanent ruts into a
+muddy track while the simulation runs in real time on four RTX 4090 GPUs.
+Abstract
+Physically augmented Gaussian splatting can turn real en-
+vironments into digital twins for training embodied agents.
+Extending these worlds to deformable terrain is difficult:
+Gaussian primitives usually serve only as a visual layer, so
+contact acts on geometry other than the rendered one, and
+accurate elastoplastic solvers such as the material point
+method (MPM) are too costly for real-time interaction. We
+present EPGS-World, a framework for real-time simulation
+of robot interaction with elastoplastic Gaussian environ-
+ments. Contactable deformable Gaussian primitives share
+one evolving covariance for rendering and contact, and
+an elastic fabric (EF) law prevents elongated or flattened
+Gaussians under plastic flow.
+Windowed multiresolution
+simulation concentrates fine resolution around anticipated
+robot contact and integrates only an active window follow-
+ing the robot. A cooperative multi-GPU solver groups cou-
+pled contacts into clusters and exchanges data through host
+memory without peer-to-peer links. Experiments on five re-
+constructed scenes show that EPGS-World keeps contact on
+the rendered Gaussians more faithfully than prior physical
+Gaussian methods and, unlike prior elastoplastic solvers,
+runs in real time on consumer GPUs. EPGS-World provides
+embodied agents with simulation worlds for training, test-
+ing, and benchmarking interactive behaviors on deformable
+terrains, combining visual realism, continuum physical fi-
+delity, and real-time throughput on consumer hardware.
+1. Introduction
+Embodied agents are increasingly trained and evaluated in
+digital twins of real environments, since collecting robot in-
+teraction data is slow, costly, and often unsafe. 3D Gaussian
+Splatting (3DGS) [31] reconstructs photorealistic scenes
+from images and renders them in real time, becoming the
+visual foundation of robot simulation for manipulation, nav-
+igation, and locomotion [1, 7, 12, 42, 53].
+Its render-
+ings closely match real images, so policies trained in these
+worlds transfer to real robots with a reduced visual sim-to-
+real gap [2, 12, 42, 55]. Their physics, however, usually
+treats the ground as rigid, whereas real robots often traverse
+sand, snow, mud, and farmland, where sinkage, slip, and
+permanent ruts govern traction and stability [8, 30, 50]. This
+calls for physical Gaussian worlds that stay photorealistic,
+deform under contact, and run at interactive rates.
+Building such worlds raises two problems. First, many
+interactive systems render with Gaussians but simulate with
+separate meshes, particles, or spring networks [1, 3, 28,
+29, 38, 55], and methods that drive Gaussians with con-
+tinuum mechanics typically resolve contact at particle cen-
+ters [15, 52]. Contact thus acts on geometry other than the
+ellipsoids seen by the camera, and large plastic deforma-
+tion stretches the Gaussians into unstable needle-like shapes
+that degrade both rendering and contact. Second, accurate
+elastoplastic response calls for solvers such as the mate-
+rial point method (MPM) [32, 44, 45], whose cost grows
+rapidly with scene extent and resolution.
+Existing real-
+time and multi-GPU MPM relies on NVLink or peer-to-
+1
+arXiv:2612.03496v1  [cs.CV]  2 Dec 2026
+
+
+[PDF page 2]
+peer links between data-center GPUs [14, 49], whereas con-
+sumer GPUs must route shared data through the CPU, erod-
+ing the benefit of additional devices.
+In this paper, we present EPGS-World (ElastoPlastic
+Gaussian Splatting World), a framework for real-time
+simulation of contactable interaction between robots and
+elastoplastic environments. Our premise is that one prim-
+itive should serve both rendering and contact: the evolving
+covariance of our contactable deformable Gaussian prim-
+itives defines both the rendered ellipsoid and the contact
+support. An elastic fabric (EF) law derives the Gaussian
+shape from elastic deformation and bounded plastic volume
+change, keeping primitives well conditioned while the ma-
+terial retains its irreversible deformation.
+For efficiency,
+we exploit the spatial locality of robot interaction and its
+predictability from the planned motion: we keep fine res-
+olution only where contact is anticipated, merge particles
+elsewhere, and integrate only an active window following
+the robot. Finally, clusters of coupled contacts are solved
+on separate GPUs that exchange grid contributions through
+host memory, without peer-to-peer access. Our contribu-
+tions are as follows:
+• Contactable deformable Gaussian primitives with the
+EF law. Rendering and contact share one evolving co-
+variance, which realizes what you see is what you touch,
+while the EF law prevents Gaussians from becoming
+elongated or flattened under compression and plastic flow.
+• Windowed multiresolution simulation. Computation is
+concentrated around anticipated robot contact, particles
+outside this region are merged into coarser parents, and
+a moving active window retains the state and permanent
+imprints of the material it leaves behind.
+• A cooperative multi-GPU solver for consumer GPUs.
+Contact-Anticipating
+Bottleneck
+Partition
+(CABP)
+groups coupled contacts and balances the workload
+across devices, and GPU-initiated exchange through
+mapped host memory keeps the CPU outside the substep
+loop, enabling multi-GPU cooperation without P2P links.
+2. Related Work
+2.1. Physics-Based Gaussian Splatting
+PhysGaussian established a foundation for physical Gaus-
+sian simulation by coupling Gaussian evolution with contin-
+uum mechanics [52]. Subsequent methods explore particle
+dynamics [15] and spring networks [28, 57], while others
+use video priors to estimate physical parameters [36, 56].
+Many interactive systems use Gaussians for rendering and
+separate meshes or particles for physical simulation, sup-
+porting VR editing, heterogeneous scenes, and robot inter-
+action [3, 7, 29, 38, 39, 42, 55]. Their contact geometry
+therefore differs from the covariance ellipsoids used for ren-
+dering. Gaussian ellipsoids also support collision checking
+for navigation [4, 5], without modeling deformable contact
+dynamics. We instead use each deformable Gaussian’s ren-
+dering covariance to define its contact support. Normal and
+frictional impulses act on the same evolving ellipsoids used
+for rendering, realizing what you see is what you touch.
+2.2. Robot-Environment Interaction Simulation
+Widely used robot simulators emphasize rigid body con-
+tact [16, 40, 47, 51], which alone cannot capture perma-
+nent imprints or material redistribution. MPM and related
+numerical solvers resolve material deformation and contact
+forces [11, 24, 32, 33, 44].
+For robot interaction at the
+object scale, these solvers support elastoplastic manipula-
+tion [25, 34], coupled dynamics of rigid and deformable
+bodies [37, 58], and material identification from interaction
+observations [6, 54]. Scaling these simulations to larger en-
+vironments at fine resolution substantially increases com-
+putational cost. Adaptive resolution and GPU optimization
+reduce this cost [17, 18, 23, 35, 49]. For example, Fei et al.
+report real-time snow and fountain simulations using four
+Tesla V100 GPUs connected by NVLink [14]. However,
+maintaining deformation and contact force fidelity across
+large reconstructed environments remains challenging at
+real-time rates on consumer GPUs. Our multiresolution par-
+ticle layout, moving active window, and cooperative multi-
+GPU solver enable real-time robot interaction with elasto-
+plastic Gaussian environments on consumer GPUs.
+3. Preliminaries on 3D Gaussian Splatting
+3D Gaussian Splatting (3DGS) represents a scene using
+anisotropic Gaussian ellipsoids [31]. Each Gaussian has a
+center xp, covariance Σp encoding its shape, opacity op,
+and view-dependent color cp, with its spatial kernel defined
+as
+Gp(y) = exp
+
+−1
+2(y −xp)TΣ−1
+p (y −xp)
+
+.
+(1)
+After projection onto the image plane, Gaussian colors are
+combined at pixel ξ by alpha compositing:
+I(ξ) =
+X
+p∈N (ξ)
+cpαp(ξ)
+Y
+q<p
+[1 −αq(ξ)] ,
+(2)
+where αp(ξ) is the pixel opacity obtained by multiplying op
+by the projected Gaussian value at ξ. The set N(ξ) contains
+the contributing Gaussians ordered from front to back, with
+q < p denoting Gaussians preceding p. Further details can
+be found in [31].
+4. Methodology
+We propose EPGS-World for contactable interaction be-
+tween robots and elastoplastic environments with real-time
+physical simulation. Fig. 2 gives an overview.
+2
+
+
+[PDF page 3]
+EPGS-World for Real-Time Simulation of Robot Interaction with Elastoplastic Environments
+t1
+t2
+t3
+t4
+t5
+Contactable Deformable Gaussians
+Reference
+Gaussian
+Plastic shear,
+total F
+EF law prevents
+elongated shapes
+Gaussian primitive p
+Rendering Gp
+Contact
+domain p
+Windowed Multiresolution Simulation
+Fine resolution
+Coarse resolution
+Wk: active window
+Frozen, imprints kept
+Frozen
+Cooperative Multi-GPU Solver
+CABP
+GPU 0
+GPU 1
+GPU 2
+GPU 3
+Contact cluster
+Mapped pinned host memory
+GPU 2
+1
+2
+GPU 0
+GPU 3
+GPU 1
+Write partials
+Read & reduce
+1
+2
+CPU
+Outside the loop
+1
+2
+3
+1
+2
+3
+Figure 2. Overview of EPGS-World on the snow scene with a Unitree B2. (1) Contactable deformable Gaussians. Rendering and
+contact share one covariance (what you see is what you touch), and the EF law prevents elongated or flattened Gaussians. (2) Windowed
+multiresolution simulation. Fine particles are kept only near anticipated contacts, and only a moving active window is integrated, while
+the material behind it keeps its imprints. (3) Cooperative multi-GPU solver. CABP distributes contact clusters across GPUs with balanced
+load, and GPU-initiated exchange through mapped host memory keeps the CPU outside the substep loop. Please zoom in for more details.
+4.1. Contactable Gaussian Primitives
+To use 3DGS ellipsoids for both rendering and contact, we
+define a shared covariance. Each contactable Gaussian par-
+ticle has a center xp, mass mp, reference radius r0,p, and
+a shape map Ap that preserves orientation. Its rendering
+covariance Σp and contact domain Ep are defined as
+Σp = r 2
+0,pApAT
+p,
+Ep =
+
+y : (y −xp)TΣ−1
+p (y −xp) ≤1
+	
+.
+(3)
+The renderer and contact solver therefore share the same
+center, orientation, and principal scales. Since a Gaussian
+has infinite support, we use the finite ellipsoid Ep as its
+physical contact domain. This domain is defined in three
+dimensions and is independent of image opacity boundaries
+and screen space filtering.
+For a given unit contact normal n, the support point of
+the Gaussian ellipsoid along −n is
+yp(n) = xp −
+Σpn
+p
+nTΣpn
+.
+(4)
+We use this analytic support map in contact queries against
+convex robot primitives and their unions. Contact is re-
+solved at the resulting contact point yp on the same Gaus-
+sian ellipsoid used for rendering.
+To incorporate this contact into the MPM update, we first
+reconstruct the velocity at the Gaussian ellipsoid contact
+point yp from the grid node velocities ui:
+u(yp) =
+X
+i
+αipui.
+(5)
+The contact point yp is offset from the Gaussian center xp,
+so their velocities can differ under rotation and deformation.
+We account for this offset using the local affine velocity re-
+construction of APIC [26, 27]:
+αip = wip
+
+1 + dT
+ipD−1
+p (yp −xp)
+
+,
+dip = xi −xp,
+Dp =
+X
+i
+wipdipdT
+ip.
+(6)
+Here, p indexes Gaussian particles and i indexes grid nodes.
+The weight wip is the grid interpolation weight evaluated at
+the Gaussian center xp, and xi is the position of node i. The
+vector dip is the offset from the Gaussian center to node i,
+and Dp is the local second moment matrix.
+Using the contact gap and the relative velocity between
+the robot and the material at the contact point, the solver
+determines the contact impulse j subject to unilateral con-
+tact and Coulomb friction constraints [43]. We transfer this
+impulse to the MPM grid using the same weights:
+∆pi = αipj,
+(7)
+3
+
+
+[PDF page 4]
+(a) Reference
+A0; p
+(b) Without EF law
+Ap = Fp A0; p
+(c) With EF law
+Ap = J 1=3
+m; p FE; p A0; p
+max cond2 = 1:3
+max cond2 = 18:3
+max cond2 = 1:5
+Figure 3. Controlling Gaussian elongation with the EF law.
+Plastic shear elongates Gaussians without EF law (max. aspect ra-
+tio 18.3). EF law keeps this ratio near the reference (1.5 vs. 1.3)
+while retaining the imposed plastic deformation and indentation.
+where j acts on the material and ∆pi is the momentum in-
+crement at node i. MPM then uses the updated grid state to
+advance Gaussian particle motion and deformation.
+4.2. EF Law for Gaussian Shape Control
+Updating the Gaussian shape map Ap directly from the to-
+tal MPM deformation can produce excessively elongated el-
+lipsoids under accumulated plastic shear (Fig. 3(b)), which
+degrades both rendering and contact since they share the co-
+variance Σp. Our elastic fabric (EF) law instead determines
+the Gaussian shape from elastic deformation and adjusts its
+scale by plastic volume change.
+For particle p, let Jp be the total volume ratio relative
+to its reference volume and FE,p the elastic deformation
+gradient after constitutive return mapping [32]. The plas-
+tic volume ratio is JP,p = Jp/ det FE,p.
+We cap it as
+Jm,p = min(JP,p, Jmax,p) with the dilation limit Jmax,p =
+ρ0,p/ρmin,p, where ρ0,p is the reference density and ρmin,p
+a prescribed minimum density, and store any expansion be-
+yond the cap in the void volume factor Jv,p = JP,p/Jm,p.
+The Gaussian shape map is then rebuilt as
+Ap = J1/3
+m,pFE,pA0,p,
+(8)
+where A0,p is a fixed reference shape map encoding the
+initial shape and orientation.
+Since J1/3
+m,p is a uniform
+scale that leaves the aspect ratio unchanged, cond2(Ap) ≤
+cond2(FE,p) cond2(A0,p), where cond2 denotes the ratio
+of the largest to smallest singular value. With bounded elas-
+tic distortion and reference anisotropy, accumulated plas-
+tic shear therefore cannot elongate the Gaussians without
+bound (Fig. 3(c)). The updated Ap defines the shared ren-
+dering and contact covariance through Eq. (3), while parti-
+cle positions and constitutive history retain the irreversible
+deformation and permanent imprints.
+4.3. Windowed Multiresolution Simulation
+Integrating the entire scene at the finest particle resolution
+is costly. We reduce this cost through two strategies: a mul-
+tiresolution Gaussian particle layout prepared before simu-
+(a) Eight children q 2 G
+(b) One parent
+m =
+P
+q mq
+C =
+P
+q mqCq=m
+V 0 =
+P
+q V 0
+q
+"q = 1
+2 log(FE; qF T
+E; q)
+x =
+P
+q mqxq=m
+¹" =
+P
+q V 0
+q "q=V 0
+v =
+P
+q mqvq=m
+FE = exp(¹")
+xq
+x
+¢x
+¢x
+8 particles per cell
+1 particle per cell
+Figure 4. Particle merging outside the protected contact region for
+multiresolution simulation.
+lation and a moving active window that limits time integra-
+tion during simulation.
+Multiresolution Gaussian particles.
+Let Bℓ(s) be the
+planned geometry of robot contact body ℓat time s. We
+define the protected contact region as
+C(t) =
+
+[
+ℓ
+[
+s∈[t,t+T ]
+Bℓ(s)
+
+⊕B(R).
+(9)
+The Minkowski sum with a ball B(R) of radius R adds a
+margin for material support and motion uncertainty.
+We retain fine Gaussian particles in the protected con-
+tact region. Outside of it, we merge each eligible group G
+of eight neighboring children into one parent before simu-
+lation (Fig. 4). Children in a group share the same material
+and have compatible elastic states. We sum child masses mq
+and reference volumes V 0
+q to obtain m and V 0. Positions
+xq, velocities vq, and APIC affine matrices Cq are averaged
+by mass to obtain x, v, and C. We average child Hencky
+strains εq, computed from elastic gradients FE,q, by refer-
+ence volume to obtain ¯ε, then reconstruct the parent elastic
+gradient FE. Constitutive histories use the same volume
+weights. These rules preserve total mass, reference volume,
+centroid, and linear momentum without changing grid spac-
+ing or interpolation. For common elastic parameters, they
+also preserve the sum of Kirchhoff stresses weighted by ref-
+erence volume [32].
+This stress consistency, together with partition of unity
+and linear reproduction, preserves the net internal force and
+its first spatial moment at the merging state:
+X
+i
+∆fi = 0,
+X
+i
+∆fixT
+i = 0,
+(10)
+where ∆fi = −P
+q V 0
+q τq∇wi(xq) + V 0¯τ∇wi(x) is the
+internal force at node i before merging minus that after
+merging. Here, τq and ¯τ are the child and parent Kirch-
+hoff stresses, wi is the nodal interpolation function, ∇wi its
+spatial gradient, and xi the node position.
+4
+
+
+[PDF page 5]
+GPU
+0
+GPU
+1
+GPU
+2
+GPU
+3
+CPU
+©(c)
+©
+each
+exchange
+GPU
+0
+GPU
+1
+GPU
+2
+GPU
+3
+CPU
+outside substep loop
+mapped pinned host memory
+©(0)
+©(1)
+©(2)
+©(3)
+§
+§
+§
+§
+(a) CPU-coordinated
+(b) GPU-initiated (ours)
+1
+2
+1
+2
+Figure 5. GPU-initiated exchange through mapped host mem-
+ory. (a) The CPU reduces GPU partials at each exchange. (b)
+GPUs write their local partials (1), then read and reduce all par-
+tials (2), keeping the CPU outside the substep loop.
+Moving active window.
+Particle resolution remains fixed
+while the integration domain follows the robot. At sched-
+uled batch boundaries tk, we translate a rectangular window
+Wk using measured robot motion, with a forward allowance
+until the next update. Its origin is ok = o0 + ∆x kk, where
+o0 is the initial origin, ∆x is the grid spacing, and kk ∈Z3
+is an integer lattice offset. The window covers the measured
+contact geometry with a mechanical buffer:
+ [
+ℓ
+Bmeas
+ℓ
+(tk)
+!
+⊕B(b) ⊆Wk,
+(11)
+where Bmeas
+ℓ
+is the current geometry of contact body ℓand
+b is the buffer width.
+For substeps tn ∈[tk, tk+1), let Ak contain the fine and
+parent particles assigned to the active window cells. The
+local grid includes all nodes In
+k = S
+p∈Ak{i : wi(xn
+p)̸ = 0}
+required by their interpolation stencils. Only active particles
+contribute to grid assembly and undergo state updates:
+zn+1
+p
+=
+(
+ΦMPM
+p
+ {zn
+q }q∈Ak
+
+,
+p ∈Ak,
+zn
+p,
+p /∈Ak.
+(12)
+Here, zp contains position, velocity, APIC affine motion,
+elastic and plastic states, and Gaussian support; ΦMPM
+p
+de-
+notes its update in one coupled MPM substep.
+On each shift, overlapping particles continue from cur-
+rent states, outgoing particles freeze at their last committed
+states, and incoming particles resume from stored states.
+Transient grid quantities are rebuilt from the active set,
+without particle resampling or loss of stored plastic defor-
+mation, including permanent contact imprints.
+4.4. Cooperative Multi-GPU Solver
+Within the active window, we distribute MPM and con-
+tact computations across K GPUs.
+On consumer GPUs
+without P2P or NVLink, efficient execution requires reduc-
+ing communication overhead while preserving contact cou-
+pling [49].
+GPU-initiated exchange through mapped host memory.
+An implementation with CPU coordination stops GPU ker-
+nels, transfers shared grid contributions to the host for re-
+duction, and copies the sums back before relaunching, as
+illustrated in Fig. 5(a). Each exchange incurs host synchro-
+nization and kernel launch overhead [20].
+We instead let GPU kernels exchange data directly
+through mapped pinned host memory over PCIe (Fig. 5(b)).
+Each GPU runs a batch of substeps in a persistent coop-
+erative CUDA kernel [20]. Bulk particle states remain in
+device memory; only shared grid partials, robot coupling
+data, and synchronization flags are exchanged. Each GPU
+publishes an aligned epoch flag after its payload writes are
+synchronized and visible to peers [21]. One polling block
+per GPU waits for required peer epochs before releasing
+local work to read payloads and reduce contributions in a
+fixed GPU order. Buffers alternate by substep parity and
+are reused only after readers finish. Single writer mailboxes
+avoid costly atomic accumulation by multiple GPUs in host
+memory.
+Contact partitioning and global coupling.
+We introduce
+Contact-Anticipating Bottleneck Partition (CABP) to di-
+vide the MPM and contact computations among GPUs.
+CABP links two robot contact bodies whenever their antici-
+pated contact stencils may reach the same material particles
+or grid nodes, so that their contact responses can interact
+through the material. Each connected component of these
+links forms a contact cluster, and the constraints of a cluster
+are solved jointly on a single GPU. Clusters and their sur-
+rounding material are then assigned to GPUs so that MPM
+and contact costs are balanced and the number of shared
+grid nodes stays small. Every active particle and every con-
+tact row has exactly one owning GPU.
+Within each substep, shared grid contributions are as-
+sembled as
+Φ(c)
+i
+=
+X
+p∈Oc
+ϕip,
+Φi =
+K−1
+X
+c=0
+Φ(c)
+i .
+(13)
+Here, Oc is the particle set owned by GPU c, and ϕip is par-
+ticle p’s contribution to node i, such as mass, momentum,
+or internal force. The quantities Φ(c)
+i
+and Φi are local and
+global nodal sums. With complete interpolation stencils,
+this matches single GPU assembly in exact arithmetic.
+For a given robot motion, clusters with disjoint material
+contact stencils can solve independently. Coupling through
+the articulated robot is retained by a six dimensional im-
+pulse wrench per rigid link [13]:
+wℓ=
+
+P
+a∈ℓja
+P
+a∈ℓ(ya −oℓ) × ja
+
+.
+(14)
+Here, a indexes contacts on link ℓ, ja is the impulse applied
+to the material at ya, and oℓis the link reference point. The
+5
+
+
+[PDF page 6]
+Table 1. Accuracy under acceleration. Relative errors (%) with
+respect to R in closed loop (CL) and replay (RP): trajectory error
+ex relative to the travelled distance, contact force history eF , mean
+peak contact force eF,pk, final rut depth eh, and final pressed vol-
+ume eV . The tolerances follow the repeatability of standardized
+off-road vehicle tests [9].
+Scene
+Mode
+ex
+eF
+eF,pk
+eh
+eV
+Moon (G1)
+CL
+1.27
+6.51
+7.38
+2.00
+2.89
+RP
+–
+4.13
+7.70
+0.14
+0.36
+Mud (Scout)
+CL
+0.33
+1.14
+3.82
+2.23
+7.01
+RP
+–
+1.90
+2.04
+1.63
+4.35
+Snow (B2)
+CL
+0.03
+0.71
+0.81
+1.26
+2.03
+RP
+–
+1.42
+1.76
+1.23
+0.67
+Dune (Go2)
+CL
+0.04
+2.44
+0.75
+3.97
+1.75
+RP
+–
+4.68
+2.39
+4.20
+1.25
+Farm (Husky)
+CL
+0.04
+0.45
+2.64
+1.37
+3.06
+RP
+–
+1.47
+0.72
+1.17
+2.25
+Tolerance
+2
+8
+8
+8
+8
+linear and angular impulse blocks exactly represent rigid
+link loading with six scalars per contacting link.
+The robot generalized velocity increment is
+∆vr = −Ar
+X
+ℓ
+J T
+ℓwℓ,
+Ar = (Mr + hDr)−1, (15)
+where Jℓis the link spatial Jacobian, Mr and Dr are robot
+inertia and damping matrices, and h is the substep duration.
+The admittance Ar maps generalized impulse to velocity
+change. The negative sign applies the opposite reaction, and
+the robot state is synchronized across GPUs.
+5. Experiments
+We evaluate EPGS-World on five reconstructed 3DGS
+scenes that pair different robots with different elastoplas-
+tic terrains: a Unitree G1 humanoid on lunar regolith, a
+Scout wheeled rover on soft mud, a Unitree B2 quadruped
+on snow, a Unitree Go2 quadruped on a sand dune, and a
+Husky wheeled robot on farmland soil. The scenes cover
+legged and wheeled locomotion as well as granular, cohe-
+sive, and compressible materials, so that contact patterns,
+sinkage, and permanent imprints vary substantially across
+cases. Each scene is reconstructed from real captured im-
+ages, and its ground is simulated with our elastoplastic con-
+stitutive model on a 10 mm grid. All experiments run on
+a single workstation with four consumer RTX 4090 GPUs,
+which provide no NVLink or peer-to-peer connection.
+5.1. Accuracy under Acceleration
+We first verify that the accelerations in Sec. 4.3 and 4.4 pre-
+serve the simulated interaction. For each scene, a reference
+solution R uses the same constitutive model and contact
+formulation, but keeps every particle at the finest resolution,
+integrates the whole terrain at every substep, and runs on
+Table 2.
+Real-time factor (simulated time / wall-clock time;
+higher is better) on the five scenes. An RTF of at least 1 indicates
+real-time interaction. Baselines run on one RTX 4090 with their
+recommended setting (a) and with our 10 mm resolution (b). For
+EPGS-World on four GPUs, the lowest of four repeated runs is re-
+ported. The fastest result in each scene is in bold. †Reimplemented
+on our own with no public implementation available.
+Method
+Set. Moon
+Mud
+Snow
+Dune
+Farm
+Chrono::CRM [48]
+(b)
+0.163
+0.087
+0.105
+0.088
+0.083
+ManiSkill2 [19]
+(a)
+0.051
+0.019
+0.061
+0.021
+0.143
+(b)
+0.142
+0.052
+0.109
+0.037
+0.286
+PlasticineLab [25]
+(a)
+0.700
+0.361
+0.329
+0.124
+0.817
+(b)
+0.146
+0.062
+0.064
+0.022
+0.229
+UBSoft† [35]
+(a)
+0.573
+0.334
+0.560
+0.500
+0.401
+(b)
+0.243
+0.111
+0.190
+0.101
+0.155
+EPGS-World (1 GPU)
+(b)
+1.083
+0.603
+0.316
+0.313
+0.514
+EPGS-World (4 GPUs) (b)
+1.162
+1.177
+1.042
+1.037
+1.092
+a single GPU. We compare EPGS-World with R in closed
+loop, where the controller responds to the simulated contact,
+and in replay, where both follow the same prescribed mo-
+tion. Following the repeatability of standardized off-road
+vehicle tests [9], we require trajectory errors below 2% of
+the travelled distance and force and deformation errors be-
+low 8%. As shown in Table 1, all scenes meet these toler-
+ances in both modes, and 41 of the 45 errors are even below
+5%. The accelerations thus preserve trajectories, contact
+forces, and permanent deformation within the variability of
+physical experiments.
+5.2. Real-Time Performance
+We compare EPGS-World with four solvers for robot in-
+teraction with elastoplastic materials: Chrono::CRM [48],
+a GPU SPH terramechanics model with active domains;
+the soft-body MPM of ManiSkill2 [19]; PlasticineLab [25],
+a differentiable MLS-MPM simulator; and UBSoft [35],
+which follows the robot with a nested multiresolution grid.
+All solvers run the five scenes with identical terrain par-
+ticles, replayed robot motion, and material parameters
+mapped to their own models. Since none of them supports
+multiple GPUs, each baseline runs on one RTX 4090, both
+with its recommended setting and with our 10 mm resolu-
+tion.
+As shown in Table 2, the baselines reach a real-time fac-
+tor (RTF) of only 0.02 to 0.29 at our resolution, and at most
+0.82 with their recommended, often coarser, settings. On a
+single GPU, EPGS-World is already faster than every base-
+line at the same resolution in all scenes and reaches real time
+in the lunar scene. With four GPUs, it achieves an RTF of
+1.04 to 1.18, which makes it the only solver that runs in real
+time in all five scenes, on consumer GPUs.
+6
+
+
+[PDF page 7]
+0.00 mm
+2 cm
+4.98 mm †
+2.62 mm
+0.15 mm
+8.30 mm
+0.01 mm
+2 cm
+10.48 mm
+2.76 mm
+0.86 mm
+23.23 mm
+0.04 mm
+2 cm
+10.30 mm
+1.55 mm
+0.10 mm
+18.66 mm
+0.61 mm
+2 cm
+6.40 mm
+3.38 mm
+2.54 mm
+12.59 mm
+0.47 mm
+5 cm
+11.98 mm
+no contact (fails)
+3.83 mm
+41.03 mm
+−10
+−5
+−2.5
+−0.5
+0.5
+2.5
+5
+10
+Touching
+Penetrating
+Signed distance d (mm)
+Contact body (robot mesh)
+Collision surface (d = 0)
+Moon (G1)
+Mud (Scout)
+Snow (B2)
+Dune (Go2)
+Farm (Husky)
+Gaussian
+Rendering
+Ours
+PhysGaussian
+PhysTwin
+Embodied
+Gaussians
+GaussGym
+Figure 6. Contact on the rendered Gaussians at representative contact frames. Top: our renderings, with the region below marked. Rows
+below: 2 cm cross-sections through the contact body; Gaussians are drawn as 1σ ellipsoids and colored by their signed distance d to the
+collision surface (dashed), and the robot is drawn with its visual mesh. Numbers give the median |d| of the frame. †PhysGaussian has no
+contact above 5 N in this frame, so the number gives |d| at the shown contact instead of the frame median.
+5.3. What You See Is What You Touch
+We next evaluate whether robot contact acts directly on
+the rendered Gaussians rather than on an underlying proxy.
+We compare EPGS-World with four physics-based Gaus-
+sian methods: PhysGaussian [52], which evolves Gaussians
+with MPM; PhysTwin [28], which drives Gaussians with
+a spring-mass model; Embodied Gaussians [1], which at-
+taches Gaussians to position-based dynamics particles; and
+GaussGym [12], which renders Gaussians on rigid terrain.
+All methods start from the same reconstructed scene, use
+material parameters mapped to their own models, and fol-
+low the same replayed robot motion. In every contact frame,
+we measure the signed distance d between the robot contact
+surface and the nearest rendered ellipsoid Ep (Eq. (3)) of
+each method, where d = 0 means contact on the visible
+surface, d > 0 a visible gap, and d < 0 penetration into the
+rendered terrain.
+Table 3 reports the median |d|. EPGS-World keeps con-
+tact on the rendered ellipsoids in all five scenes, with me-
+dian deviations between 0.00 and 0.54 mm, whereas the
+baselines deviate by up to tens of millimeters because their
+contact acts on particle centers, on proxy particles smaller
+than the rendered Gaussians, or on undeformable ground.
+Table 3. Contact on the rendered Gaussians. Median absolute
+distance |d| (mm; lower is better) between the robot contact sur-
+face and the nearest rendered ellipsoid over all contact frames. The
+best result in each scene is in bold. –: PhysTwin produces no con-
+tact in Farm because its terrain sinks before the robot arrives.
+Method
+Moon
+Mud
+Snow
+Dune
+Farm
+PhysGaussian [52]
+5.06
+9.34
+9.78
+10.44
+10.71
+PhysTwin [28]
+2.61
+2.63
+1.68
+2.86
+–
+Embodied Gaussians [1]
+0.24
+0.86
+0.22
+2.83
+3.78
+GaussGym [12]
+6.08
+22.0
+22.6
+12.05
+38.3
+Ours
+0.00
+0.01
+0.03
+0.38
+0.54
+Fig. 6 illustrates this at representative contact frames: the
+Gaussians under our feet and wheels touch the contact body,
+while the baselines let the robot sink into or float above the
+rendered terrain. In EPGS-World, the surface that the cam-
+era sees is the surface that the robot touches.
+5.4. Gaussian Shape under Plastic Deformation
+PhysGaussian [52] deforms each Gaussian kernel with the
+total deformation gradient, Σp = FpΣ0,pF ⊤
+p . Under large
+plastic shear and compression beneath the robot, Fp be-
+comes strongly anisotropic, and the kernels degenerate into
+7
+
+
+[PDF page 8]
+(a)
+a > 10: 54.2%
+(b)
+a > 10: 0.6%
+1
+2
+5
+10
+PhysGaussian
+Ours
+> 10
+Aspect ratio a = s1/s3
+Figure 7. Gaussian shape under plastic deformation in the Dune
+scene. (a) Renderings: PhysGaussian (total deformation gradient)
+shows needle-like streaks, whereas Ours (EF law) keeps the Gaus-
+sians compact without streaks. (b) Projected Gaussians colored by
+the aspect ratio a, with a > 10 in red; labels give the fraction with
+a > 10.
+needles or flat discs that corrupt the rendered surface. Fol-
+lowing F = FEFP [44], our EF law (Eq. (8)) shapes each
+kernel only with FE and an isotropic volume factor, so plas-
+tic flow moves the kernels without distorting them. Under
+the settings of Sec. 5.3, we report the fraction of kernels
+whose aspect ratio a = s1/s3, the largest over the smallest
+principal scale, exceeds 10 at the last frame, counting only
+positive definite PhysGaussian kernels. With the total defor-
+mation gradient, 20.8% to 54.2% of the kernels degenerate
+in Mud, Snow, Dune, and Farm, whereas the EF law keeps
+this fraction at 0.0% to 0.6% in Mud, Snow, and Dune and
+6.4% in Farm. On Moon, neither method produces degen-
+erate kernels in the shallow ruts. In Dune (Fig. 7), the total
+deformation gradient leaves needle-like streaks around the
+footprint, whereas the EF law keeps the kernels compact.
+5.5. Ablation Study
+We ablate each acceleration in closed loop against the ref-
+erence R of Sec. 5.1 in Snow and Dune (Table 4).
+Multiresolution and contact anticipation.
+Keeping all
+particles fine (All fine) preserves accuracy but lowers the
+RTF to 0.908 in Snow and 0.752 in Dune. Coarse particles
+everywhere (All coarse), or refinement only around current
+contacts (No anticipation), run faster but raise eF six- to
+sevenfold, from 0.7% to above 5% in Snow, near the 8%
+tolerance, and from 2.4% to 15.7% in Dune, beyond it; the
+Farm volume errors (16.1%, 14.0%) also exceed it. Fine
+resolution is thus needed where the robot will touch the ter-
+rain, and only there.
+Active window. Integrating the whole terrain every sub-
+step (No active window) is 1.7× slower in Snow and 3.5×
+in Dune over the same initial segment, and 3.6× in Moon.
+Without the window, the GPU partition also stays fixed, so
+in Snow the feet cross it after 5 s and the ownership check
+Table 4. Ablation in closed loop against the reference R. RTF is
+measured on four RTX 4090 GPUs unless noted, with all rows
+timed in the same ablation session, so the full model differs
+slightly from Table 2, which reports the lowest of four repeated
+runs. eF and eh are the relative errors (%) of the contact force and
+the rut depth; errors above the 8% tolerance are marked with †.
+∗Measured on the first 4.4 s (Snow) and 2 s (Dune), where the full
+model reaches 1.130 and 1.090.
+Snow
+Dune
+Configuration
+RTF
+eF
+eh
+RTF
+eF
+eh
+Full model
+1.079
+0.7 1.3
+1.034
+2.4
+4.0
+All fine
+0.908
+0.7 1.1
+0.752
+2.8
+3.9
+All coarse
+1.658
+5.3 5.3
+1.130
+15.7† 5.6
+No anticipation
+1.497
+5.1 4.6
+1.010
+15.7† 5.6
+No active window
+0.667∗
+–
+–
+0.309∗
+–
+–
+Fixed strip partition
+infeasible
+1.060
+2.8
+4.0
+1 GPU
+0.316
+0.7 1.3
+0.313
+2.4
+3.9
+2 GPUs
+0.729
+0.7 1.3
+0.727
+3.3
+4.0
+stops the run. Real time thus requires the window.
+Cooperative multi-GPU solver. One or two GPUs (1 GPU,
+2 GPUs) give the same accuracy but an RTF of only 0.32
+and 0.73. A fixed strip partition [49] (Fixed strip partition)
+cannot separate the overlapping contacts in Snow, Farm,
+and Mud; in Dune and Moon, where contacts are far apart,
+it is as fast as CABP or slightly faster (1.060 vs. 1.034 in
+Dune). CABP thus contributes not speed but a valid parti-
+tion in every scene without a scene-specific layout.
+6. Conclusion and Limitations
+We presented EPGS-World, a framework that turns re-
+constructed 3D Gaussian splatting scenes into contactable
+elastoplastic worlds for real-time robot interaction. A sin-
+gle evolving covariance unifies rendering and contact, and
+the elastic fabric (EF) law keeps the visible terrain mechan-
+ically faithful and free of needle-like artifacts under severe
+plastic shear. A moving active window, contact-anticipating
+multiresolution particles, and the CABP multi-GPU solver
+with GPU-initiated exchange reach real time (RTF > 1) in
+all five scenes on consumer GPUs without NVLink. EPGS-
+World narrows the gap between photorealistic scene repre-
+sentations and continuum terrain mechanics, establishing a
+fast, visually consistent simulation testbed for embodied AI.
+Limitations and Future Work.
+First, our multiresolu-
+tion layout and contact-anticipating partitioning rely on a
+short-horizon planned motion to define the protected fine-
+resolution region; handling highly erratic or unscripted
+closed-loop policies may require dynamic online particle
+splitting rather than static pre-merging. Second, while our
+physical accuracy is verified against high-resolution contin-
+uum references, validating against physical terrain measure-
+ments and evaluating closed-loop sim-to-real policy transfer
+remain important directions for future work.
+8
+
+
+[PDF page 9]
+LLM Usage Statement
+In this work, we used LLM and generative AI tools to aid
+and polish the writing: correcting grammar, improving clar-
+ity and concision, and refining the English expression. And
+we also used LLM and generative AI tools to assist in cod-
+ing. All scientific content was produced by the authors. We
+have not used LLM and generative AI tools for retrieval
+and discovery, for research ideation or execution, for draft-
+ing sections of the paper, for generating synthetic datasets,
+or for proving mathematical claims. Every AI-assisted edit
+was reviewed by the authors against the original text and the
+underlying results before submission. We take responsibil-
+ity for the final content of this work, including text, claims,
+and artifacts produced with the aid of LLM and generative
+AI.
+References
+[1] Jad Abou-Chakra, Krishan Rana, Feras Dayoub, and Niko
+Suenderhauf. Physically embodied gaussian splatting: A vi-
+sually learnt and physically grounded 3d representation for
+robotics.
+In 8th Annual Conference on Robot Learning,
+2024. 1, 7
+[2] Jad Abou-Chakra, Lingfeng Sun, Krishan Rana, Brandon
+May, Karl Schmeckpeper, Niko Suenderhauf, Maria Vittoria
+Minniti, and Laura Herlant. Real-is-sim: Bridging the sim-
+to-real gap with a dynamic digital twin. In 2026 IEEE In-
+ternational Conference on Robotics and Automation (ICRA),
+pages 20542–20549. IEEE, 2026. 1
+[3] Piotr
+Borycki,
+Weronika
+Smolak-Dy˙zewska,
+Joanna
+Waczy´nska, Marcin Mazur, Sławomir Tadeja, and Prze-
+mysław Spurek. Gasp: Gaussian splatting for physics-based
+simulations.
+Computer Vision and Image Understanding,
+265:104699, 2026. 1, 2
+[4] Timothy Chen, Ola Shorinwa, Joseph Bruno, Aiden Swann,
+Javier Yu, Weijia Zeng, Keiko Nagami, Philip Dames, and
+Mac Schwager. Splat-nav: Safe real-time robot navigation
+in gaussian splatting maps. IEEE Transactions on Robotics,
+41:2765–2784, 2025. 2
+[5] Timothy Chen, Aiden Swann, Javier Yu, Ola Shorinwa,
+Riku Murai, Monroe Kennedy, and Mac Schwager. A con-
+trol barrier function for safe navigation with online gaus-
+sian splatting maps. In 2025 IEEE International Conference
+on Robotics and Automation (ICRA), pages 11758–11765.
+IEEE, 2025. 2
+[6] Yunuo Chen, Yafei Hu, Lingfeng Sun, Tushar Kusnur, Laura
+Herlant, and Chenfanfu Jiang.
+Empm: Embodied mpm
+for modeling and simulation of deformable objects. IEEE
+Robotics and Automation Letters, 2026. 2
+[7] Yuxiang Chen, Yuanhao Wang, Ziheng Zhang, Meng Zhang,
+Yu Liu, Yufei Jia, Tiancai Wang, Erjin Zhou, and Jin
+Xie. Quadverse: An integrated framework aligning visual-
+physical reality for quadruped simulation.
+arXiv preprint
+arXiv:2606.07118, 2026. 1, 2
+[8] Suyoung Choi, Gwanghyeon Ji, Jeongsoo Park, Hyeongjun
+Kim, Juhyeok Mun, Jeong Hyun Lee, and Jemin Hwangbo.
+Learning quadrupedal locomotion on deformable terrain.
+Science Robotics, 8(74):eade2256, 2023. 1
+[9] Colin Creager, Vivake Asnani, Heather Oravec, and Adam
+Woodward. Drawbar pull (dp) procedures for off-road vehi-
+cle testing. Technical report, 2017. 6
+[10] Frank L DiMaggio and Ivan S Sandler. Material model for
+granular soils. Journal of the Engineering mechanics Divi-
+sion, 97(3):935–950, 1971. 12
+[11] Tao Du, Kui Wu, Pingchuan Ma, Sebastien Wah, Andrew
+Spielberg, Daniela Rus, and Wojciech Matusik.
+Diffpd:
+Differentiable projective dynamics. ACM Transactions on
+Graphics (ToG), 41(2):1–21, 2021. 2
+[12] Alejandro Escontrela, Justin Kerr, Arthur Allshire, Jonas
+Frey,
+Rocky
+Duan,
+Carmelo
+Sferrazza,
+and
+Pieter
+Abbeel.
+Gaussgym: An open-source real-to-sim frame-
+work for learning locomotion from pixels. arXiv preprint
+arXiv:2510.15352, 2025. 1, 7
+[13] Roy Featherstone.
+Rigid body dynamics algorithms.
+Springer, 2008. 5
+[14] Yun Fei, Yuhan Huang, and Ming Gao. Principles towards
+real-time simulation of material point method on modern
+gpus. arXiv preprint arXiv:2111.00699, 2021. 2
+[15] Yutao Feng, Xiang Feng, Yintong Shang, Ying Jiang, Chang
+Yu, Zeshun Zong, Tianjia Shao, Hongzhi Wu, Kun Zhou,
+Chenfanfu Jiang, et al.
+Gaussian splashing: Unified par-
+ticles for versatile motion synthesis and rendering.
+In
+2025 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 518–529. IEEE, 2025. 1,
+2
+[16] C Daniel Freeman, Erik Frey, Anton Raichuk, Sertan Girgin,
+Igor Mordatch, and Olivier Bachem. Brax–a differentiable
+physics engine for large scale rigid body simulation. arXiv
+preprint arXiv:2106.13281, 2021. 2
+[17] Ming Gao, Andre Pradhana Tampubolon, Chenfanfu Jiang,
+and Eftychios Sifakis. An adaptive generalized interpolation
+material point method for simulating elastoplastic materials.
+ACM Trans. Graph., 36(6), 2017. 2
+[18] Ming Gao, Xinlei Wang, Kui Wu, Andre Pradhana, Efty-
+chios Sifakis, Cem Yuksel, and Chenfanfu Jiang. Gpu opti-
+mization of material point methods. ACM Transactions on
+Graphics (TOG), 37(6):1–12, 2018. 2
+[19] Jiayuan Gu, Fanbo Xiang, Xuanlin Li, Zhan Ling, Xiqiang
+Liu, Tongzhou Mu, Yihe Tang, Stone Tao, Xinyue Wei,
+Yunchao Yao, et al.
+Maniskill2:
+A unified bench-
+mark for generalizable manipulation skills. arXiv preprint
+arXiv:2302.04659, 2023. 6
+[20] Kshitij Gupta, Jeff A Stuart, and John D Owens. A study of
+persistent threads style gpu programming for gpgpu work-
+loads. In 2012 Innovative Parallel Computing (InPar), pages
+1–14. IEEE, 2012. 5
+[21] Derek R Hower, Blake A Hechtman, Bradford M Beckmann,
+Benedict R Gaster, Mark D Hill, Steven K Reinhardt, and
+David A Wood. Heterogeneous-race-free memory models.
+In Proceedings of the 19th international conference on Ar-
+chitectural support for programming languages and operat-
+ing systems, pages 427–440, 2014. 5
+[22] Yuanming Hu, Yu Fang, Ziheng Ge, Ziyin Qu, Yixin Zhu,
+Andre Pradhana, and Chenfanfu Jiang.
+A moving least
+9
+
+
+[PDF page 10]
+squares material point method with displacement disconti-
+nuity and two-way rigid body coupling. ACM Transactions
+on Graphics (TOG), 37(4):1–14, 2018. 11
+[23] Yuanming Hu, Luke Anderson, Tzu-Mao Li, Qi Sun, Nathan
+Carr, Jonathan Ragan-Kelley, and Fr´edo Durand. Difftaichi:
+Differentiable programming for physical simulation. arXiv
+preprint arXiv:1910.00935, 2019. 2
+[24] Yuanming Hu, Jiancheng Liu, Andrew Spielberg, Joshua B
+Tenenbaum, William T Freeman, Jiajun Wu, Daniela Rus,
+and Wojciech Matusik. Chainqueen: A real-time differen-
+tiable physical simulator for soft robotics. In 2019 Interna-
+tional conference on robotics and automation (ICRA), pages
+6265–6271. IEEE, 2019. 2
+[25] Zhiao Huang, Yuanming Hu, Tao Du, Siyuan Zhou, Hao
+Su, Joshua B Tenenbaum, and Chuang Gan. Plasticinelab:
+A soft-body manipulation benchmark with differentiable
+physics. arXiv preprint arXiv:2104.03311, 2021. 2, 6
+[26] Chenfanfu Jiang, Craig Schroeder, Andrew Selle, Joseph
+Teran, and Alexey Stomakhin.
+The affine particle-in-cell
+method. ACM Transactions on Graphics (TOG), 34(4):1–10,
+2015. 3, 11
+[27] Chenfanfu Jiang, Craig Schroeder, and Joseph Teran. An an-
+gular momentum conserving affine-particle-in-cell method.
+Journal of Computational Physics, 338:137–164, 2017. 3,
+11
+[28] Hanxiao Jiang, Hao-Yu Hsu, Kaifeng Zhang, Hsin-Ni Yu,
+Shenlong Wang, and Yunzhu Li.
+Phystwin:
+Physics-
+informed reconstruction and simulation of deformable ob-
+jects from videos. In 2025 IEEE/CVF International Confer-
+ence on Computer Vision (ICCV), pages 7219–7230. IEEE,
+2025. 1, 2, 7
+[29] Ying Jiang, Chang Yu, Tianyi Xie, Xuan Li, Yutao Feng,
+Huamin Wang, Minchen Li, Henry Lau, Feng Gao, Yin
+Yang, et al. Vr-gs: A physical dynamics-aware interactive
+gaussian splatting system in virtual reality.
+In ACM SIG-
+GRAPH 2024 conference papers, pages 1–1, 2024. 1, 2
+[30] Thomas Keller, Maria Sandin, Tino Colombi, Rainer Horn,
+and Dani Or. Historical increase in agricultural machinery
+weights enhanced soil stress levels and adversely affected
+soil functioning.
+Soil and Tillage Research, 194:104293,
+2019. 1
+[31] Bernhard Kerbl, Georgios Kopanas, Thomas Leimkuehler,
+and George Drettakis.
+3d gaussian splatting for real-time
+radiance field rendering. ACM Trans. Graph., 42(4), 2023.
+1, 2
+[32] Gergely Kl´ar, Theodore Gast, Andre Pradhana, Chuyuan
+Fu, Craig Schroeder, Chenfanfu Jiang, and Joseph Teran.
+Drucker-prager elastoplasticity for sand animation.
+ACM
+Transactions on Graphics (TOG), 35(4):1–12, 2016. 1, 2,
+4, 12
+[33] Minchen Li, Zachary Ferguson, Teseo Schneider, Timothy
+Langlois, Denis Zorin, Daniele Panozzo, Chenfanfu Jiang,
+and Danny M Kaufman.
+Incremental potential contact:
+intersection-and inversion-free, large-deformation dynamics.
+ACM transactions on graphics, 2020. 2
+[34] Sizhe Li, Zhiao Huang, Tao Chen, Tao Du, Hao Su,
+Joshua B. Tenenbaum, and Chuang Gan. Dexdeform: Dex-
+terous deformable object manipulation with human demon-
+strations and differentiable physics. In The Eleventh Interna-
+tional Conference on Learning Representations, 2023. 2
+[35] Chunru Lin, Jugang Fan, Yian Wang, Zeyuan Yang, Zhe-
+huan Chen, Lixing Fang, Tsun-Hsuan Wang, Zhou Xian, and
+Chuang Gan. Ubsoft: A simulation platform for robotic skill
+learning in unbounded soft environments.
+arXiv preprint
+arXiv:2411.12711, 2024. 2, 6
+[36] Fangfu Liu, Hanyang Wang, Shunyu Yao, Shengjun Zhang,
+Jie Zhou, and Yueqi Duan. Physics3d: Learning physical
+properties of 3d gaussians via video diffusion. arXiv preprint
+arXiv:2406.04338, 2024. 2
+[37] Min Liu, Gang Yang, Siyuan Luo, and Lin Shao. Softmac:
+Differentiable soft body simulation with forecast-based con-
+tact model and two-way coupling with articulated rigid bod-
+ies and clothes. In 2024 IEEE/RSJ International Conference
+on Intelligent Robots and Systems (IROS), pages 12008–
+12015. IEEE, 2024. 2
+[38] Xiaoyang Liu, Shangzhe Wu, and Kai Han. Scene-level het-
+erogeneous physics simulation with 3d gaussian splats. arXiv
+preprint arXiv:2606.21753, 2026. 1, 2
+[39] Zhaofeng Luo, Zhitong Cui, Shijian Luo, Mengyu Chu, and
+Minchen Li. Vr-doh: hands-on 3d modeling in virtual reality.
+ACM Transactions on Graphics (TOG), 44(4):1–12, 2025. 2
+[40] Viktor Makoviychuk, Lukasz Wawrzyniak, Yunrong Guo,
+Michelle Lu, Kier Storey, Miles Macklin, David Hoeller,
+Nikita Rudin, Arthur Allshire, Ankur Handa, et al.
+Isaac
+gym: High performance gpu-based physics simulation for
+robot learning. arXiv preprint arXiv:2108.10470, 2021. 2
+[41] Ali Pınar and Cevdet Aykanat. Fast optimal load balancing
+algorithms for 1d partitioning. Journal of Parallel and Dis-
+tributed Computing, 64(8):974–996, 2004. 13
+[42] M Nomaan Qureshi, Sparsh Garg, Francisco Yandun, David
+Held, George Kantor, and Abhisesh Silwal. Splatsim: Zero-
+shot sim2real transfer of rgb manipulation policies using
+gaussian splatting.
+In 2025 IEEE International Confer-
+ence on Robotics and Automation (ICRA), pages 6502–6509.
+IEEE, 2025. 1, 2
+[43] David E Stewart and Jeffrey C Trinkle. An implicit time-
+stepping scheme for rigid body dynamics with inelastic col-
+lisions and coulomb friction. International Journal for Nu-
+merical Methods in Engineering, 39(15):2673–2691, 1996.
+3
+[44] Alexey Stomakhin, Craig Schroeder, Lawrence Chai, Joseph
+Teran, and Andrew Selle. A material point method for snow
+simulation. ACM Transactions on Graphics (TOG), 32(4):
+1–10, 2013. 1, 2, 8, 12
+[45] Deborah Sulsky, Zhen Chen, and Howard L Schreyer.
+A
+particle method for history-dependent materials. Computer
+methods in applied mechanics and engineering, 118(1-2):
+179–196, 1994. 1
+[46] The Newton Contributors.
+Newton:
+GPU-accelerated
+physics simulation for robotics and simulation research,
+2025. Version 1.8.0. 18
+[47] Emanuel Todorov, Tom Erez, and Yuval Tassa. Mujoco: A
+physics engine for model-based control. In 2012 IEEE/RSJ
+international conference on intelligent robots and systems,
+pages 5026–5033. IEEE, 2012. 2
+10
+
+
+[PDF page 11]
+[48] Huzaifa Mustafa Unjhawala, Luning Bakke, Harry Zhang,
+Michael Taylor, Ganesh Arivoli, Radu Serban, and Dan Ne-
+grut. A physics-based continuum model for versatile, scal-
+able, and fast terramechanics simulation.
+Journal of Ter-
+ramechanics, 124:101150, 2026. 6
+[49] Xinlei Wang, Yuxing Qiu, Stuart R Slattery, Yu Fang,
+Minchen Li, Song-Chun Zhu, Yixin Zhu, Min Tang, Dinesh
+Manocha, and Chenfanfu Jiang. A massively parallel and
+scalable multi-gpu material point method.
+ACM Transac-
+tions on Graphics (TOG), 39(4):30–1, 2020. 2, 5, 8
+[50] Jo Yung Wong. Theory of ground vehicles. John Wiley &
+Sons, 2022. 1
+[51] Fanbo Xiang, Yuzhe Qin, Kaichun Mo, Yikuan Xia, Hao
+Zhu, Fangchen Liu, Minghua Liu, Hanxiao Jiang, Yifu Yuan,
+He Wang, et al.
+Sapien: A simulated part-based interac-
+tive environment. In 2020 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 11094–
+11104. IEEE, 2020. 2
+[52] Tianyi Xie, Zeshun Zong, Yuxing Qiu, Xuan Li, Yutao Feng,
+Yin Yang, and Chenfanfu Jiang.
+Physgaussian: Physics-
+integrated 3d gaussians for generative dynamics. In 2024
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 4389–4398. IEEE, 2024. 1, 2,
+7, 16
+[53] Ziyang Xie, Zhizheng Liu, Zhenghao Peng, Wayne Wu, and
+Bolei Zhou. Vid2sim: Realistic and interactive simulation
+from video for urban navigation. In 2025 IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 1581–1591. IEEE, 2025. 1
+[54] Xintong Yang, Ze Ji, and Yu-Kun Lai.
+Differentiable
+physics-based system identification for robotic manipula-
+tion of elastoplastic materials. The International Journal of
+Robotics Research, 44(13):2126–2155, 2025. 2
+[55] Kaifeng Zhang, Shuo Sha, Hanxiao Jiang, Matthew Loper,
+Hyunjong Song, Guangyan Cai, Zhuo Xu, Xiaochen Hu,
+Changxi Zheng, and Yunzhu Li.
+Real-to-sim robot pol-
+icy evaluation with gaussian splatting simulation of soft-
+body interactions. In 2026 IEEE International Conference
+on Robotics and Automation (ICRA), pages 22356–22363.
+IEEE, 2026. 1, 2
+[56] Tianyuan Zhang, Hong-Xing Yu, Rundi Wu, Brandon Y
+Feng, Changxi Zheng, Noah Snavely, Jiajun Wu, and
+William T Freeman. Physdreamer: Physics-based interac-
+tion with 3d objects via video generation. In European Con-
+ference on Computer Vision, pages 388–406. Springer, 2024.
+2
+[57] Licheng Zhong, Hong-Xing Yu, Jiajun Wu, and Yunzhu Li.
+Reconstruction and simulation of elastic objects with spring-
+mass 3d gaussians. In European Conference on Computer
+Vision, pages 407–423. Springer, 2024. 2
+[58] Zeshun Zong, Chenfanfu Jiang, and Xuchen Han. A con-
+vex formulation of frictional contact for the material point
+method and rigid bodies. In 2024 IEEE/RSJ International
+Conference on Intelligent Robots and Systems (IROS), pages
+1831–1838. IEEE, 2024. 2
+A. Additional Methodology Details
+This section supplements Section 4 with technical details
+that the main text does not cover.
+A.1. Material Point Method with Gaussian Contact
+We simulate the elastoplastic ground with the material point
+method (MPM), which keeps its plastic deformation and
+permanent imprints. Particles carry the material and its de-
+formation history, and a background grid with spacing ∆x
+computes forces and contact in each substep of duration h.
+Each particle is a contactable Gaussian of Section 4.1. Be-
+sides its appearance, particle p stores its mass mp, reference
+volume V 0
+p , position xp, velocity vp, APIC affine matrix
+Cp [26, 27], elastic deformation gradient FE,p, Kirchhoff
+stress τ p, and the quantities that define its Gaussian shape,
+r0,p, Ap, A0,p, and Jv,p. A substep has four stages, all using
+quadratic B-spline weights wip between particle p and node
+i at xi, with offset dip = xi −xp.
+Particles to Grid (P2G). Particles spread their mass and
+momentum to nearby nodes:
+mn
+i =
+X
+p
+wipmp,
+mn
+i un
+i =
+X
+p
+wipmp
+ vn
+p + Cn
+p dip
+
+.
+(16)
+The term Cn
+p dip passes on the local rotation and shear of
+the particle, which a plain average would smooth out.
+Grid Update. Each node then accelerates under the stresses
+of nearby particles and gravity f ext
+i
+:
+un+1
+i
+= un
+i + h
+mn
+i
+
+−4
+∆x2
+X
+p
+wipV 0
+p τ n
+p dip + f ext
+i
+
+.
+(17)
+As in MLS-MPM [22], (4/∆x2) wipdip replaces the
+weight gradient. Boundary conditions are then applied.
+Contact on the Gaussian Ellipsoid. Robot contact acts
+on these grid velocities. For each contact, the solver finds
+the contact point yp on the rendered ellipsoid, reads the
+material velocity there, and spreads the contact impulse j
+to the nodes with the contact weights αip of Section 4.1,
+un+1
+i
+←un+1
+i
++ αipj/mn
+i . Since B-spline weights sum
+to one and reproduce linear functions, these weights satisfy,
+wherever the stencil is complete,
+X
+i
+αip = 1,
+X
+i
+αip xi = yp.
+(18)
+The grid thus receives exactly the impulse j, and it acts
+at the contact point on the rendered ellipsoid rather than
+at the Gaussian center.
+For the same reason, and since
+Dp = (∆x2/4) I for quadratic B-splines, the velocity read
+at the contact point is the APIC velocity of the particle there,
+vp + Cp(yp −xp).
+Grid to Particles (G2P). The particles read back their ve-
+locity and affine matrix, which now include the contact im-
+11
+
+
+[PDF page 12]
+pulses:
+vn+1
+p
+=
+X
+i
+wipun+1
+i
+,
+Cn+1
+p
+=
+4
+∆x2
+X
+i
+wipun+1
+i
+d⊤
+ip.
+(19)
+Each particle moves by hvn+1
+p
+, and its elastic deformation
+gradient is first advanced as if the whole step were elas-
+tic, Ftr
+E,p = (I + hCn+1
+p
+)Fn
+E,p. Where the ground yields,
+the constitutive model below corrects this value and returns
+Fn+1
+E,p and τ n+1
+p
+for the next substep. Finally, the EF law
+rebuilds Ap from Fn+1
+E,p and the total volume ratio Jp, so the
+covariance Σp used for rendering and for the next contact
+follows the deformed material. Jp is not stored but recov-
+ered from the shape map, advanced with the same velocity
+gradient, and the stored void volume factor Jv,p.
+DP-cap Hencky elastoplasticity.
+We use the DP-cap
+Hencky elastoplastic constitutive model in all five scenes.
+Here we omit the particle index, and p denotes the mean
+stress. With the elastic Hencky strain ε = 1
+2 log(FEF⊤
+E), its
+volume change εv = tr ε, and its shape change e = dev ε,
+isotropic Hencky elasticity gives the Kirchhoff stress
+τ = Kεv I + 2µ e.
+(20)
+with bulk modulus K and shear modulus µ. Using the mean
+stress p = −Kεv, positive in compression, and the shear
+stress s = 2µe, the ground can only carry stresses in the
+admissible set
+E =
+
+τ : −σt ≤p ≤pc, ∥s∥F ≤keff + 3αp
+	
+.
+(21)
+which has three parts: (1) a Drucker-Prager cone [32],
+whose shear limit grows with pressure through the friction
+coefficient α and starts from the cohesion keff; (2) a ten-
+sion cutoff at σt; and (3) a compression cap [10] at pc, be-
+yond which the ground compacts and sinks under feet and
+wheels. Inside E, the response is elastic. Outside it, a re-
+turn mapping [32] brings the trial stress back to the bound-
+ary, and the removed strain becomes permanent. Plastic
+compaction raises pc [44], and plastic shear lowers keff,
+so the ground remembers where it has been compacted and
+sheared.
+A.2. Shape Bound of the EF Law
+Section 4.2 bounds the condition number of the Gaussian
+shape map Ap by the elastic distortion, cond2(Ap) ≤
+cond2(FE,p) cond2(A0,p), and assumes that this distortion
+stays bounded. Here we show that the constitutive model
+guarantees this assumption and that Eq. (8) keeps the Gaus-
+sian volume consistent with the material while preserving
+orientation.
+Bounded elastic distortion. The principal stretches of FE
+are exp(εk), where ε1 ≥ε2 ≥ε3 are the eigenvalues
+of the elastic Hencky strain ε. The elastic elongation is
+therefore cond2(FE) = exp(ε1 −ε3), set by the gap be-
+tween the largest and smallest principal strains.
+A vol-
+ume change shifts all three strains equally and leaves this
+gap unchanged, so only the shape change e matters, and
+ε1 −ε3 ≤
+√
+2 ∥e∥F . The shape change is tied to the shear
+stress by ∥s∥F = 2µ∥e∥F , and the Drucker-Prager cone
+in Eq. (21) caps this stress at keff + 3αp ≤keff + 3αpc.
+Together,
+cond2(FE) ≤exp
+keff + 3αpc
+√
+2 µ
+
+.
+(22)
+Physically, the ground cannot hold more shear stress than
+its strength allows. Any further shear becomes plastic flow,
+which moves the Gaussians but does not stretch them. The
+bound thus depends on the ratio of strength to stiffness,
+not on the accumulated plastic shear. The cap pressure pc
+grows only under compaction, and where the cap is not
+reached, the mean stress is limited by the load under the
+robot. The aspect ratio of every Gaussian therefore stays
+bounded throughout the simulation.
+Volume and orientation.
+With Jm,p = JP,p/Jv,p and
+JP,p = Jp/ det FE,p from Section 4.2, the determinant of
+Eq. (8) becomes
+det Ap = Jp
+Jv,p
+det A0,p.
+(23)
+The Gaussian volume therefore follows the material vol-
+ume. Compacted ground gets smaller Gaussians, and only
+dilation beyond the minimum density ρmin,p is held back
+in Jv,p, so loosened material does not inflate its Gaussians.
+All factors in Eq. (23) are positive, so Ap never mirrors a
+Gaussian and preserves its orientation.
+A.3. Conservation under Particle Merging
+Section 4.3 merges a group G of eight children q into one
+parent and states that the merge preserves the net internal
+force and its first moment, Eq. (10). The proof rests on two
+ingredients, the stress consistency of the merged parent and
+two identities of the B-spline weights. We prove the first
+and then derive Eq. (10) from both. All sums over q run
+over q ∈G.
+Stress consistency. The parent elastic gradient is rebuilt
+as FE = exp(¯ε) from the volume averaged Hencky strain
+¯ε = P
+q V 0
+q εq/V 0. Since ¯ε is symmetric, the Hencky strain
+of the parent is exactly ¯ε. When the children share µ and K,
+the stress in Eq. (20) is linear in the strain, so
+V 0¯τ =
+X
+q
+V 0
+q τ q.
+(24)
+The rotations of the children’s elastic gradients are not
+passed to the parent. This does not affect Eq. (24), because
+the Kirchhoff stress of an isotropic material depends only
+on the left stretch.
+12
+
+
+[PDF page 13]
+Net force and first moment. On a uniform grid, quadratic
+B-splines satisfy partition of unity, P
+i wi(x) = 1, and lin-
+ear reproduction, P
+i wi(x)xi = x, wherever the stencil is
+complete. Differentiating both identities gives
+X
+i
+∇wi(x) = 0,
+X
+i
+∇wi(x) x⊤
+i = I.
+(25)
+Inserting the force difference ∆fi of Eq. (10) into Eq. (25)
+yields
+X
+i
+∆fi = 0,
+X
+i
+∆fi x⊤
+i = −
+X
+q
+V 0
+q τ q + V 0¯τ = 0,
+(26)
+where the last equality follows from Eq. (24). The result
+also holds for the MLS force in Eq. (17) used in our imple-
+mentation. Linear reproduction gives P
+i wipdip = 0 and
+P
+i wipdipx⊤
+i = (∆x2/4)I, which become the identities of
+Eq. (25) after scaling by 4/∆x2.
+The net force relies only on partition of unity and holds
+for any stresses. The first moment also requires Eq. (24),
+and hence a shared material. Both identities hold only at
+the merging state, since the parent and its children evolve
+differently afterwards. Merging is therefore restricted to the
+region outside the protected contact region C(t).
+A.4. Contact-Anticipating Bottleneck Partition
+Section 4.4 states that CABP assigns contact clusters and
+their surrounding material to GPUs so that the cost is bal-
+anced and few grid nodes are shared. Here we describe the
+cluster construction, the cost model, and the selection and
+update of the cuts, as summarized in Algorithm 1.
+Cluster construction.
+CABP looks ahead along the
+planned robot trajectory. At each batch boundary tk, it sam-
+ples the geometry Bℓ(s) of every contact body ℓat M in-
+stants s1, . . . , sM in the horizon [tk, tk + T] of Eq. (9). The
+horizontal box enclosing these samples, dilated by the reach
+rinf of the contact stencils, is the anticipated footprint of
+body ℓ. It marks the ground the body may affect during the
+horizon. Bodies whose footprints overlap may push on the
+same material, so they are linked into a cluster that is solved
+together on a single GPU. A body planned to stay above the
+terrain, such as a trunk, is attached to the nearest grounded
+body and does not link the footprints beneath it.
+Cost model and cut selection. The active window Wk of
+Section 4.3 is divided into J columns along the direction of
+travel. The cost of column j at instant sm predicts the wall-
+clock time of its particle updates and contact solves over a
+fixed simulated interval ∆tw:
+cj(sm) = a nj + b
+X
+F∈Sj
+rF(sm),
+(27)
+Algorithm 1 CABP at a batch boundary tk
+Require: planned geometry Bℓ, horizon [tk, tk +T], active
+window Wk, K GPUs
+Ensure: cluster to GPU assignment and cuts
+1: for each contact body ℓdo
+2:
+form its footprint from Bℓ(s1), . . . , Bℓ(sM)
+3: end for
+4: attach bodies above the terrain to grounded ones
+5: clusters ←components of overlapping footprints
+6: compute cj(sm) for all columns with Eq. (27)
+7: for each split (S, {nσ}) do
+8:
+for each side σ do
+9:
+bisect on Λ with a greedy feasibility test
+10:
+end for
+11:
+score Λ + λNsh
+12: end for
+13: keep the split with the lowest score
+14: at each window shift: recompute the cuts with clusters
+fixed to their strips, and adopt them if Eq. (29) holds
+where nj counts its active particles, Sj is the set of foot-
+prints starting in it, rF(sm) counts the anticipated contact
+rows of footprint F, and a and b are calibrated unit costs.
+An optional lateral cut splits the window into S ∈{1, 2}
+sides, and each side σ is cut into nσ strips of consecutive
+columns, K in total. Cuts never cross a footprint, so no
+cluster is split. Since all GPUs wait for the slowest one
+at every exchange, CABP minimizes the largest strip load
+over all sampled instants, which keeps the load balanced
+throughout the horizon:
+Λ = min
+cuts max
+P
+max
+m
+X
+j∈P
+cj(sm),
+(28)
+where P runs over the strips. For a fixed split, this chains-
+on-chains partitioning problem [41] is solved by bisection
+on Λ with a greedy feasibility test. Because each cut adds
+grid nodes that are exchanged in every substep, CABP se-
+lects the split that minimizes Λ+λNsh, where Nsh estimates
+these shared nodes and λ converts them into time. The pre-
+dicted real-time factor is ∆tw/Λ.
+Cut update. As the active window moves with the robot,
+the best cut positions drift. A host thread recomputes them
+for the next horizon while the GPUs run, and each cluster
+keeps its strip. Since moving a cut transfers particles be-
+tween GPUs, the new cuts are adopted only when the time
+they save over the horizon exceeds the migration cost:
+(Λcur −Λnew)
+T
+∆tw
+> cmigNmv + cset,
+(29)
+where Λcur and Λnew are the bottlenecks of the current and
+new cuts, Nmv is the number of particles that change owner,
+13
+
+
+[PDF page 14]
+Table 5. Time per substep in µs on four RTX 4090 GPUs. h is the
+simulated duration of one substep. Numbers in parentheses give
+the share of each terrain phase in the substep time (%), and the four
+phases add up to the substep time. Other is the wall-clock time per
+substep spent outside the substeps, including batch launches, host
+work between batches, and repeated batches. The RTF equals h
+divided by the substep time plus Other. ∗Contact runs in parallel
+with the terrain phases and is not part of the substep time.
+Moon
+Mud
+Snow
+Dune
+Farm
+h
+625.0
+1666.7
+625.0
+312.5
+2500.0
+Particle pass
+131.3 (33) 672.6 (77) 325.3 (61) 147.8 (66) 1842.3 (87)
+Grid update
+37.9 (10)
+83.5 (10)
+48.4 ( 9)
+18.1 ( 8)
+63.2 ( 3)
+Exchange
+129.2 (32)
+52.3 ( 6)
+30.0 ( 6)
+15.6 ( 7)
+26.4 ( 1)
+Wait
+99.7 (25)
+65.5 ( 7) 129.7 (24)
+41.8 (19)
+194.9 ( 9)
+Substep time
+398.1
+873.9
+533.4
+223.3
+2126.8
+Other
+139.8
+542.1
+66.4
+78.1
+162.6
+RTF
+1.162
+1.177
+1.042
+1.037
+1.092
+Contact∗
+48.9
+578.0
+257.7
+90.1
+1392.6
+cmig is the migration cost per particle, and cset is a fixed
+setup cost.
+B. Additional Experimental Results
+This section supplements Section 5 with additional experi-
+ments that further validate EPGS-World.
+B.1. Per-Substep Timing Breakdown
+Table 2 reports the RTF of each scene, and Table 5 shows
+where the time of a single substep is spent. A scene runs in
+real time when each substep, together with its share of the
+wall-clock time spent outside the substeps, takes less than
+the simulated duration h that the substep advances.
+On each GPU, the persistent kernel of Section 4.4 runs
+separate thread blocks for the terrain, the contacts, and the
+robot. The terrain blocks lie on the critical path, and their
+time splits into four parts that add up to the substep time.
+The particle pass performs G2P, the constitutive update, and
+P2G in one sweep over the particles. Each particle reads its
+velocity from the grid, updates its deformation and stress,
+and scatters its mass, momentum, and force back to the grid.
+The grid update computes the new velocities of the nodes
+owned by the GPU. The exchange covers writing the par-
+tial sums of shared nodes, reading and adding those of the
+other GPUs, and waiting until the global sums of Eq. (13)
+are complete. The wait is the time a GPU spends idle at syn-
+chronization barriers and while it waits for the robot update
+of Eq. (15). The contact blocks select and solve the contact
+rows in parallel with the particle pass, so their time is listed
+separately and is not added to the substep time.
+In four of the five scenes, the particle pass takes most of
+the substep, between 61% and 87%. The exchange through
+mapped host memory takes only 1% to 7%, or 16 to 52 µs.
+Table 6. Contact at particle centers (Center) in closed loop. |d|
+is the median distance between the robot contact surface and the
+nearest rendered ellipsoid (mm). Full is rerun in closed loop, so its
+|d| differs slightly from Table 3, which is measured in replay. eF ,
+eh, and eV are the relative errors against R (%) as in Table 1, and
+† marks values above the 8% tolerance. In Mud and Dune, Center
+is stopped by the contact safety checks, and |d| of both rows is
+measured on the frames before the stop.
+Moon
+Mud
+Snow
+Dune
+Farm
+|d|
+Full
+0.00
+0.00
+0.03
+0.46
+0.57
+Center
+2.56
+2.59
+2.48
+4.90
+2.91
+eF
+Full
+6.31
+1.14
+0.71
+2.58
+0.45
+Center
+10.07†
+stop
+1.73
+stop
+0.91
+eh
+Full
+1.97
+2.63
+1.26
+3.98
+1.37
+Center
+2.44
+stop
+2.20
+stop
+2.21
+eV
+Full
+3.91
+7.01
+2.00
+1.19
+3.08
+Center
+6.11
+stop
+4.24
+stop
+0.81
+These scenes are therefore limited by the cost of updating
+the terrain, not by communication between GPUs. The sub-
+step time is always below h. The rest of the wall-clock time,
+listed as Other in Table 5, goes to batch launches, host work
+between batches, and repeated batches, and the RTF equals
+h divided by the sum of the two.
+The scenes differ in which part limits them. In Moon,
+the robot touches the ground on only two of the four GPUs.
+The other two GPUs finish their particles early and spend
+most of the exchange time waiting for the shared sums, so
+the exchange reaches 32%. The particle pass is cheap, how-
+ever, and Moon still runs well above real time. Mud has a
+long substep, and its substep time uses only about half of
+h, so Mud reaches the highest RTF. In Snow, the feet of
+the robot are owned by different GPUs. Each substep must
+collect their wrenches from all four GPUs before the robot
+moves, so the wait takes 24%. Dune has the shortest sub-
+step, 313 µs, which leaves little room even though each sub-
+step is cheap. When sand is pushed beyond the grid region
+prepared for a batch, the region is enlarged and the batch
+runs again, and about 15% of the substeps are computed
+twice. Dune therefore has the lowest RTF. In Farm, the par-
+ticles next to the wheels must wait for the contact solution
+before they can be updated. The particle pass therefore in-
+cludes the contact solve of about 1.4 ms, which makes con-
+tact the dominant cost in this scene.
+B.2. Additional Ablation Studies
+Table 4 ablates the accelerations of Section 4.3 and the
+multi-GPU solver as a whole.
+Here we remove the re-
+maining components of Section 4 one at a time: contact on
+the Gaussian ellipsoids, the EF law, and GPU-initiated ex-
+change. The first two are evaluated in closed loop against R
+in all five scenes, with the tolerances of Section 5.1, and the
+full model (Full) is rerun on the same machine as the vari-
+14
+
+
+[PDF page 15]
+0.06 mm
+1 cm
+2.61 mm
+0
+5
+10
+t (s)
+−4
+−2
+0
+0.01 mm
+1 cm
+2.63 mm
+stop at 7.7 s
+0
+10
+20
+30
+t (s)
+−4
+−2
+0
+simulation fails
+0.03 mm
+1 cm
+2.34 mm
+0
+10
+20
+t (s)
+−4
+−2
+0
+0.47 mm
+1 cm
+5.06 mm
+stop at 0.63 s
+0
+1
+2
+3
+4
+t (s)
+−6
+−4
+−2
+0
+simulation fails
+0.51 mm
+1 cm
+5.15 mm
+0
+10
+20
+t (s)
+−6
+−4
+−2
+0
+−10
+−5
+−2.5 −0.5
+0.5
+2.5
+5
+10
+Touching
+Penetrating
+d (mm)
+Robot mesh
+Collision surface (d = 0)
+Full
+Center
+d = 0
+Shown instant
+Moon
+Mud
+Snow
+Dune
+Farm
+(a) Full
+(b) Center
+(c) Signed distance
+median d (mm)
+Figure 8. Contact at particle centers (Center) against the full model (Full). Rows (a) and (b) show 2 cm cross-sections through the contact
+body at the same instant, with the Gaussians drawn as 1σ ellipsoids colored by their signed distance d to the collision surface (dashed).
+Numbers give the median |d| of the frame. The instant is a frame of deep pressing in Center, or in Mud and Dune the last saved frame
+before the stop. Row (c) plots, for every frame of the run, the median d over the contact records of that frame. Zero means contact on the
+rendered surface, and negative values mean that the robot presses into the rendered Gaussians. The dotted line marks the instant of rows
+(a) and (b), the cross marks where Center stops, and the gray area covers the part of the route it never reaches. Records whose nearest
+Gaussian center lies more than 1 mm inside the robot are excluded.
+1
+10
+102
+103
+104
+100
+102
+104
+max 1.16
+max 115
+Moon
+1
+10
+102
+103
+104
+100
+101
+102
+103
+max 55.2
+max 4936
+stop at 20.3 s
+Mud
+1
+10
+102
+103
+104
+100
+102
+104
+max 3.45
+max 528
+Snow
+1
+10
+102
+103
+104
+100
+102
+104
+max 14.8
+max 322
+stop at 0.10 s
+Dune
+1
+10
+102
+103
+104
+100
+102
+104
+max 125
+max 378
+Farm
+count
+a = s1/s3
+With EF law
+Without EF law
+Figure 9. Aspect ratio a = s1/s3 of the kernels whose shape follows the simulation, in the deformed region, with and without the EF law.
+Each histogram is taken at one frame of the run, namely the frame with the most elongated kernels in Moon and Snow, the last frame in
+Farm, and the last frame before the run without the EF law stops in Mud and Dune. The dashed line marks a = 10, and the labels give the
+largest a of each run.
+ants, so its errors differ slightly from Table 1. Each variant
+runs once. When the contact safety checks of our solver de-
+tect an invalid contact state, such as deep penetration or a
+contact problem with no solution, they stop the run. Such a
+variant fails to simulate the scene, and we mark it as stop in
+the tables. The exchange study concerns speed only.
+Contact at particle centers.
+This variant applies contact
+at the particle centers xp instead of on the ellipsoids Ep of
+Eq. (3), and leaves everything else unchanged. As Table 6
+and Figure 8 show, the contact surface then leaves the ren-
+dered terrain in every scene. The median |d| grows from at
+most 0.57 mm to between 2.5 and 4.9 mm, about the ref-
+erence radius r0,p or more, so the robot visibly sinks into
+the Gaussians it stands on. The cross-sections in Figure 8
+make this directly visible: in Full, the contact body rests
+on the rendered ellipsoids, whereas in Center it presses into
+them, and the signed distance in the bottom row stays below
+zero along the whole route. The effect on accuracy depends
+on the scene. In Moon, the force error rises from 6.31% to
+10.07% and exceeds the tolerance. In Dune, the feet sink
+deeper and deeper until a foot penetrates about 30 mm into
+the terrain, and in Mud, the contact problem of a wheel can
+no longer be solved. The contact safety checks therefore
+stop these runs at 0.63 s and 7.7 s, and the simulation fails.
+Snow and Farm complete, and their errors grow but stay
+15
+
+
+[PDF page 16]
+a > 10: 0.0%
+10 cm
+a > 10: 1.7%
+1
+2
+5
+10
+With EF law
+Without EF law
+Aspect ratio a = s1/s3
+> 10
+Figure 10. Snow with and without the EF law. Top: rendering
+of the scene with the robot, with the close-up of the middle row
+marked in orange and the ground area of the bottom row in cyan.
+Middle: close-up renderings. Bottom: top view of the kernels,
+with a > 10 in red. The fractions with a > 10 refer to the shown
+area.
+within the tolerances. The one exception is the volume er-
+ror in Farm, which drops below that of Full. Full overesti-
+mates the pressed volume by 3.1%, and moving the contact
+happens to shift it the other way, while the force and rut
+errors in Farm both grow. Contact at particle centers thus
+breaks the agreement between what is rendered and what
+is touched, and in two of the five scenes it also makes the
+simulation fail.
+Without the EF law.
+This variant deforms each kernel
+with the total deformation gradient, Σp = FpΣ0,pF ⊤
+p ,
+while rendering and contact still share Σp. Table 7 counts
+the rendered kernels in the same way as Section 5.4, and
+Figure 9 shows the distribution of aspect ratios among the
+kernels whose shape follows the simulation. Under strong
+yielding, the kernels degenerate into needles or flat discs,
+Table 7. Kernels with and without the EF law in closed loop. With-
+out the EF law, each kernel is deformed with the total deformation
+gradient, and with the EF law is the full model (Full) of Table 6.
+a > 10 is the fraction of rendered kernels in the deformed region
+whose aspect ratio a = s1/s3 exceeds 10 at the last frame (%),
+and max a is the largest aspect ratio there. The run with the EF
+law differs slightly from Section 5.4 because these runs are closed
+loop rather than replay. ‡In Moon, the kernels with a > 10 with
+the EF law and most of those without it are photo kernels outside
+the ruts whose shape does not follow the simulation. Among the
+simulated kernels, the fraction is 0.0% with and 0.04% without the
+EF law, consistent with Section 5.4. In Mud, both runs are mea-
+sured at the last frame of the run without the EF law before the
+stop. Most rendered kernels there are thin surface patches whose
+shape does not follow the simulation, which keeps both fractions
+small. |d| and the errors are defined as in Table 6, where the er-
+rors with the EF law are also listed. Where the run without the EF
+law stops, |d| of both rows covers the frames before that stop, so
+the values with the EF law in Mud and Dune differ slightly from
+Table 6. A stop marks a failed simulation, ended by the contact
+safety checks before the route is complete.
+Moon
+Mud
+Snow
+Dune
+Farm
+a > 10
+With EF law
+0.43‡
+0.07‡
+0.00
+0.66
+6.48
+Without EF law
+0.41‡
+0.69‡
+5.07
+stop
+24.47
+max a
+With EF law
+10.5‡
+55‡
+3.4
+14.7
+125
+Without EF law
+115
+4936‡
+528
+stop
+378
+|d|
+With EF law
+0.00
+0.02
+0.03
+0.47
+0.57
+Without EF law
+0.18
+0.34
+1.31
+1.12
+0.71
+eF
+Without EF law
+6.34
+stop
+0.90
+stop
+0.48
+eh
+Without EF law
+1.79
+stop
+1.58
+stop
+1.51
+eV
+Without EF law
+3.41
+stop
+2.33
+stop
+1.04
+which appear as streaks in the footprints of Snow (Fig-
+ure 10). The fraction with a > 10 rises from 0.0% to 5.1%
+in Snow and from 6.5% to 24.5% in Farm, with the largest
+aspect ratio reaching 528 and 378. In Mud, the fraction
+rises tenfold before the run stops, and the largest aspect ra-
+tio reaches 4936. In the shallow ruts of Moon, only a few
+kernels under the feet exceed an aspect ratio of 100. Since
+contact uses the same covariance, the distorted kernels also
+pull the contact away from the visible surface, and in Snow
+the median |d| grows from 0.03 mm to 1.31 mm. In Dune
+and Mud, the contact safety checks stop the run at 0.10 s
+and 20.3 s. Moon, Snow, and Farm complete within the
+tolerances, so there the EF law matters mainly for the ren-
+dered and contact surfaces. The degenerate fractions stay
+below the 20.8% to 54.2% of PhysGaussian [52] in Sec-
+tion 5.4, for example 5.1% against 22.2% in Snow, because
+PhysGaussian also differs in solver and material model and
+updates Σp with first-order time steps instead of evaluating
+FpΣ0,pF ⊤
+p exactly. Changing only the shape update in our
+solver, this variant isolates the effect of the EF law.
+16
+
+
+[PDF page 17]
+Table 8. Exchange time per substep (µs) on four RTX 4090 GPUs,
+excluding the time spent waiting for the slowest GPU. GPU is the
+transfer time of our GPU-initiated exchange, measured in the full
+runs of Table 5. CPU is the microbenchmark lower bound of a
+CPU-coordinated exchange with perfectly balanced GPUs.
+Moon
+Mud
+Snow
+Dune
+Farm
+GPU
+19.8
+51.8
+28.3
+13.7
+25.9
+CPU
+75
+124
+117
+106
+75
+CPU-coordinated exchange.
+With CPU coordination,
+the kernels stop at every substep so that the host can collect
+the shared grid partials Φ(c)
+i , add them up, and return the
+sums to the GPUs before the kernels are launched again.
+On K = 4 GPUs, this takes two host synchronizations
+and eight kernel launches per substep, whereas our GPU-
+initiated exchange needs one launch and one synchroniza-
+tion per batch of substeps. A complete CPU-coordinated
+solver would require restructuring the persistent kernel, so
+we measure a lower bound of its cost instead.
+A mi-
+crobenchmark runs the stop, copy, synchronize, and copy
+back cycle with the actual number of shared nodes in each
+scene, assumes perfectly balanced GPUs, and counts the
+host summation as free. To compare the same quantity on
+both sides, Table 8 sets this bound against the transfer time
+of our exchange, that is, the exchange time of Table 5 with-
+out the time spent waiting for the slowest GPU. Even at
+the lower bound, CPU coordination needs 75 to 124 µs per
+substep, 2.4 to 7.7 times the transfer time of our exchange.
+A real implementation would cost more, since it must also
+reload the kernel state after each stop and repeat the cycle
+in every contact iteration.
+B.3. Sensitivity Analysis of the Protected Region
+and Active Window Parameters
+The protected contact region of Eq. (9) and the active win-
+dow of Eq. (11) depend on three parameters. The margin R
+widens the region around the planned contact bodies, the
+horizon T sets how far ahead along the planned motion
+the region extends, and the buffer b keeps a band of ter-
+rain around the measured contact geometry inside the win-
+dow. Larger values keep more terrain fine or active, which
+helps accuracy but costs time. We examine this trade-off in
+Dune, the scene with the lowest RTF in Table 2, by scal-
+ing one parameter at a time while keeping the others at their
+default values. The default values are those used for all re-
+sults in the main text, and we refer to this configuration as
+Default. Accuracy is measured in closed loop against R,
+with Default rerun alongside the variants, so its errors differ
+slightly from Table 1. The RTF is the lowest of three runs
+on the machine of Table 2.
+In the main text, the default R is 2 cm around the planned
+footholds and 4 cm around the planned foot paths, and the
+Table 9. Sensitivity to the margin R, the horizon T, and the buffer
+b in Dune, scaling one parameter at a time. Default is the con-
+figuration used in the main text. Fine is the number of fine par-
+ticles (103). eF , eh, and eV are errors against R in closed loop
+(%), and RTF is the lowest of three runs on four RTX 4090 GPUs.
+§Doubling b moves the window past the end of the simulated ter-
+rain, so this row and Default below it are measured on the same
+segment before that point.
+Parameter
+Scale
+Fine
+eF
+eh
+eV
+RTF
+Default
+639
+2.8
+3.9
+1.6
+1.040
+R
+0.5
+395
+4.0
+4.2
+5.4
+1.203
+0.75
+504
+3.0
+4.0
+2.3
+1.066
+1.5
+977
+2.4
+3.9
+0.4
+0.927
+2
+1397
+2.7
+4.0
+0.9
+0.788
+T
+0.5
+442
+7.4
+4.5
+6.8
+1.089
+2
+639
+2.8
+4.0
+2.3
+1.046
+b
+0.5
+639
+4.6
+4.2
+1.7
+1.147
+2§
+639
+2.9
+3.9
+0.5
+0.911
+Default§
+639
+3.0
+4.0
+0.9
+1.028
+two are scaled together here. Since the particles are merged
+once before the run, T determines how much of the planned
+motion is covered at that time. In Dune, whose planned
+route lasts about 20 s, the default T already reaches the end
+of the route, so doubling T leaves the particles unchanged,
+and the small differences in that row reflect run-to-run vari-
+ation. The buffer b is scaled along the direction of travel,
+where the default window keeps about 0.1 m of terrain be-
+hind the feet and 0.2 m ahead of them.
+Table 9 shows a clear trade-off around Default. Shrink-
+ing the protected region or the window makes the run faster
+but less accurate. With half the margin R, the number of
+fine particles drops by 38% and the RTF rises to 1.203,
+but the volume error grows from 1.6% to 5.4%. Halving T
+leaves the later part of the route coarse, and the force error
+rises to 7.4%, close to the 8% tolerance. Halving b raises the
+force error to 4.6%. Enlarging the region or the window, in
+contrast, gains little accuracy but loses real time. With 1.5
+and 2 times the margin, the fine particles grow by factors
+of 1.5 and 2.2 and the force and rut errors barely change,
+while the RTF drops to 0.927 and 0.788. Doubling b moves
+the window past the end of the simulated terrain before the
+route ends, so we compare it with Default on the same seg-
+ment, where it lowers the RTF from 1.028 to 0.911 without
+a clear gain in accuracy. A margin of 0.75 times the default
+runs slightly faster with errors close to Default, so the de-
+fault leaves some safety margin. The configuration of the
+main text thus lies in the range where the simulation stays
+both accurate and real time.
+B.4. Robustness to Planning Errors
+The protected contact region C(t) of Eq. (9) is built from the
+planned geometry Bℓ(s) of the contact bodies, so it can only
+17
+
+
+[PDF page 18]
+Table 10. Robustness to planning errors in Dune, in replay against
+R. Only the planned motion that builds C(t) is perturbed, while
+the actual motion is unchanged. Offset is the mean offset of the
+planned footholds divided by the 4 cm path margin. Outside is the
+fraction of actual contacts outside C(t) (%). eF and eF,pk are the
+errors of the contact force history and of the mean peak contact
+force against R as in Table 1 (%). None is rerun alongside the
+perturbations, so its errors differ slightly from Table 1. For timing
+errors, the two values refer to a plan ahead of and behind the robot.
+Perturbation
+Size
+Offset Outside
+eF
+eF,pk
+None
+0
+0
+4.7
+2.6
+Lateral
+1 cm
+0.25
+0
+4.8
+2.2
+2 cm
+0.50
+0
+5.3
+2.0
+4 cm
+1.00
+21
+8.0
+3.5
+Local heading 2◦
+0.23
+0
+4.7
+3.0
+5◦
+0.57
+0
+4.8
+3.6
+10◦
+1.15
+7
+6.7
+1.6
+Timing
+0.1 s
+0.50
+0 / 0 4.9 / 5.1 4.0 / 2.0
+0.2 s
+1.00
+2 / 1 5.4 / 5.6 3.6 / 2.4
+0.5 s
+2.50
+4 / 0 6.6 / 5.9 5.7 / 4.3
+be as good as the plan. In practice, the robot never follows
+its plan exactly, and the main text names this dependence as
+a limitation. We therefore test how accurate the simulation
+stays when the plan is wrong. In Dune, we keep the actual
+robot motion unchanged and perturb only the planned mo-
+tion used to build C(t). The run is a replay against R in
+the sense of Section 5.1, so every perturbed run shares the
+same reference, and any error comes from contacts that land
+where the terrain was merged into coarse parents.
+We apply three kinds of planning errors. A lateral offset
+shifts the whole plan sideways. A local heading error ro-
+tates each group of planned footholds about its own center.
+A timing error makes the plan lead or lag the robot, which
+shifts it along the route by about 2 cm per 0.1 s. We mea-
+sure each perturbation by the mean offset of the planned
+footholds relative to the 4 cm margin around the planned
+foot paths, and record the fraction of actual contacts that
+fall outside C(t).
+Table 10 shows that the accuracy depends on one quan-
+tity, namely how many contacts fall outside the protected
+region. As long as the planning error stays well within the
+margin, no contact leaves C(t), and the force error stays
+within 0.6 points of the 4.7% without perturbation. Errors
+as large as the margin itself, such as a 4 cm lateral offset or
+a 10◦local heading error, put 21% and 7% of the contacts
+outside C(t), and the force error rises to 8.0% and 6.7%, still
+at or below the 8% tolerance. Timing errors are the easiest
+to absorb. Even with the plan 0.5 s ahead of or behind the
+robot, which is 2.5 times the margin, at most 4% of the con-
+tacts leave C(t) and the force error is at most 6.6%, because
+a shift along the route keeps the feet on the planned foot
+paths. Since we merge the particles once along the planned
+Table 11.
+Cross-validation with Newton in replay at the same
+10 mm resolution. ρI is the ratio of the total vertical contact im-
+pulse of EPGS-World to that of Newton, and r is the correlation
+between the two histories of the total vertical contact force. Both
+equal 1 for identical forces. eh and eV are the final rut depth and
+pressed volume errors as in Table 1, with Newton as the reference
+(%).
+Scene
+ρI
+r
+eh
+eV
+Moon
+1.072
+0.905
+3.5
+3.8
+Mud
+0.969
+0.986
+1.8
+5.1
+route, the margin should cover the expected planning error.
+Updating the plan from the measured robot pose during the
+run, as discussed in the limitations of the main text, would
+keep this error small.
+The peak contact force is even less sensitive. Its error
+eF,pk, defined as in Table 1, stays below 6% for every per-
+turbation and does not grow with the fraction of contacts
+outside C(t). For the 4 cm lateral offset, for example, it
+is 3.5% while the force error reaches 8.0%. Contacts on
+coarse parents thus change the shape of the force history
+over time, but hardly the largest load that the robot carries.
+B.5. Cross-Validation with the Newton Solver
+Section 5.1 compares EPGS-World with a reference R that
+runs in our own code, so an error shared by both would stay
+hidden. To check the simulated interaction against an in-
+dependent implementation, we rerun Moon and Mud with
+the implicit MPM solver of Newton [46] (version 1.8.0), an
+open-source GPU physics engine. Newton has its own time
+integration, particle-grid transfer, implicit solve, and colli-
+sion handling. We add our elastoplastic constitutive model
+to Newton as a material model and leave the rest of its solver
+unchanged, so both codes simulate the same material. Both
+runs use the same 10 mm grid, the same material parameters
+and initial ground state, and the same replayed robot motion
+as in Section 5.1. Newton advances with a time step of 1 ms,
+while our explicit solver uses the substep h of Table 5.
+We compare the vertical contact forces on the feet and
+wheels over the whole route.
+The impulse ratio ρI di-
+vides the total vertical impulse of our run by that of New-
+ton and measures the overall force level. The correlation
+r between the two force histories, sampled every 40 ms,
+measures whether the forces rise and fall at the same mo-
+ments. Table 11 shows close agreement. The total impulse
+differs by 7.2% in Moon and 3.1% in Mud, and r is 0.905
+and 0.986. The final rut depth errors are 3.5% and 1.8%,
+and the pressed volume errors 3.8% and 5.1%. Figure 11
+compares the final ruts in Mud. Within 0.1 m of the wheel
+tracks, the two height maps differ by only 2.2 mm on aver-
+age, and the deepest rut reaches 57.4 mm in EPGS-World
+and 58.1 mm in Newton at the same place in the curve.
+The largest local differences also lie in this curve, where the
+18
+
+
+[PDF page 19]
+(a)
+(b)
+(c)
+−60
+−40
+−20
+0
+20
+40
+−10 −5
+0
+5
+10
+EPGS-World
+Newton
+Difference
+(d)
+−57.4 mm
+(e)
+−58.1 mm
+(f)
+0.5 m
+MAE 2.2 mm
+r = 0.945
+|Δ| > 10 mm: 3.8%
+Surface height change Δh (mm)
+ΔhEPGS −ΔhNewton (mm)
+Figure 11. Final ground in Mud at the end of the route. (a) EPGS-
+World rendered with 3DGS. (b) Newton rendered as particles. (d)
+and (e) Top views of the surface height change ∆h, with dashed
+boxes at the deepest rut. (c) and (f) Difference between the two.
+In (f), statistics cover the ground within 0.1 m of the wheel tracks,
+MAE is the mean absolute difference, r is the correlation between
+the two height maps, and the last value is the fraction of points that
+differ by more than 10 mm.
+ruts of EPGS-World are slightly deeper and their side ridges
+slightly higher. Since the two codes share only the material
+model, the initial state, and the robot motion, this agree-
+ment shows that the forces and imprints of EPGS-World
+follow from the continuum model and not from details of
+our implementation. An independent open-source physics
+engine thus reproduces the contact forces and permanent
+ruts of EPGS-World, which supports the physical fidelity of
+our simulation.
+C. Qualitative Results of Robot Interaction
+with Elastoplastic Environments
+Figure 12 shows the interaction of the robots with the elasto-
+plastic environment in the five scenes of the main text: a
+Unitree G1 humanoid on lunar regolith, a Scout wheeled
+rover on soft mud, a Unitree B2 quadruped on snow, a Uni-
+tree Go2 quadruped on a sand dune, and a Husky wheeled
+robot on farmland soil. Each row shows four instants of
+the route, from the start to the end of the robot motion. As
+the robot advances, the footprints and ruts it leaves behind
+accumulate and remain in the rendered Gaussians.
+19
+
+
+[PDF page 20]
+t = 0.0 s
+t = 6.0 s
+t = 10.0 s
+t = 14.0 s
+t = 0.0 s
+t = 9.2 s
+t = 15.2 s
+t = 23.4 s
+t = 0.0 s
+t = 9.6 s
+t = 17.6 s
+t = 26.2 s
+t = 0.0 s
+t = 7.5 s
+t = 12.0 s
+t = 18.7 s
+t = 0.0 s
+t = 3.4 s
+t = 6.9 s
+t = 10.3 s
+Moon
+Mud
+Snow
+Dune
+Farm
+Time
+Figure 12. Robot interaction with the elastoplastic environment in the five scenes, rendered with 3DGS. Each row shows four frames from
+the start to the end of the robot motion, and t is measured from the start of the motion. In Moon, the inset magnifies the dashed region that
+the G1 walks over.
+20

@@ -1,0 +1,3572 @@
+
+[PDF page 1]
+CHORD: Rollout-Free Off-Policy Replay of the Denoising Chain
+for Sample-Efficient Diffusion-Policy Reinforcement Learning
+Kuanyen Liu1
+Ren-jyun Huang2
+Chong-Yan Chen1
+Ning-Han Liu3
+1University of Illinois Urbana-Champaign
+2National Yang Ming Chiao Tung University
+3National Pingtung University of Science and Technology
+Collect fresh rollouts
+few environments → noisy 
+gradients
+environment
+zK
+z0
+Inner denoising chain
+Short FIFO of recent chains
+fixed
+H = 4
+t−3
+R, log(πbeh,k)
+t−2
+R, log(πbeh,k)
+t−1
+R, log(πbeh,k)
+t
+R, log(πbeh,k)
+zK
+noise
+z0
+action
+Baseline refresh
+Â = R − Vnow(s)
+birth-time target stays fixed
+πθ
+KL
+EMPIRICAL UPDATE-KL
+KL > τ
+stop further
+passes
+KL-gated replay
+PPO over cached chains
+OBSERVED GATE BEHAVIOR
+PROXY BELOW THRESHOLD
+τ
+scheduled passes continue
+PROXY CROSSES THRESHOLD
+τ
+later passes are skipped
+fixed depth · gate adapts executed passes
+Figure 1: CHORD overview. Fresh chains enter a FIFO and are replayed with stored behavior log-probabilities and current-critic re-
+baselining. With H=4, an empirical KL gate continues passes below τ and skips later passes after a crossing, so the update budget adapts
+without extra interaction.
+Abstract
+Diffusion Policy Policy Optimization (DPPO) treats the denoising
+chain as an inner MDP, but its on-policy updates discard every
+chain after one iteration. This is costly when environment inter-
+action is scarce: on robomimic TRANSPORT with 10 parallel envi-
+ronments, DPPO collapses to 0.05 success. We introduce CHORD
+(Chain-Held Off-policy Replay for DPPO), which retains the last
+H iterations of denoising-chain transitions, uses stored per-step log-
+probabilities as the behavior policy, re-baselines their advantages
+with the current critic, and stops updates at a KL threshold. CHORD
+adds no environment interaction or denoising-rollout value estima-
+tion. With one fixed configuration across four domains, it reaches
+0.52 success on TRANSPORT, improves both scarce SQUARE cells,
+and raises mean Kitchen-COMPLETE performance at the scarcest
+budget from 2.02 to 4.00 of 4 subtasks; all three scarce robomimic
+cells replicate on pre-registered fresh seeds. The remaining com-
+pleted comparisons show no statistically resolved difference, includ-
+ing dense locomotion. For an ideal importance-weighted estimator,
+the MSE bound has a roughly 1/H variance term and an (H −1)2
+squared-staleness term; its large-H stationary approximation gives
+H⋆∝(Nδ)−1/3 in batch size N and policy drift δ. This ordering is
+qualitatively supported by depth ablations and diagnostics. CHORD
+costs 1.24× DPPO wall-clock on TRANSPORT while using identical
+environment data.
+1
+Introduction
+Diffusion policies capture multimodal continuous actions by
+denoising a random action trajectory conditioned on observa-
+tions (Chi et al., 2023). DPPO (Ren et al., 2025) fine-tunes
+such policies with reinforcement learning (RL): it views the
+reverse denoising process as an inner Markov decision pro-
+cess (MDP) and applies PPO (Schulman et al., 2017) to each
+chain transition. This turns a strong imitation policy into a
+reward-optimized policy without replacing its expressive ac-
+tion distribution.
+DPPO is nevertheless strictly on-policy.
+Each iteration
+collects fresh environment rollouts, performs several PPO
+epochs, and discards all resulting denoising chains.
+That
+waste becomes damaging in the scarce regime: few par-
+allel environments and sparse, long-horizon tasks.
+With
+only n=10 environments, the public DPPO recipe finishes
+robomimic TRANSPORT at 0.05 success despite starting from
+a pretrained policy. More simulation can help, but real-robot
+fine-tuning cannot provide it cheaply.
+Off-policy diffusion RL commonly introduces a learned
+action value. DIPO, IDQL, and related methods optimize a
+diffusion actor against Q (Yang et al., 2023; Hansen-Estruch
+et al., 2023; Wang, Hunt, and Zhou, 2023); OGPO estimates
+values through groups of parallel denoising rollouts and a
+critic ensemble (Patil et al., 2026). We ask whether the chains
+that DPPO already generated can be reused without more sim-
+ulation or rollout-based value estimation.
+CHORD shows they can (Fig. 1). It keeps a FIFO buffer
+of recent chains and optimizes their union at every itera-
+tion. Two inexpensive corrections make reuse practical. First,
+stored behavior log-probabilities define PPO ratios without
+reconstructing an old policy. Second, a stored return target is
+re-baselined with the current critic in one forward pass. Be-
+cause stale chains are useful only while the policy remains
+nearby, a single KL threshold ends update passes when drift
+1
+arXiv:2612.02746v1  [cs.LG]  1 Dec 2026
+
+
+[PDF page 2]
+is high. The fixed setting H=4, τ=0.003 is used unchanged
+in all reported domains.
+Our contributions are:
+• A rollout-free replay mechanism for DPPO that adds no
+environment interaction and costs 1.24× DPPO wall-
+clock on the timed task.
+• A bias–variance account of chain replay. For an ideal
+exact importance-sampling (IS) estimator, staleness bias
+grows linearly with age and a large-H stationary approx-
+imation gives H⋆∝(Nδ)−1/3. A KL early stop adapts
+the update budget to the observed drift regime.
+• Evaluation on robomimic, D3IL, Franka Kitchen, and
+Gym locomotion. CHORD yields large point-estimate
+gains in sparse-reward scarce cells, including 0.05 →
+0.52 on TRANSPORT and 2.02→4.00 on scarce Kitchen,
+while dense locomotion supplies a boundary case with
+no resolved advantage.
+2
+Related Work
+Generative-policy RL.
+Diffusion and flow policies draw
+on DDPM, DDIM, score SDEs, flow matching, and recti-
+fied flow (Ho, Jain, and Abbeel, 2020; Song, Meng, and Er-
+mon, 2021; Song et al., 2021; Lipman et al., 2023; Liu, Gong,
+and Liu, 2023). Diffuser and Decision Diffuser generate tra-
+jectories or return-conditioned actions (Janner et al., 2022;
+Ajay et al., 2023). DPPO is our direct ancestor; DDPO ap-
+plies a related policy-gradient view to images (Black et al.,
+2024). Value-based approaches include Diffusion-QL, IDQL,
+Q-score matching, DIPO, and Diffusion-DICE (Wang, Hunt,
+and Zhou, 2023; Hansen-Estruch et al., 2023; Psenka et al.,
+2024; Yang et al., 2023; Mao et al., 2024); DACER adds
+entropy-regulated online actor-critic training (Wang et al.,
+2024), while FQL and FlowRL study flow policies (Park, Li,
+and Levine, 2025; Lyu et al., 2025).
+Fine-tuning pretrained policies.
+Offline policy learn-
+ing addresses distribution shift through BCQ, CQL, IQL,
+TD3+BC, and EDAC (Fujimoto, Meger, and Precup, 2019;
+Kumar et al., 2020; Kostrikov, Nair, and Levine, 2022; Fu-
+jimoto and Gu, 2021; An et al., 2021); AWAC connects of-
+fline data to online fine-tuning (Nair et al., 2020).
+DSRL
+searches a frozen policy’s initial-noise space, EXPO learns
+residual edits, and Q-chunking applies TD learning to ac-
+tion chunks (Wagenmaker et al., 2025; Dong et al., 2025; Li,
+Zhou, and Levine, 2025). OGPO full-fine-tunes with replay
+and rollout-based group values (Patil et al., 2026). ReinFlow,
+D2PPO, πRL, and NCDPO alter the parameterization, loss,
+or credit estimator but remain on-policy (Zhang et al., 2025;
+Zou et al., 2026; Chen et al., 2025; Yang et al., 2025). Concur-
+rent work uses replay for diffusion RLHF (Zhu, Shrivastava,
+and Mukhopadhyay, 2026); unlike that reward-model setting,
+CHORD reuses control chains to update the full policy.
+Off-policy correction and PPO sample reuse.
+Prioritized
+replay changes which stored transitions are revisited (Schaul
+et al., 2016); TD3, SAC, REDQ, and RLPD illustrate replay-
+based actor-critic learning (Fujimoto, van Hoof, and Meger,
+2018; Haarnoja et al., 2018; Chen et al., 2021; Ball et al.,
+2023). Retrace, ACER, and V-trace correct return or actor–
+learner mismatch (Munos et al., 2016; Wang et al., 2017;
+Espeholt et al., 2018); ReF-ER constrains policies near re-
+played behavior (Novati and Koumoutsakos, 2019), while
+hindsight replay relabels sparse goals (Andrychowicz et al.,
+2017). Closest to CHORD, AMBER reuses PPO batches;
+GePPO, PTR-PPO, partial-trajectory reuse, and convergence
+analyses characterize reuse and its bias–variance tradeoff
+(Han and Sung, 2017; Queeney, Paschalidis, and Cassandras,
+2021; Liang et al., 2021; Zheng and Xie, 2022; Zheng, Xie,
+and Feng, 2021). CHORD instead replays denoising chains:
+the unit of replay is a full chain carrying per-step behavior
+log-probabilities.
+Two differences are concrete.
+AMBER
+keeps the advantages computed at collection time, whereas
+CHORD re-baselines them with the current critic, which the
+ablation shows is worth 0.10 success. And where the conver-
+gence analyses give rate-order conditions on reuse, we min-
+imize the estimator MSE explicitly to obtain a depth rule,
+H⋆∝(Nδ)−1/3, that we then test.
+3
+Method
+DPPO background.
+At observation s, a diffusion policy
+draws zK ∼N(0, I) and generates an action a = z0 through
+zK →zK−1 →· · · →z0, with zk−1 ∼N(µθ(zk, s, k), σ2
+k).
+DPPO treats each denoising step as an inner-MDP action, at-
+taches the environment advantage to the chain using gener-
+alized advantage estimation (Schulman et al., 2016), and ap-
+plies PPO to log πθ(zk−1 | zk, s). We retain DPPO’s archi-
+tecture, clipped surrogate, dimension-normalized chain ratio,
+advantage clipping, and optimization settings; only the update
+data and staleness handling change.
+Chain-held replay.
+At iteration t, CHORD stores each
+sample
+e = (s, z0:K, R, Vbirth, Abirth, {ℓbeh,k}K
+k=1, tbirth)
+in a FIFO buffer B of the latest H iterations. Here R is the
+fixed birth-time GAE-λ target and ℓbeh,k = log πbeh(zk−1 |
+zk, s). Each PPO update trains on D = St
+j=t−H+1 Bj, so the
+policy sees up to H times as many already-collected chain
+transitions.
+Current-critic re-baselining.
+An advantage centered on
+an old critic becomes noisy as the value function changes.
+CHORD replaces its recomputable baseline component by
+Areplay =
+ R −Vϕ,now(s)
+
+λt−tbirth,
+(1)
+2
+
+
+[PDF page 3]
+Algorithm 1 CHORD update at iteration t
+1: Collect n fresh chains with DPPO.
+2: Store
+(s, z0:K, R, Vbirth, Abirth, ℓbeh, t)
+in
+depth-H
+FIFO buffer B.
+3: D ←St
+j=t−H+1 Bj.
+4: for PPO epoch = 1, 2, . . . do
+5:
+for minibatch in D do
+6:
+A ←R −Vϕ,now(s)
+7:
+er ←exp(log πθ −ℓbeh)
+8:
+Update θ, ϕ with DPPO’s clipped loss.
+9:
+end for
+10:
+if measured k3-KL > τ then break
+11: end for
+using one critic evaluation and λ=1 in all main runs. This
+does not refresh the stored GAE target’s residual policy de-
+pendence; drift control limits that uncorrected component.
+Removing re-baselining reduces scarce TRANSPORT success
+by 0.10 (Table 3).
+Stored behavior ratios.
+For a replayed transition, PPO’s
+old log-probability is exactly the value stored when the sam-
+ple was born.
+As in DPPO, the implemented ratio is the
+geometric-mean (dimension-normalized) ratio
+er = exp
+ log πθ −log πbeh
+
+,
+(2)
+followed by DPPO’s hard log-probability clamp and PPO
+clipping. At age zero, this is exactly DPPO’s update. No
+old network or behavior-policy approximation is needed.
+An adaptive update budget.
+Naively replaying H slices
+also permits more optimizer steps per environment step,
+which can overshoot on a rapidly changing policy. After ev-
+ery PPO pass, CHORD measures the implementation’s k3 KL
+statistic and stops when it exceeds τ=0.003. The pass that
+crosses the threshold is retained. On low-drift TRANSPORT,
+this condition never binds; on high-drift D3IL, it cuts the ex-
+ecuted update budget to 0.2–0.5 near unstable iterations. The
+statistic is an empirical, dimension-normalized proxy; it does
+not bound the full-chain worst-state KL. Its role is related
+to classical trust-region policy optimization and monotonic-
+improvement analyses (Kakade and Langford, 2002; Schul-
+man et al., 2015; Achiam et al., 2017), though the guarantees
+there do not carry over.
+4
+Why Replay Helps and When It
+Fails
+Scope of claims.
+Three classes of statement recur below,
+and we tag them (P)/(M)/(H) instead of repeating the caveats
+at each use.
+(P) Proven: theorems about the ideal exact-
+IS estimator (3) under the stated idealizations (exact stored-
+behavior ratio, no clipping, Monte-Carlo return targets, and
+equal-variance independent slices where noted); they give no
+guarantees for the implemented code. (M) Measured: instru-
+mented diagnostics of the implementation (Figs. 3 and 4),
+which are single-seed descriptive probes without cross-seed
+uncertainty.
+(H) Hypothesized: variance reduction as the
+leading mechanism hypothesis; the replay/trust-region facto-
+rial attributes the gain to replay, but controls separating vari-
+ance reduction from data diversity, regularization, and opti-
+mization effects remain open.
+We formalize the central tradeoff for an ideal estimator. Let
+iteration t−a provide N i.i.d. samples from state distribution
+dt−a and policy πt−a. At iteration t, consider its exact-IS
+gradient estimate
+bgt,a = 1
+N
+X
+(s,c,R)∈Dt−a
+w(s, c)∇log πt(c | s) [R−b(s)], (3)
+where c denotes a complete chain and w = πt(c | s)/πt−a(c |
+s). Let gt be the current on-policy gradient.
+Assumption 1 (Drift and regularity) For every adjacent
+policy in the buffer and every state, KL(πj+1(· | s)∥πj(· |
+s)) ≤δ. Rewards, advantages, and scores are bounded.
+The ideal analysis assumes bounded score-weighted im-
+portance terms.
+CHORD’s Gaussian implementation in-
+stead uses DPPO’s normalized ratio and hard log-probability
+clamp, so the analysis here is class (P).
+Lemma 1 (Age-linear staleness bias) For a constant κ de-
+termined by the reward, advantage, score, and discount
+bounds,
+∥E[bgt,a] −gt∥≤κa
+p
+δ/2.
+The result follows by telescoping adjacent policies, apply-
+ing Pinsker’s inequality, and bounding both state-distribution
+and return shift. Thus the oldest slice is not intrinsically in-
+valid; its error is age multiplied by the rate at which the policy
+moves. Proofs and constants are in the supplementary.
+Proposition 1 (Bias–variance
+tradeoff)
+Let
+bgH
+=
+H−1 PH−1
+a=0 bgt,a.
+Conditional on the realized policy se-
+quence, assume slices are independent and each sample has
+variance σ2
+a. Then
+MSE(bgH) ≤
+1
+H2
+H−1
+X
+a=0
+σ2
+a
+N + κ2δ
+8 (H −1)2.
+For approximately equal slice variances, the large-H approx-
+imation to the stationary point gives H⋆∝(Nδ)−1/3.
+The proposition predicts (P1) deeper replay on low-drift tasks
+but a small H⋆on high-drift tasks, and (P2) diminishing ben-
+efit as N grows because replay can remove at most the on-
+policy variance σ2/N.
+3
+
+
+[PDF page 4]
+Proposition 2 (Current-critic re-baselining) For the exact-
+IS estimator in Eq. (3), every measurable state-only baseline
+b(s) gives the same expectation. Its excess variance over the
+per-state optimum b⋆is
+Var(b) −Var(b⋆) = 1
+N Es
+
+ρ(s)(b(s) −b⋆(s))2
+,
+where ρ(s) = Ec[w2∥∇log πt(c | s)∥2 | s] ≥0. Thus re-
+placing Vbirth by Vϕ,now reduces variance whenever critic
+drift dominates the current critic’s error relative to b⋆.
+The expectation is unchanged because exact action IS restores
+Ec∼πt[∇log πt] = 0. The variance conclusion is conditional,
+since b⋆is unknown; the 0.10 end-to-end ablation is its em-
+pirical support. Dimension normalization also prevents ex-
+act cancellation in the implemented estimator, and the sup-
+plementary bounds that leakage.
+Lemma 2 (Gap induced by PPO clipping) Let A be
+bounded by Amax, the score norm by G, and
+C = {w > 1 + ϵ, A > 0} ∪{w < 1 −ϵ, A < 0}
+be the improving-direction clip set. The gradient of PPO’s
+pessimistic surrogate equals the unclipped gradient outside
+C and is zero on C; hence
+∥E[bgPPO
+t,a
+] −E[bgt,a]∥≤GAmaxE[w1C]
+≤GAmax
+ E|w −clip(w)|
++ (1 + ϵ) Pr(C)
+
+.
+On the implemented normalized-ratio scale, clipping is rare
+on TRANSPORT (clip mass at most 0.002) and becomes sub-
+stantial for stale D3IL samples (0.16–0.18 at age three).
+These measurements diagnose CHORD’s clipping behavior,
+but do not bound the separate normalization gap to exact
+chain IS.
+The same decomposition gives a one-update performance
+statement. For slice weights qa ≥0, P
+a qa = 1, define the
+ideal replay surrogate
+LH(θ) =
+H−1
+X
+a=0
+qa Edt−a,πt−a
+ πθ(c | s)
+πt−a(c | s)Aπt(s, c)
+
+.
+Combining the performance-difference lemma with Lemma 1
+yields
+J(πθ) −J(πt) ≥(1 −γ)−1LH(θ) −1
+2CπKLmax(πθ∥πt)
+−Cs
+X
+a
+qaa
+p
+δ/2 −εA −εclip,
+(4)
+where Cπ = 4γAmax/(1 −γ)2, Cs = 2γAmax/(1 −γ)2,
+and the final terms are the advantage-estimation and clipping
+gaps. Equation (4) says that the replay surrogate pays sep-
+arately for the candidate policy shift, the age-weighted stal-
+eness of its data, and standard estimator errors. It bounds a
+single ideal surrogate update, not the full SGD loop or the
+implemented normalized estimator.
+Result
+Analysis object
+Implementation gap / evi-
+dence
+Lemma 1
+exact chain IS; MC target;
+all-state KL
+normalized/clipped
+ratio;
+stored GAE; per-age drift
+measured
+Prop. 1
+independent, near-equal-
+variance slices
+age variances measured flat;
+independence remains ideal-
+ized
+Prop. 2
+exact-IS baseline cancel-
+lation
+normalized-ratio
+leakage
+bounded; 0.10 ablation
+KL early stop
+adjacent-policy
+worst-
+state KL
+mixed-age
+minibatch
+k3
+proxy;
+no
+conversion
+claimed
+Table 1: Theory–implementation bridge. Proofs describe an ideal
+estimator; code-level claims are explicitly measured or bounded.
+Predictions and their limits.
+The monitored drift proxy is
+about 6×10−5 on TRANSPORT, 50× below τ, versus 1.4×10−3
+on capped D3IL and roughly 10−2 without the cap. This or-
+dering is consistent with a longer useful replay horizon on
+TRANSPORT than on D3IL. It is not a numerical validation
+of the cubic law: the tasks differ in N, chain dimension, and
+unknown constants, and the dimension-normalized KL is not
+chain-KL-comparable across tasks. We therefore use P1 only
+as an ordering test and P2 only as a within-task scarcity test.
+Kitchen and locomotion were added after these predictions
+and the configuration were frozen; Kitchen was direction-
+ally consistent with the low-drift sparse pattern, while scarce
+dense HOPPER showed no resolved gain. Thus environment
+count alone is an incomplete proxy for N; reward informa-
+tiveness is one plausible additional factor.
+Further consequences.
+The supplementary proves a chain-
+KL decomposition, Gaussian log-ratio law, and small-drift
+bias–variance asymmetry. Its water-filling age-weight pro-
+gram shows that uniform weights (λ=1) are bound-optimal
+at low drift and within 8.2% of its optimum in measured
+regimes, which is why we tune depth instead of adding an-
+other decay schedule. These results retain the main proposi-
+tions’ idealized exact-IS scope.
+Scope.
+They analyze a complete chain with exact IS, no
+PPO clipping, and a Monte-Carlo target; CHORD uses the
+normalized ratio in Eq. (2), clipping, and a stored GAE target.
+The supplementary characterizes normalization and ideal-
+ratio clipping and reports implementation-scale diagnostics,
+but the frozen part of GAE staleness remains unobserved, and
+the KL gate measures a minibatch average rather than the as-
+sumption’s all-state chain KL. Final-policy claims below are
+therefore empirical, and the cubic depth law is tested qualita-
+tively, not as a calibrated prediction.
+4
+
+
+[PDF page 5]
+5
+Experiments
+Setup.
+We build on the official DPPO implementation and
+checkpoints. The domains are robomimic (Mandlekar et al.,
+2021) (four sparse-reward manipulation tasks), D3IL AVOID-
+ING (Jia et al., 2024) (three obstacle-avoidance modes),
+Franka Kitchen (0–4 staged sparse-reward subtasks), and
+Gym locomotion (dense episode return). The same CHORD
+configuration (H=4, τ=0.003, re-baselining on) is used
+throughout without per-task tuning. Unless marked, results
+use three seeds; the three headline robomimic cells use five
+matched seeds. We report mean±population standard devi-
+ation of the final evaluation window. Five-seed extensions
+were launched after seeing the three-seed results and are ex-
+ploratory; all per-seed values, paired tests, protocol details,
+and the frozen confirmatory protocol appear in the supple-
+mentary.
+Statistical convention.
+Both methods use the same seed
+IDs, so we treat the paired differences as primary. For the
+three tested five-seed cells, we use one-sided exact sign tests
+and Holm correction across cells.
+All fifteen exploratory
+paired differences are positive (per-cell p=1/32; Holm 0.094,
+not familywise significant). A pre-registered replication on
+fresh seeds has since replicated all three cells (Pre-registered
+replication, below). Unpaired Mann–Whitney tests are sen-
+sitivity checks only. Three-seed domain extensions are de-
+scriptive and support “no statistically resolved difference,”
+not equivalence. The same language applies to the negative
+locomotion point estimates.
+D3IL and scarce TRANSPORT and SQUARE run 100 fine-
+tuning iterations; LIFT, CAN, and SQUARE at n=10 run 80
+and TRANSPORT at n=25 runs 60. Robomimic evaluates ev-
+ery ten iterations, and the final window always averages a
+run’s last three evaluations, with one rollout across the task’s
+n parallel environments per evaluation. The frozen pretrained
+TRANSPORT checkpoint scores 0.17, so both DPPO’s 0.047
+and the Q-based zeros are fine-tuning collapses rather than
+weak initialization. Runs use one GB10 GPU; Hydra config-
+urations, evaluation series, and code accompany the supple-
+ment.
+Sparse-reward scarce regimes.
+On TRANSPORT at n=10,
+CHORD reaches 0.523 while DPPO reaches 0.047 and both
+Q-based baselines reach zero (Table 2). All five matched-
+seed CHORD–DPPO differences are positive (mean differ-
+ence +0.477, exploratory 95% CI [0.35, 0.60]). The Q-based
+baselines are not straw men: they reach 0.96–0.98 on LIFT
+and DIPO reaches 0.58 on CAN. They fall off the difficulty
+cliff earlier than on-policy DPPO, which is the point: in this
+regime the fix is not to add a Q-critic but to reuse the on-
+policy chains already collected. The gain shrinks to +0.234
+at n=25, consistent with P2. The pattern is not task-specific:
+reducing SQUARE from n=10 to 5 and 3 lowers DPPO from
+0.639 to 0.513 and 0.383, whereas CHORD retains 0.657 and
+0.561; again all five paired differences in each scarce cell are
+positive.
+Pre-registered replication.
+Those three cells were re-run
+on fresh seeds 47–54 under a protocol frozen before the new
+runs started: eight pairs per cell, 48 runs, with a count-
+based paired sign test as the primary statistic. All three repli-
+cated.
+TRANSPORT n=10: 8/8 pairs positive, p=0.0039
+(Holm 0.012), paired mean +0.418, 95% CI [+0.32, +0.51].
+SQUARE n=5:
+8/8, p=0.0039 (Holm 0.012), +0.148
+[+0.10, +0.20]. SQUARE n=3: 7/8, p=0.035 (Holm 0.035),
++0.177 [+0.07, +0.29]. The protocol and the per-seed series
+of all 48 runs are in the supplement.
+Kitchen was added after the theory and configuration were
+fixed. From its low-drift probe we expected no degradation at
+n=40 and a wider gap in the scarce COMPLETE cell. Re-
+sults are directionally consistent with that protocol:
+COM-
+PLETE has identical ceiling means at n=40, PARTIAL’s mean
+rises from 3.03 to 3.66, and scarce COMPLETE’s from 2.02
+to 4.00. This adds a third domain with the same qualitative
+point-estimate pattern.
+Two additional checks suggest that the failure is not pe-
+culiar to the three table baselines. DPPO’s replay-weighted-
+regression baseline DAWR falls from the pretrained 0.17 to
+0.000 on TRANSPORT (three seeds), and DSRL’s initial-noise-
+space SAC (Wagenmaker et al., 2025) ends at 0.00 in a same-
+protocol single-seed run. On scarce Kitchen-COMPLETE, the
+authors’ released ReinFlow checkpoint starts stronger than
+ours (3.7/4) but fine-tuning finishes at 0.54 ± 0.77; CHORD
+reaches 4.00 ± 0.00. ReinFlow uses a different flow policy
+and checkpoint, so this is evidence about the scarce on-policy
+failure mode rather than a like-for-like ranking.
+Which baselines we ran, and which we did not.
+The table
+compares against DPPO, our direct ancestor, and the two Q-
+based diffusion-RL methods with public implementations that
+run in the same harness (DIPO, IDQL); DAWR, DSRL, and
+ReinFlow extend that set above. We do not report OGPO ac-
+curacy. Its value estimate comes from parallel denoising roll-
+outs, the cost CHORD is built to avoid, and at matched task,
+hardware, and steps it needs 185 ms per transition against
+CHORD’s 8.6 ms, which puts a multi-seed sweep out of
+reach on a single GPU; we report that measured cost instead.
+NCDPO had no public implementation at submission time.
+Where replay has no resolved advantage.
+At n=10,
+CHORD and DPPO have no statistically resolved difference
+on the three easy robomimic tasks or any D3IL mode; this is
+not an equivalence claim. Within the resolution of three seeds,
+dense-locomotion performance is broadly similar, although
+CHORD’s point estimates are somewhat lower. The scarce
+HOPPER n=8 cell in Table 2 is also unresolved (2586 ± 148
+versus 2600 ± 23). These data establish neither equivalence
+nor a locomotion degradation; they mark a boundary where
+the large sparse-manipulation gains do not clearly transfer.
+5
+
+
+[PDF page 6]
+Task (regime)
+DPPO
+DIPO
+IDQL
+CHORD (ours)
+robomimic
+n=10
+LIFT
+0.967 ± 0.018
+0.961 ± 0.032
+0.975 ± 0.007
+0.983 ± 0.007
+CAN
+0.958 ± 0.012
+0.581 ± 0.055
+0.164 ± 0.049
+0.958 ± 0.012
+SQUARE
+0.639 ± 0.020
+0.183 ± 0.024
+0.189 ± 0.004
+0.639 ± 0.037
+TRANSPORT
+0.047 ± 0.051
+0.000 ± 0.000
+0.000 ± 0.000
+0.523 ± 0.089
+scarce
+regime
+TRANSPORT n=25
+0.327 ± 0.083
+0.002 ± 0.002
+0.003 ± 0.003
+0.561 ± 0.021
+SQUARE n=5
+0.513 ± 0.056
+0.278 ± 0.082
+0.100 ± 0.041
+0.657 ± 0.073
+SQUARE n=3
+0.383 ± 0.090
+0.278 ± 0.060
+0.056 ± 0.000
+0.561 ± 0.057
+D3IL
+(0–100)
+AVOID m1
+94.8 ± 2.9
+30.6 ± 5.0
+8.0 ± 3.2
+97.9 ± 4.0
+AVOID m2
+87.8 ± 2.2
+39.1 ± 2.7
+14.5 ± 7.1
+93.8 ± 6.2
+AVOID m3
+93.2 ± 3.1
+37.8 ± 12.9
+40.5 ± 4.5
+91.1 ± 1.6
+Kitchen
+(0–4)
+COMPLETE
+4.00 ± 0.00
+0.67 ± 0.47
+0.00 ± 0.00
+4.00 ± 0.00
+MIXED
+3.32 ± 0.48
+0.00 ± 0.00
+0.01 ± 0.01
+3.33 ± 0.48
+PARTIAL
+3.03 ± 0.03
+0.33 ± 0.47
+0.18 ± 0.06
+3.66 ± 0.48
+COMPLETE n=10
+2.02 ± 0.03
+0.67 ± 0.47
+0.00 ± 0.00
+4.00 ± 0.00
+locomotion
+(return)
+HOPPER
+2923 ± 102
+2599 ± 72
+3037 ± 39
+2738 ± 175
+WALKER2D
+3699 ± 180
+2944 ± 141
+4144 ± 94
+3519 ± 41
+HALFCHEETAH
+5008 ± 25
+4916 ± 129
+4684 ± 39
+4836 ± 36
+HOPPER n=8
+2586 ± 148
+2775 ± 74
+2957 ± 95
+2600 ± 23
+Table 2: Main results. Mean±population std; five seeds for TRANSPORT n=10 and SQUARE n=5, 3, three elsewhere. Units are success rate
+(robomimic), reward (D3IL, 0–100), completed subtasks (Kitchen, 0–4), and return (locomotion). Bold is a descriptive effect-size highlight,
+not an inference claim. Outside robomimic, DIPO/IDQL use domain-adapted actor configurations with unchanged algorithm hyperparameters.
+Protocols, paired inference, and adaptation details are in the supplement.
+Depth, correction, and update-budget ablations.
+Table 3
+tests the components on low-drift TRANSPORT and the depth
+limit on high-drift D3IL. On TRANSPORT, the point estimate
+rises through H=4, while H=8 is not resolved from it at three
+seeds. On D3IL, H=8 collapses even with the trust region.
+This is qualitatively consistent with P1: the useful replay hori-
+zon is longer when drift is low. Removing re-baselining low-
+ers the mean by 0.10. Matching CHORD’s total optimizer
+steps to DPPO retains most of the point-estimate gain (0.411),
+so extra steps alone do not account for the full gap; variance
+reduction remains a mechanism hypothesis because this con-
+trol does not separate it from replay diversity or regulariza-
+tion. A completed 2×2 replay/trust-region factorial in the
+supplementary identifies replay as the active factor in the low-
+drift comparison; on D3IL, removing the trust region is unsta-
+ble, which is why the same fixed configuration uses both com-
+ponents. Specifically, the four TRANSPORT means are 0.047,
+0.045, 0.528, and 0.523 for H1-off, H1-on, H4-off, and H4-
+on. The replay main effect is +0.48 and positive on every
+matched seed; the trust-region main effect and interaction are
+both −0.003. Their 90% intervals lie within the pre-specified
+±0.10 negligible-effect band. Thus the trust region is inert
+where drift is low, while Table 3’s D3IL controls show why it
+is needed under high drift. Within replay itself, however, the
+factorial cannot separate variance reduction from diversity or
+regularization.
+Task
+Configuration
+Final
+TRANSPORT
+CHORD H=2
+0.308 ± 0.058
+CHORD H=4 (default)
+0.544 ± 0.109
+CHORD H=8
+0.569 ± 0.008
+no re-baseline
+0.439 ± 0.102
+matched update budget
+0.411 ± 0.090
+D3IL m1
+H=4, trust region
+97.9 ± 4.0
+H=4, no trust region
+84.4 ± 13.8
+H=8, trust region
+4.6 ± 6.5
+Table 3: Ablations (three seeds). On TRANSPORT, H=4 and H=8
+are unresolved; on D3IL, H=8 collapses. Re-baselining and update-
+budget controls have positive mean gaps.
+6
+Anatomy of Chain Replay
+The end-to-end results summarize where CHORD has posi-
+tive and unresolved outcomes; we next inspect the two terms
+in Proposition 1. These probes instrument the implemented
+estimator, not the ideal one, and use a single seed, so we read
+them as descriptive mechanism evidence; they do not estimate
+final-policy uncertainty.
+Gradient variance at a fixed policy.
+On scarce TRANS-
+PORT, adding recent slices increases the number of chains
+available for each gradient estimate. At a fixed policy, mea-
+sured minibatch gradient variance falls approximately in-
+versely with batch size, and the signal-to-noise ratio rises
+(Fig. 3). This single-seed probe isolates sampling variability
+6
+
+
+[PDF page 7]
+Transport
+Square
+0.0
+0.2
+0.4
+0.6
+0.8
+Success difference (CHORD − DPPO)
+Square · 3
+Square · 5
+Transport · 10
+Paired gains on fresh seeds
+Figure 2: Replication in scarce manipulation tasks. Left: simulator reset states for the two robomimic tasks. Right: each dot is the CHORD
+minus DPPO final-window success difference for one matched seed (47–54). Dark ticks mark paired means. Row labels give the number of
+parallel environments.
+Figure 3: The variance channel, measured. Measured policy-
+gradient variance vs. the effective sample size induced by replay
+depth H. Concatenating H iterations of chains lowers gradient vari-
+ance along the ∝1/N trend (dashed). DPPO is H=1; CHORD’s
+default is H=4. Single-seed instrumented probe on TRANSPORT
+n=10: minibatch policy-gradient variance at fixed policy per depth;
+descriptive, no cross-seed uncertainty.
+at that checkpoint. The final-policy comparison also includes
+the effects of replay diversity and optimization.
+Per-age validity.
+Figure 4 opens the replay buffer by age.
+The absolute log ratio is approximately age-linear, consistent
+with Lemma 1’s telescoping structure, but the slopes differ
+by an order of magnitude: at age three they are 0.004 on
+HOPPER, 0.007 on TRANSPORT, 0.008 on Kitchen, and 0.046
+on D3IL. On D3IL, birth and re-baselined credits reach cor-
+relation 0.27 and sign agreement 0.45 by age seven, where
+H=8 collapses.
+The two advantage estimates share their
+frozen GAE target, so their disagreement measures the base-
+line change. The downstream target error is unmeasured.
+Importance-weight variance is not the dominant pattern
+in these diagnostics.
+On CHORD’s dimension-normalized
+scale, the measured second moment E[er2] never exceeds
+1.014, including D3IL H=8; per-age gradient variance never
+exceeds that of the fresh slice. In contrast, the squared devia-
+tion between replayed and fresh gradients grows with depth
+on D3IL. Together with Fig. 9, this supports a variance-
+down/staleness-up account: measured sampling variance falls
+as slices are added, while high drift eventually changes their
+gradient direction. Because the fresh gradient is itself noisy,
+the deviation is a trend diagnostic rather than a calibrated bias
+estimate.
+Environment
+sample
+efficiency.
+Replotting
+training
+against interaction rather than iterations makes the practi-
+cal effect explicit (Fig. 5). CHORD with ten environments
+reaches 0.53 within 2.9 million transitions. DPPO with 25 en-
+vironments consumes 4.0 million transitions yet reaches only
+0.37; DPPO with ten remains at the floor. In this compari-
+son, replay substitutes optimization over existing chains for
+additional simulation. Across sparse tasks (Fig. 6), the gain
+narrows monotonically with the data budget, as predicted
+qualitatively by the σ2/N ceiling on removable estimator
+variance. Dense locomotion warns against interpreting envi-
+ronment count alone as N: informative dense rewards may
+already reduce on-policy estimator variance.
+High-drift failure controls.
+On naive D3IL, KL crosses τ
+before permanent collapse; capped CHORD recovers. Re-
+moving the cap at H=4 yields 84.4 ± 13.8 versus 97.9 ± 4.0,
+while H=8 overwhelms the cap and collapses to 4.6 ± 6.5.
+These controls suggest that stopping limits update aggressive-
+ness but not staleness; hence the default H=4.
+7
+
+
+[PDF page 8]
+Figure 4: Drift, not age per se, sets the shelf life of a replayed chain: per-age anatomy of the buffer across four domains. x-axes:
+buffer age a (policy updates since collection, as in Table 8). Left: off-policyness of stored chains, E| log πθ/πbeh|, linear in age in every
+domain, matching the linear-in-age growth Lemma 3 assumes, but with slopes spanning an order of magnitude (HOPPER 0.004 < TRANSPORT
+0.007 < KITCHEN 0.008 ≪D3IL 0.046 at update-age 3). Middle: the target disagreement between the two available approximations of the
+stored credit, corr(Abirth, Arebaselined); neither is ground truth, and both share the frozen return target R, so this panel tracks the baseline-drift
+component of staleness only (monotone on D3IL, noisier and non-monotone in the low-drift domains). On D3IL it decays to 0.27 by age
+7, the proximate correlate of the H=8 collapse (the two credit estimates decorrelate: sign agreement 0.45 at age 7). Right: the critic drift
+|Vnow −Vbirth| that re-baselining corrects with one forward pass. Error bars: standard error over the pooled per-minibatch diagnostics of single-
+seed instrumented probes (no cross-seed uncertainty).
+Figure 5: Sample efficiency in environment steps. Success vs.
+total environment transitions on TRANSPORT (3 seeds, mean±std).
+CHORD at n=10 surpasses DPPO at n=25 while consuming 28%
+fewer transitions; DPPO at n=10 never leaves the floor.
+Figure 7 shows when the gate acts. After buffer warm-
+up, all passes execute on TRANSPORT. During unstable D3IL
+iterations, only 20–50% of the planned budget executes. The
+gate can shorten an update even when old chains remain in
+the buffer.
+Computation.
+CHORD adds no environment steps or
+value-estimation rollouts and takes 1.24× DPPO wall-
+clock on TRANSPORT.
+With task, hardware, and steps
+matched, rollout-based OGPO costs 185 ms/transition versus
+CHORD’s 8.6 ms because it samples 32 trajectories and trains
+ten critics; differing policies make this a compute-only com-
+Figure 6: The win scales with data scarcity (P2, observed qual-
+itatively). Final paired CHORD−DPPO success gap vs. the per-
+iteration data budget n, per task (error bars: SD, ddof 1, of the
+per-seed paired differences; the two methods share seed IDs). The
+gap is largest at the smallest budgets, shrinks monotonically as data
+grows, and is zero on saturated tasks, qualitatively consistent with
+the scarcity prediction (P2); this is not a quantitative test of the
+gradient-MSE cap of Proposition 3.
+parison.
+Limitations.
+CHORD’s strongest evidence is in sparse ma-
+nipulation; dense locomotion shows no resolved benefit.
+Five-seed extensions are outcome-aware (the pre-registered
+replication has since replicated all three cells). The probe
+cannot separate variance reduction from diversity or regular-
+ization; H=4 is not always optimal, and empirical KL cannot
+8
+
+
+[PDF page 9]
+Figure 7: The trust region adaptively sets the update budget. (a) Fraction of the full update budget executed per iteration; the shaded region
+is the buffer warm-up, where the buffer holds fewer than H slices. After warm-up, the trust region never binds on TRANSPORT (fraction 1.0, so
+CHORD gets the full replay benefit) and cuts the budget to 0.2–0.5 at the unstable D3IL iterations. (b) The per-minibatch KL the trust region
+reads: TRANSPORT concentrates 50× below τ; D3IL rides at τ. Both traces are the implemented, dimension-normalized statistic, the quantity
+the algorithm thresholds; absolute levels are not chain-KL-commensurate across tasks with different M (Remark 5). A single threshold covers
+both regimes without tuning.
+certify worst-state drift.
+7
+Conclusion
+CHORD reuses denoising chains without extra interaction.
+It yields large mean gains in scarce sparse-manipulation
+cells; locomotion remains unresolved. Diagnostics support
+a variance–staleness tradeoff; mechanism isolation and KL
+calibration are open questions.
+References
+Achiam, J.; Held, D.; Tamar, A.; and Abbeel, P. 2017. Con-
+strained Policy Optimization. In International Conference
+on Machine Learning (ICML).
+Ajay, A.; Du, Y.; Gupta, A.; Tenenbaum, J. B.; Jaakkola,
+T. S.; and Agrawal, P. 2023.
+Is Conditional Generative
+Modeling All You Need for Decision-Making?
+In Inter-
+national Conference on Learning Representations (ICLR).
+ArXiv:2211.15657.
+An, G.; Moon, S.; Kim, J.-H.; and Song, H. O. 2021.
+Uncertainty-Based Offline Reinforcement Learning with
+Diversified Q-Ensemble. In Advances in Neural Informa-
+tion Processing Systems (NeurIPS).
+Andrychowicz, M.; Wolski, F.; Ray, A.; Schneider, J.; Fong,
+R.; Welinder, P.; McGrew, B.; Tobin, J.; Abbeel, P.;
+and Zaremba, W. 2017.
+Hindsight Experience Replay.
+In Advances in Neural Information Processing Systems
+(NeurIPS). ArXiv:1707.01495.
+Ball, P. J.; Smith, L.; Kostrikov, I.; and Levine, S. 2023. Effi-
+cient Online Reinforcement Learning with Offline Data. In
+International Conference on Machine Learning (ICML).
+Black, K.; Janner, M.; Du, Y.; Kostrikov, I.; and Levine,
+S. 2024. Training Diffusion Models with Reinforcement
+Learning. In International Conference on Learning Repre-
+sentations (ICLR).
+Chen, K.; Liu, Z.; Zhang, T.; Guo, Z.; Xu, S.; Lin, H.;
+Zang, H.; Li, X.; Zhang, Q.; Yu, Z.; Fan, G.; Huang, T.;
+Wang, Y.; and Yu, C. 2025. πRL: Online RL Fine-tuning
+for Flow-based Vision-Language-Action Models.
+arXiv
+preprint arXiv:2510.25889.
+Chen, X.; Wang, C.; Zhou, Z.; and Ross, K. 2021. Random-
+ized Ensembled Double Q-Learning: Learning Fast With-
+out a Model. In International Conference on Learning Rep-
+resentations (ICLR). ArXiv:2101.05982.
+Chi, C.; Feng, S.; Du, Y.; Xu, Z.; Cousineau, E.; Burchfiel,
+B.; and Song, S. 2023. Diffusion Policy: Visuomotor Pol-
+icy Learning via Action Diffusion. Robotics: Science and
+Systems (RSS).
+Dong, P.; Li, Q.; Sadigh, D.; and Finn, C. 2025.
+EXPO:
+Stable Reinforcement Learning with Expressive Policies.
+arXiv preprint arXiv:2507.07986.
+Espeholt, L.; Soyer, H.; Munos, R.; Simonyan, K.; Mnih,
+V.; Ward, T.; Doron, Y.; Firoiu, V.; Harley, T.; Dun-
+ning, I.; Legg, S.; and Kavukcuoglu, K. 2018. IMPALA:
+Scalable Distributed Deep-RL with Importance Weighted
+Actor-Learner Architectures. In International Conference
+on Machine Learning (ICML), 1407–1416.
+Fujimoto, S.; and Gu, S. S. 2021. A Minimalist Approach
+to Offline Reinforcement Learning. In Advances in Neural
+Information Processing Systems (NeurIPS).
+Fujimoto, S.; Meger, D.; and Precup, D. 2019. Off-Policy
+Deep Reinforcement Learning without Exploration.
+In
+9
+
+
+[PDF page 10]
+International Conference on Machine Learning (ICML),
+2052–2062.
+Fujimoto, S.; van Hoof, H.; and Meger, D. 2018. Addressing
+Function Approximation Error in Actor-Critic Methods. In
+International Conference on Machine Learning (ICML),
+1587–1596.
+Haarnoja, T.; Zhou, A.; Abbeel, P.; and Levine, S. 2018. Soft
+Actor-Critic: Off-Policy Maximum Entropy Deep Rein-
+forcement Learning with a Stochastic Actor. In Interna-
+tional Conference on Machine Learning (ICML).
+Han, S.; and Sung, Y. 2017. AMBER: Adaptive Multi-Batch
+Experience Replay for Continuous Action Control. arXiv
+preprint arXiv:1710.04423.
+Hansen-Estruch, P.; Kostrikov, I.; Janner, M.; Kuba, J. G.; and
+Levine, S. 2023. IDQL: Implicit Q-Learning as an Actor-
+Critic Method with Diffusion Policies.
+arXiv preprint
+arXiv:2304.10573.
+Ho, J.; Jain, A.; and Abbeel, P. 2020. Denoising Diffusion
+Probabilistic Models. In Advances in Neural Information
+Processing Systems (NeurIPS).
+Janner, M.; Du, Y.; Tenenbaum, J.; and Levine, S. 2022.
+Planning with Diffusion for Flexible Behavior Synthesis.
+In International Conference on Machine Learning (ICML),
+9902–9915.
+Jia, X.; Blessing, D.; Jiang, X.; Reuss, M.; Donat, A.; Li-
+outikov, R.; and Neumann, G. 2024. Towards Diverse Be-
+haviors: A Benchmark for Imitation Learning with Human
+Demonstrations. In International Conference on Learning
+Representations (ICLR).
+Kakade, S.; and Langford, J. 2002. Approximately Optimal
+Approximate Reinforcement Learning.
+In International
+Conference on Machine Learning (ICML).
+Kostrikov, I.; Nair, A.; and Levine, S. 2022. Offline Rein-
+forcement Learning with Implicit Q-Learning.
+In Inter-
+national Conference on Learning Representations (ICLR).
+ArXiv:2110.06169.
+Kumar, A.; Zhou, A.; Tucker, G.; and Levine, S. 2020.
+Conservative Q-Learning for Offline Reinforcement Learn-
+ing. In Advances in Neural Information Processing Systems
+(NeurIPS). ArXiv:2006.04779.
+Li, Q.; Zhou, Z.; and Levine, S. 2025. Reinforcement Learn-
+ing with Action Chunking. In Advances in Neural Informa-
+tion Processing Systems (NeurIPS). ArXiv:2507.07969.
+Liang, X.; Ma, Y.; Feng, Y.; and Liu, Z. 2021. PTR-PPO:
+Proximal Policy Optimization with Prioritized Trajectory
+Replay. arXiv preprint arXiv:2112.03798.
+Lipman, Y.; Chen, R. T. Q.; Ben-Hamu, H.; Nickel, M.; and
+Le, M. 2023.
+Flow Matching for Generative Modeling.
+In International Conference on Learning Representations
+(ICLR). ArXiv:2210.02747.
+Liu, X.; Gong, C.; and Liu, Q. 2023.
+Flow Straight and
+Fast: Learning to Generate and Transfer Data with Rec-
+tified Flow. In International Conference on Learning Rep-
+resentations (ICLR). ArXiv:2209.03003.
+Lyu, L.; Li, Y.; Luo, Y.; Sun, F.; Kong, T.; Xu, J.; and Ma, X.
+2025. Flow-Based Policy for Online Reinforcement Learn-
+ing. In Advances in Neural Information Processing Systems
+(NeurIPS). ArXiv:2506.12811.
+Mandlekar, A.; Xu, D.; Wong, J.; Nasiriany, S.; Wang, C.;
+Kulkarni, R.; Fei-Fei, L.; Savarese, S.; Zhu, Y.; and Mart´ın-
+Mart´ın, R. 2021. What Matters in Learning from Offline
+Human Demonstrations for Robot Manipulation. In Con-
+ference on Robot Learning (CoRL).
+Mao, L.; Xu, H.; Zhan, X.; Zhang, W.; and Zhang, A. 2024.
+Diffusion-DICE: In-Sample Diffusion Guidance for Of-
+fline Reinforcement Learning. In Advances in Neural In-
+formation Processing Systems (NeurIPS).
+Munos, R.; Stepleton, T.; Harutyunyan, A.; and Bellemare,
+M. G. 2016. Safe and Efficient Off-Policy Reinforcement
+Learning. In Advances in Neural Information Processing
+Systems (NeurIPS). ArXiv:1606.02647.
+Nair, A.; Gupta, A.; Dalal, M.; and Levine, S. 2020. AWAC:
+Accelerating Online Reinforcement Learning with Offline
+Datasets. arXiv preprint arXiv:2006.09359.
+Novati, G.; and Koumoutsakos, P. 2019. Remember and For-
+get for Experience Replay. In International Conference on
+Machine Learning (ICML), 4851–4860.
+Park, S.; Li, Q.; and Levine, S. 2025.
+Flow Q-Learning.
+In International Conference on Machine Learning (ICML).
+ArXiv:2502.02538.
+Patil, S.; Nakamoto, M.; Agarwal, M.; Saxena, S.; Zhang, J.;
+Anantharaman, G.; Winston, C.; Pan, C.; Chen, D.; Huang,
+N.-C.; Temel, Z.; Kroemer, O.; Levine, S.; Gupta, A.; Dai,
+H.; Shah, P.; and Simchowitz, M. 2026. OGPO: Sample
+Efficient Full-Finetuning of Generative Control Policies.
+arXiv preprint arXiv:2605.03065.
+Psenka, M.; Escontrela, A.; Abbeel, P.; and Ma, Y. 2024.
+Learning a Diffusion Model Policy from Rewards via Q-
+Score Matching. In International Conference on Machine
+Learning (ICML).
+Queeney, J.; Paschalidis, I. C.; and Cassandras, C. G. 2021.
+Generalized Proximal Policy Optimization with Sample
+Reuse. In Advances in Neural Information Processing Sys-
+tems (NeurIPS).
+10
+
+
+[PDF page 11]
+Ren, A. Z.; Lidard, J.; Ankile, L. L.; Simeonov, A.; Agrawal,
+P.; Majumdar, A.; Burchfiel, B.; Dai, H.; and Simchowitz,
+M. 2025. Diffusion Policy Policy Optimization. In Inter-
+national Conference on Learning Representations (ICLR).
+ArXiv:2409.00588.
+Schaul, T.; Quan, J.; Antonoglou, I.; and Silver, D. 2016.
+Prioritized Experience Replay. In International Conference
+on Learning Representations (ICLR). ArXiv:1511.05952.
+Schulman, J.; Levine, S.; Abbeel, P.; Jordan, M.; and Moritz,
+P. 2015. Trust Region Policy Optimization. In Interna-
+tional Conference on Machine Learning (ICML).
+Schulman, J.; Moritz, P.; Levine, S.; Jordan, M.; and Abbeel,
+P. 2016.
+High-Dimensional Continuous Control Using
+Generalized Advantage Estimation. International Confer-
+ence on Learning Representations (ICLR).
+Schulman, J.; Wolski, F.; Dhariwal, P.; Radford, A.; and
+Klimov, O. 2017.
+Proximal Policy Optimization Algo-
+rithms. arXiv preprint arXiv:1707.06347.
+Song, J.; Meng, C.; and Ermon, S. 2021. Denoising Diffusion
+Implicit Models. In International Conference on Learning
+Representations (ICLR). ArXiv:2010.02502.
+Song, Y.; Sohl-Dickstein, J.; Kingma, D. P.; Kumar, A.; Er-
+mon, S.; and Poole, B. 2021.
+Score-Based Generative
+Modeling through Stochastic Differential Equations. Inter-
+national Conference on Learning Representations (ICLR).
+Wagenmaker, A.; Nakamoto, M.; Zhang, Y.; Park, S.;
+Yagoub, W.; Nagabandi, A.; Gupta, A.; and Levine, S.
+2025. Steering Your Diffusion Policy with Latent Space
+Reinforcement Learning. In Conference on Robot Learn-
+ing (CoRL). ArXiv:2506.15799.
+Wang, Y.; Wang, L.; Jiang, Y.; Zou, W.; Liu, T.; Song,
+X.; Wang, W.; Xiao, L.; Wu, J.; Duan, J.; and Li,
+S. E. 2024. Diffusion Actor-Critic with Entropy Regula-
+tor. In Advances in Neural Information Processing Systems
+(NeurIPS).
+Wang, Z.; Bapst, V.; Heess, N.; Mnih, V.; Munos, R.;
+Kavukcuoglu, K.; and de Freitas, N. 2017.
+Sample Ef-
+ficient Actor-Critic with Experience Replay. In Interna-
+tional Conference on Learning Representations (ICLR).
+ArXiv:1611.01224.
+Wang, Z.; Hunt, J. J.; and Zhou, M. 2023. Diffusion Policies
+as an Expressive Policy Class for Offline Reinforcement
+Learning. In International Conference on Learning Repre-
+sentations (ICLR).
+Yang, L.; Huang, Z.; Lei, F.; Zhong, Y.; Yang, Y.; Fang, C.;
+Wen, S.; Zhou, B.; and Lin, Z. 2023. Policy Represen-
+tation via Diffusion Probability Model for Reinforcement
+Learning. arXiv preprint arXiv:2305.13122.
+Yang, N.; Gao, J.; Gao, F.; Wu, Y.; and Yu, C. 2025. Fine-
+tuning Diffusion Policies with Backpropagation Through
+Diffusion Timesteps. arXiv preprint arXiv:2505.10482.
+Zhang, T.; Yu, C.; Su, S.; and Wang, Y. 2025. ReinFlow:
+Fine-tuning Flow Matching Policy with Online Reinforce-
+ment Learning. In Advances in Neural Information Pro-
+cessing Systems (NeurIPS). ArXiv:2505.22094.
+Zheng, H.; and Xie, W. 2022. Variance Reduction based Par-
+tial Trajectory Reuse to Accelerate Policy Gradient Opti-
+mization. arXiv preprint arXiv:2205.02976.
+Zheng, H.; Xie, W.; and Feng, M. B. 2021. On the Conver-
+gence of Experience Replay in Policy Optimization: Char-
+acterizing Bias, Variance, and Finite-Time Convergence.
+arXiv preprint arXiv:2110.08902.
+Zhu, E.; Shrivastava, A.; and Mukhopadhyay, S. 2026. Se-
+lective Timestep Weighting and Advantage-Based Replay
+for Sample-Efficient Diffusion RLHF.
+arXiv preprint
+arXiv:2607.07693.
+Zou, G.; Li, W.; Wu, H.; Qian, Y.; Wang, Y.; and Wang, H.
+2026. D2PPO: Diffusion Policy Policy Optimization with
+Dispersive Loss. Proceedings of the AAAI Conference on
+Artificial Intelligence, 40: 18891–18899.
+11
+
+
+[PDF page 12]
+Technical supplement
+A
+Background: DPPO
+A diffusion policy generates an action chunk a = z0 by
+denoising from Gaussian noise zK through a learned re-
+verse chain zK →zK−1 →· · · →z0, each step zk−1 ∼
+N(µθ(zk, s, k), σ2
+k) conditioned on the observation s. DPPO
+treats each denoising step as an action in an inner MDP:
+the environment return R is assigned to the terminal z0, a
+critic Vϕ(s) is trained with GAE to produce an advantage A,
+and PPO is applied to the per-step transition log-probabilities
+log πθ(zk−1 | zk, s). Each iteration collects n×T environ-
+ment steps with n parallel environments, runs a few PPO
+epochs over the freshly collected chains, and discards them.
+The clipped objective uses an exponentially interpolated per-
+denoising-step clip schedule and clips advantages by quan-
+tiles. We build directly on the official DPPO implementation
+and change the data an update sees and two staleness correc-
+tions applied to it (re-baselined advantages and a KL early
+stop).
+B
+Method: CHORD
+B.1
+Chain-held off-policy replay
+CHORD maintains a FIFO buffer B of the last H iterations.
+When iteration t collects chains, it stores for every sample the
+tuple
+e =
+ s, z0:K, R, Vbirth, Abirth,
+{log πbeh(zk−1 | zk, s)}k, tbirth
+
+,
+i.e., the observation, full denoising chain, Monte-Carlo re-
+turn, the critic value and advantage at collection time, the
+per-chain-step behavior log-probabilities, and the birth iter-
+ation. The update then runs PPO over St
+t′=t−H+1 Bt′, which
+is H× as many chain transitions as on-policy DPPO, with two
+corrections for staleness.
+Re-baselined advantage.
+Because the critic Vϕ improves
+over iterations, a stored Abirth computed against an old base-
+line becomes stale: it is centered on an outdated value esti-
+mate, which inflates variance (Proposition 4) and degrades the
+clipped update’s credit; the measured birth-vs-re-baselined
+sign agreement decays with age (Fig. 4). CHORD recom-
+putes the baseline with the current critic in a single forward
+pass:
+Astale =
+ R −Vϕ,now(s)
+
+· λ t−tbirth,
+(5)
+where the stored target R is fixed at collection time and λ is
+an optional age-decay (λ=1 throughout unless stated); in the
+implementation R is the birth-time GAE-λ target, Appendix
+scoping note (iii). This corrects the baseline component of ad-
+vantage staleness, namely the component that is recomputable
+without any rollouts; that is the difference from rollout-based
+Q estimation. Fig. 4 tracks only this recomputable baseline-
+drift component; the stored target’s frozen residual staleness
+(Appendix scoping note (iii)) is a separate component, uncor-
+rected and unobserved.
+Stored behavior ratio.
+For each replayed chain, the stored
+per-step behavior log-probabilities serve as PPO’s “old” log-
+probabilities: the behavior policy is never re-approximated
+or re-evaluated for replayed data.
+The ratio itself is
+DPPO’s dimension-normalized (geometric-mean) form ˜r =
+exp
+ log πθ −log πbeh
+
+, inherited unchanged from on-policy
+DPPO (Remark 5); it reduces to DPPO’s own ratio at age 0.
+The hard log-probability clamp bounds the raw ratio, and the
+PPO clip removes the active improving-direction contribution
+from the surrogate as usual (Lemma 4).
+Why advantage reuse is valid.
+Empirically, R −Vnow(s)
+remains a useful advantage estimate under the moderate mea-
+sured drift of our runs; we have no ground-truth calibration of
+this estimate, and the end-to-end ablation (Table 6) is its sup-
+port. Only the baseline component is recomputable in a single
+critic pass, and Eq. 5 corrects it; the stored target’s residual
+staleness is uncorrected and controlled only through the drift
+itself (Appendix scoping note (iii)). This one-pass correction
+is what lets CHORD avoid OGPO’s per-sample rollout Q-
+estimation.
+B.2
+The drift-dependent bias–variance trade-
+off
+Replay trades variance for bias. Concatenating H iterations
+multiplies the effective batch by H, reducing policy-gradient
+variance ∝1/N (Fig. 3). The bias is the off-policyness of
+stored chains, which grows with the policy drift accumulated
+since collection, summarized by the per-iteration KL δ be-
+tween successive policies. We formalize this in the next sec-
+tion (bias ∝age ×
+√
+δ, optimal depth H⋆∝(Nδ)−1/3); the
+qualitative picture:
+• Low drift (sparse reward, tiny per-iteration KL): bias is
+negligible, variance reduction dominates, so H⋆is large.
+• High drift (dense/shaped reward, large per-iteration
+KL): stale chains point in stale directions, so H⋆is
+small; large H overshoots.
+The Experiments section reports both regimes.
+B.3
+An adaptive KL trust region
+Naively replaying H iterations with unchanged PPO epochs
+performs H× more gradient steps per env-step.
+On fast-
+improving (high-drift) tasks this over-optimizes past the op-
+timum and can collapse the policy. A fixed matched bud-
+get, which scales epochs down by H, equalizes gradient steps
+12
+
+
+[PDF page 13]
+Algorithm 2 CHORD update (one iteration t)
+1: Collect n chains; store tuples e (obs, chain, R, Vbirth,
+Abirth, behavior log-probs, t) into FIFO buffer B (depth
+H).
+2: D ←St
+t′=t−H+1 Bt′
+3: for PPO epoch = 1, 2, . . . do
+4:
+for minibatch in D do
+5:
+Astale ←(R −Vϕ(s)) λt−tbirth {one critic pass}
+6:
+ratio r ←exp(log πθ −log πbeh)
+7:
+PPO clipped loss with Astale, r; update θ, ϕ
+8:
+end for
+9:
+if measured KL > τ then break {trust region}
+10: end for
+and, consistent with the variance-reduction hypothesis, al-
+ready retains most of the scarce-regime win (0.075 →0.41 on
+TRANSPORT, 3-seed cells), but leaves headroom. We instead
+cap each iteration’s update by a KL trust region: PPO passes
+stop once the measured policy KL exceeds τ (τ=0.003). This
+budget adapts on its own: on low-drift tasks the per-iteration
+KL stays far below τ, so the trust region never triggers and
+CHORD gets the full replay benefit; on high-drift tasks it
+engages after one or two passes and damps the update so it
+does not overshoot. The result is a single fixed configuration
+(H=4, τ=0.003, re-baseline on) that transfers across regimes
+with no per-task tuning and no detected degradation in any
+completed cell. An explicit reward-trend detector we tried
+was worse, because it loosened exactly when the policy was
+declining; the KL trust region is therefore the empirically ef-
+fective adaptive component among those we tried.
+C
+Theoretical Analysis
+We formalize when and why chain replay helps. The analy-
+sis treats a single iteration’s gradient estimator, conditional on
+the realized policy sequence (standard in RL theory; the feed-
+back of updates onto drift is what the trust region controls
+empirically). Its role is to motivate and predict, not to vali-
+date the implemented code: the theorems concern the ideal
+exact-IS estimator (6), and the implemented update differs
+from it in three declared ways, namely dimension normaliza-
+tion (Appendix scoping note (iv), Lemma 7), PPO clipping
+(Lemma 4), and the birth-time GAE target (Appendix scop-
+ing note (iii)). We bound each gap where provable and mea-
+sure it where not (Table 8). All proofs are in the Technical
+Appendix.
+Scope of claims.
+Three claim classes recur below; we tag
+statements (P)/(M)/(H) rather than restating the caveats at
+each use. (P) Proven: theorems about the ideal exact-IS esti-
+mator (6) under the stated idealizations (exact stored-behavior
+ratio, no clipping, Monte-Carlo return targets; equal-variance,
+independent slices where noted); they provide no guarantees
+for the implemented code. (M) Measured: instrumented diag-
+nostics of the implementation (Table 8; Figs. 9, 3, 4): single-
+seed probes, descriptive, no cross-seed uncertainty. (H) Hy-
+pothesized: variance reduction as the leading mechanism hy-
+pothesis; the completed replay/trust-region factorial attributes
+the gain to replay (see Ablations), but controls separating
+variance reduction from data diversity, regularization, and op-
+timization effects remain open. Readers who want only the
+guarantees can read the informal statements and Table 4; the
+formal statements bind only under their stated idealizations.
+Setup.
+Let πt denote the policy after iteration t and dt
+its (discounted) state-visitation distribution.
+Iteration t−a
+contributed a slice Dt−a of N i.i.d. samples (s, a, R) with
+s ∼dt−a, a ∼πt−a(· | s), and R the Monte-Carlo return,
+E[R | s, a] = Qπt−a(s, a). CHORD’s update at iteration t
+averages the (importance-weighted) policy gradient over the
+H most recent slices; for analysis we consider the exact-IS
+form of the estimator on slice a,
+ˆgt,a =
+1
+N
+X
+(s,a,R)∈Dt−a
+w(s, a) ∇θ log πt(a | s)
+ R −b(s)
+
+,
+(6)
+with w = πt(a | s)/πt−a(a | s) the stored-behavior ra-
+tio (computable exactly in CHORD because per-chain-step
+behavior log-probabilities are stored) and b(s) a baseline.
+The on-policy target is gt = Es∼dt,a∼πt[∇θ log πt Aπt(s, a)].
+Write Dmax
+T V (π, π′) = sups TV
+ π(·|s), π′(·|s)
+
+. The analy-
+sis idealizes the implementation in four declared ways (chain-
+as-one-action; no clipping; Monte-Carlo returns instead of
+the birth-time GAE target; exact instead of dimension-
+normalized ratios). Table 4 maps each result to its idealiza-
+tions and to where each gap is bounded or measured; the scop-
+ing notes (i)–(iv) at the start of the Technical Appendix state
+the four notes precisely. No theorem in this paper is a guar-
+antee about the implemented update; implemented-estimator
+claims are measured (class M).
+Assumption 2 (Bounded
+per-iteration
+drift)
+KL
+ πj+1(·|s) ∥πj(·|s)
+
+≤δ for all s and all j in the re-
+play window. The KL trust region targets this condition but
+does not verify it: the statistic it thresholds at τ is an un-
+calibrated empirical proxy for δ, related to it only through
+four unclosed gaps. (0) Aggregation: the implemented k3
+statistic is a mixed-age, per-transition average of dimension-
+normalized per-step divergences (per-step KL/M 2 to lead-
+ing order, Remark 5); converting it to this assumption’s
+full-chain, adjacent-policy, all-state δ would require closing
+a step-summation factor, the age mixture, and an endpoint-
+versus-adjacent gap, and we claim no such conversion. (1)
+The minibatch KL-estimator error. (2) One overshoot step
+(the pass that first exceeds τ is kept). (3) The gap between
+minibatch-average and sups KL. Our results are therefore
+stated conditional on the drift event, with the measured per-
+iteration statistic reported as the empirical proxy. That statis-
+tic concentrates at 6 × 10−5 on TRANSPORT and 1.4 × 10−3
+on D3IL, both below τ = 3 × 10−3; these and all cross-
+task drift comparisons in this paper are on the implemented
+13
+
+
+[PDF page 14]
+scale, the scale the algorithm thresholds, since chain-scale
+conversions carry task-dependent factors M 2.
+Assumption 3 (Regularity) Rewards are bounded, |r| ≤
+Rmax; scores are bounded, ∥∇θ log πt∥≤G; advantages
+are bounded, |Aπ| ≤Amax; importance ratios are bounded,
+w ≤
+¯w (enforced in practice by the hard log-probability
+clamps; the PPO clip bounds only the improving-direction
+weight, Lemma 4).
+Lemma 3 (Staleness bias grows linearly in age) Under As-
+sumptions 2–3, with b(s) arbitrary,
+
+
+E[ˆgt,a] −gt
+
+
+ ≤κ a
+p
+δ/2,
+κ := 2G
+γAmax
+1 −γ + 2γRmax
+(1 −γ)2
+
+.
+The two contributions are (i) the state-distribution shift
+dt−a →dt and (ii) the return staleness Qπt−a →Qπt; both
+are O(a
+√
+δ) by a telescoping total-variation argument and
+Pinsker’s inequality.
+Informally: for the idealized estimator, replayed data mis-
+leads by at most (buffer age) ×√per-iteration drift; staleness
+bias is linear in age.
+Proposition 3 (Bias–variance tradeoff and optimal depth)
+Let ˆgH =
+1
+H
+PH−1
+a=0 ˆgt,a with per-sample variance σ2
+a on the
+age-a slice and slices independent given the policy sequence,
+an additional idealization, since conditioning on the realized
+sequence does not by itself imply cross-slice independence.
+Then
+MSE(ˆgH) ≤
+1
+H2
+H−1
+X
+a=0
+σ2
+a
+N
++ κ2δ
+8 (H −1)2.
+If σa ≈σ (age-independent variance), the bound becomes
+σ2
+NH + κ2δ
+8 (H −1)2 and, treating H as continuous, is mini-
+mized at
+H⋆≈max
+n
+1,
+
+4σ2
+Nκ2δ
+1/3o
+∝
+(Nδ)−1/3.
+Whether σa ≈σ holds is a measurable question, and we
+measure it rather than assume it (class M). The importance-
+weighting channel is negligible in our runs: the implemen-
+tation’s (dimension-normalized) ratios give E[ ˜w2] ≤1.014
+even in the worst case across all tasks and ages (D3IL, H=8,
+age 7, the regime that collapses), and Lemma 6 converts this
+to the per-coordinate drift scale (Remark 5). The measured
+per-age gradient variance, the quantity that actually enters
+Proposition 3, never exceeds the fresh slice’s (Fig. 9b). We
+therefore use the cubic H⋆as an empirically supported ap-
+proximation rather than a theorem. Likewise N counts envi-
+ronment steps, and within-slice trajectory correlation deflates
+the effective N; if that factor is common across ages, which is
+plausible but unverified, it rescales σ2 without changing the
+H⋆shape (Fig. 3 measures the realized trend). In all regimes
+we run, including the ones where replay fails, the failure trav-
+els through the bias channel, not the importance-weighting
+variance channel (Corollary 2 proves this asymmetry for the
+IS channel).
+Informally: for the idealized estimator, replaying H slices
+cuts noise like 1/H while squared staleness bias grows like
+(H−1)2; the best depth shrinks as drift or data grows.
+Proposition 3 makes two falsifiable predictions. (P1) The
+drift flips the optimal depth: on low-drift tasks (δ →0)
+H⋆is large and deeper replay is predicted to keep helping;
+on high-drift tasks H⋆→1 and deep replay hurts. This is
+exactly the observed flip: TRANSPORT (δ ≈6 × 10−5) im-
+proves through H=8 (H=8 ties H=4 within noise), while
+D3IL (δ ≈1.4 × 10−3 capped, ∼10−2 uncapped) collapses
+at H=8.
+The cubic law predicts H⋆falls with δ at fixed
+(σ, κ, N). Across tasks those constants are not matched (N
+alone differs by 16×, 10×400 vs. 10×25 chunks per itera-
+tion, and enters at the same −1/3 power as δ), so we claim
+only the ordering, which is what the data shows: H⋆≥8
+on TRANSPORT vs. H⋆∈[2, 4] on D3IL (naive H=4 al-
+ready unstable). We report this as a consistency check rather
+than a quantitative validation, since the observed optima are
+coarse. The check reads δ on the implemented (dimension-
+normalized) scale, the scale the trust region thresholds and
+the one that empirically sorts all four domains (Fig. 4); we
+make no chain-scale cross-task claim. Indeed, applying only
+the M 2 dimension correction would invert the cross-task or-
+dering (1122 · 6×10−5 ≈0.75 vs. 82 · 1.4×10−3 ≈0.09),
+so the sorting power of the raw statistic is an empirical reg-
+ularity of the implemented update, not a validation of the
+chain-scale law (Remark 5).
+(P2) The win is a scarce-
+regime phenomenon: the maximal benefit of replay over on-
+policy (H=1) is bounded by the variance it can remove; under
+Proposition 3’s equal-variance, independent-slice approxima-
+tion,
+MSE(ˆg1) −MSE(ˆgH) ≤σ2
+N
+
+1 −1
+H
+
+≤σ2
+N ,
+which shrinks as data grows. This is qualitatively consis-
+tent with the observed gap narrowing from +0.48 (n=10) to
++0.23 (n=25), and H⋆∝N −1/3. Beyond the two tasks
+the theory was developed on, we pre-registered P1- and P2-
+style predictions for two further domains (Franka Kitchen and
+Gym locomotion) from short drift probes alone, before the
+full runs; the Experiments section reports the outcomes.
+Proposition 4 (Re-baselining is unbiased and variance-
+optimal) For any measurable baseline b(s), the estimator (6)
+has the same expectation (the baseline term vanishes even
+on stale slices, because the exact action-IS weight restores
+Ea∼πt[∇log πt] = 0). Among baselines, the excess variance
+of b over the per-state optimum b⋆(s) is
+Var(b) −Var(b⋆) = 1
+N Es
+
+ρ(s)
+ b(s) −b⋆(s)
+2
+,
+with ρ(s) = Ea[w2∥∇log πt∥2 | s] ≥0 (where ρ(s) > 0
+the per-state optimum is unique; where ρ(s) = 0 the baseline
+14
+
+
+[PDF page 15]
+does not affect the variance and b⋆may be set arbitrarily),
+and b⋆≈V πt when the score norm is uncorrelated with the
+return. Replacing the stale Vbirth (an old estimate of V πt−a)
+with Vϕ,now (the current estimate of V πt) therefore reduces
+variance when the critic drift dominates the current critic’s
+distance to b⋆, at the cost of one forward pass and no bias
+for the ideal estimator. Corollary 3 gives the sufficient con-
+dition; its constants (b⋆, ρ) are not estimated in our runs, so
+the support for the design choice is empirical (removing re-
+baselining costs 0.10 success on TRANSPORT, Table 6).
+Informally: with exact importance weights, re-baselining on
+the current critic never biases the idealized estimator, and it
+reduces variance once critic drift dominates.
+Lemma 4 (Clipped-estimator gap) PPO’s pessimistic sur-
+rogate max(−wA, −clip(w, 1±ϵ)A) has gradient equal to
+the unclipped estimator (6) off the one-sided clip set C =
+{w > 1+ϵ, A > 0} ∪{w < 1−ϵ, A < 0} and zero on it.
+Hence
+
+
+E[ˆgPPO
+t,a ] −E[ˆgt,a]
+
+
+ ≤G Amax E
+
+w 1C
+
+≤G Amax
+ E|w −clip(w)|
++ (1+ϵ) P(C)
+
+,
+both factors directly measurable per age (note the clip does
+not bound the ratio for A < 0; the hard log-probability clamp
+does, Assumption 3).
+Measured: clip mass ≤0.002 and
+E|w −clip(w)| ≤10−4 on TRANSPORT (all ages); D3IL
+reaches clip mass 0.16–0.18 at age 3. The gap is thus negli-
+gible exactly where deep replay is used, and non-negligible
+exactly in the high-drift regime where replay already fails
+through bias.
+Informally: PPO clipping perturbs the idealized gradient
+by at most two directly measurable factors, clip mass and
+clipped-ratio excess, which we measure per age.
+Corollary 1 (Conditional bias bound at a nominal drift
+level) Fix any nominal chain-scale drift level δ0.
+On the
+event that Assumption 2 holds with δ
+≤δ0, the stale-
+ness bias of the oldest slice is capped at κ(H−1)
+p
+δ0/2,
+that of the averaged update ˆgH at κ(H−1)
+p
+δ0/2/2, and
+H⋆≥(4σ2/Nκ2δ0)1/3 (the H⋆clause under Proposition 3’s
+equal-variance, independent-slice approximation). The im-
+plemented trust region thresholds only the uncalibrated k3
+proxy; we claim no conversion from it to a specific δ0 and
+hence no verification of Assumption 2 at any level (gaps (0)–
+(3): Assumption 2; Table 4). What the algorithm demonstra-
+bly does is empirical. On tasks where the thresholded statistic
+concentrates far below τ it is inactive; measured on TRANS-
+PORT, the update budget is never cut, so CHORD retains the
+full replay benefit. Where the statistic rides at τ it truncates
+the excess passes; measured on D3IL, the budget drops to
+0.2–0.5 at exactly the unstable iterations.
+Informally: if drift is below a nominal level, the bias cap
+scales with that level; the algorithm’s threshold is an uncali-
+brated proxy for that condition.
+Proposition 5 (Replay surrogate improvement bound) Let
+qa ≥0, PH−1
+a=0 qa = 1 be slice weights and define the ideal
+replay surrogate
+LH(θ) =
+H−1
+X
+a=0
+qa Es∼dt−a, c∼πt−a
+
+ρθ(c | s) Aπt(s, c)
+
+,
+with ρθ = πθ(c|s)/πt−a(c|s) and c the full denoising chain.
+Then for any candidate θ,
+J(πθ) −J(πt) ≥(1 −γ)−1LH(θ)
+−Cπ KLmax(πθ∥πt)/2
+−Cs
+X
+a
+qa a
+p
+δ/2 −εA −εclip,
+with Cπ
+=
+4γAmax
+(1−γ)2 , Cs
+=
+2γAmax
+(1−γ)2 , εA
+=
+(1 −
+γ)−1 ¯w P
+a qa E | ˆA −Aπt| the advantage-estimation error
+(GAE/critic), and εclip ≤(1 −γ)−1Amax E |ρθ −clip(ρθ)|
+the clipping gap. In words: one CHORD update improves the
+true objective by at least the replay surrogate it maximizes,
+minus a policy-shift penalty, a staleness penalty, and the stan-
+dard advantage/clipping estimation gaps (idealizations and
+proxies: Table 4). We claim no guarantee for the full SGD
+loop; this bounds what a single surrogate step can lose to
+replay staleness.
+Informally: for the idealized surrogate, one update gains at
+least what it maximizes, minus penalties for policy shift, stal-
+eness, and standard estimation error.
+Remark 1 (Clip and trust region play different roles)
+The hard log-probability clamp bounds the per-sample ra-
+tio (the ¯w in Assumption 3), and the PPO clip removes the
+active improving-direction contribution from the surrogate
+(Lemma 4); the trust region thresholds the aggregate per-
+iteration drift statistic (an uncalibrated proxy for the δ of
+Lemma 3; Assumption 2). Neither subsumes the other: our
+failed-fix experiments (masking far-off-policy samples, loos-
+ening τ) show that controlling the ratio alone does not pre-
+vent the overshoot collapse.
+Remark 2 (Cost) Per iteration, CHORD adds (H−1)× gra-
+dient compute and H critic forward passes, and zero environ-
+ment or denoising simulation. A rollout-based off-policy Q
+estimate costs Ngroup × K denoising network evaluations per
+buffer state per update; CHORD’s re-baseline costs one critic
+evaluation per stored sample, a factor NgroupK reduction in
+the value-estimation budget.
+Extended theory (appendix).
+Exploiting the Gaussian
+structure of the denoising chain, the extended appendix
+proves: an exact chain-KL decomposition (Lemma 5); the
+15
+
+
+[PDF page 16]
+Figure 8:
+Replaying the denoising chain rescues the scarce
+regime.
+On robomimic TRANSPORT with only n=10 parallel
+environments, on-policy DPPO collapses (0.05 final-window suc-
+cess) while CHORD, which replays the denoising chain off-policy
+with zero extra environment interaction, recovers to 0.52. Bands:
+mean±std over five seeds per method, with matched seed IDs across
+methods; Table 5 uses five for both. The shaded region marks the
+final evaluation window used in Table 5.
+Gaussian log-ratio law (Lemma 6), which derives, rather than
+measures, the linear-in-age off-policyness and the flatness of
+the importance-weight second moment, and yields the bias-
+first/variance-second asymmetry as a theorem in the small-
+drift asymptotic (Corollary 2); a K-free inner-occupancy
+bound (Lemma 8); optimal age weights via a water-filling
+program, under which uniform weights (λ=1) are bound-
+optimal in the low-drift regime and within 8.2% of opti-
+mal everywhere, so we tune H and leave λ = 1 (Proposi-
+tion 6, paralleling sample-reuse programs for Gaussian PPO
+(Queeney, Paschalidis, and Cassandras, 2021)); a sufficient
+condition for re-baselining gain (Corollary 3); a clipping-
+center lemma quantifying the stale-proximal-policy concern
+(Lemma 9); tightness results showing that replay is exactly
+free in bandits and that the linear-in-age bias rate is attained
+in an explicit MDP (Proposition 7); and a concentration
+bound for the trust-region statistic, quantifying what a fresh-
+minibatch margin protocol would certify (Proposition 8).
+D
+Extended experiments
+Setup.
+We use the official DPPO codebase and pretrained
+checkpoints, and change only what an update trains on and
+its two staleness corrections (re-baselined advantages, KL
+early stop).
+Domains: (i) robomimic (Mandlekar et al.,
+2021) state-based LIFT, CAN, SQUARE, TRANSPORT (sparse
+success reward); (ii) D3IL AVOIDING (Jia et al., 2024),
+a 2D obstacle-avoidance task with three difficulty modes
+(m1–m3), reward in [0, 100]; (iii) Franka Kitchen (staged
+sparse reward, subtasks completed 0–4) with the COM-
+PLETE, MIXED, and PARTIAL demonstration sets at n=40,
+plus a scarce COMPLETE n=10 cell; (iv) Gym locomotion
+(HOPPER, WALKER2D, HALFCHEETAH; episode return). Un-
+less noted, robomimic and D3IL use n=10 parallel environ-
+ments (the scarce regime); D3IL and the scarce TRANSPORT
+and SQUARE cells run 100 fine-tuning iterations, LIFT, CAN,
+and SQUARE at n=10 run 80, and TRANSPORT at n=25 runs
+60. We report mean±std over seeds {42, 43, 44}; ± is the
+population standard deviation over seeds (ddof 0).
+Final-
+window success is the mean of a run’s last three evaluation
+points (robomimic evaluates every 10 iterations), each evalua-
+tion covering all episodes of one rollout of the task’s n parallel
+environments; the frozen pretrained checkpoint, a no-update
+control shared by all methods, scores 0.17 on TRANSPORT.
+Per-run Hydra configs, per-seed evaluation series, and code
+accompany the code and data supplement. CHORD uses one
+fixed configuration everywhere (H=4, τ=0.003, re-baseline
+on), with no per-task tuning. All runs are on a single GB10
+(unified-memory Blackwell) machine: NVIDIA GB10 GPU,
+20-core Arm Cortex-X925, 119 GB unified memory, Ubuntu
+24.04.3 LTS (kernel 6.14, aarch64), Python 3.10.20, PyTorch
+2.12.1 (CUDA 13.0), Gymnasium 0.29.1, Gym 0.22.0, Mu-
+JoCo 2.3.7, robomimic 0.5.0, Hydra 1.3.2, and NumPy 2.2.6.
+Statistical reporting.
+One convention holds throughout.
+All methods use the same seed IDs, so every comparison
+is paired and we treat the paired analysis as primary: one-
+sided exact sign tests on the count of positive per-seed dif-
+ferences, Holm-corrected across cells; per-seed values are in
+the Appendix (Table 9). Unpaired exact Mann–Whitney ap-
+pears only as a labeled sensitivity check, since it treats seeds
+as independent draws, which the shared IDs do not justify
+as primary.
+Five-seed cells are exploratory: seeds 45–46
+were launched after the three-seed results (seeds 42–44) were
+known, making the extension outcome-aware. The indepen-
+dent confirmatory replication (fresh seeds 47–54, eight pairs
+per cell, 48 runs, count-based paired sign test primary, proto-
+col frozen before any run started; Appendix) completed and
+replicated all three cells at every pre-specified tier: transport
+n=10, 8/8 pairs positive, sign test p=0.0039 (Holm 0.012),
+paired mean +0.418, 95% CI [+0.32, +0.51]; square n=5,
+8/8, p=0.0039 (Holm 0.012), +0.148 [+0.10, +0.20]; square
+n=3, 7/8, p=0.035 (Holm 0.035), +0.177 [+0.07, +0.29].
+Every cell is statistically replicated: each CI lower bound ex-
+ceeds the pre-registered margin, and the analysis was pro-
+duced by the frozen, hash-pinned script with no post-hoc
+choices.
+D.1
+Main results
+Table 5 collects all main comparisons: the four robomimic
+tasks at n=10 against DPPO and the Q-based diffusion-
+RL
+baselines
+(DIPO,
+IDQL),
+the
+scarce-regime
+cells
+(TRANSPORT n=25; SQUARE n=5, 3), the D3IL AVOIDING
+modes, and the pre-registered Franka Kitchen and locomotion
+cells. Four observations structure the section.
+16
+
+
+[PDF page 17]
+Table 4: What is proven, for what object, and where the gap to the implemented code is bounded or measured. Cells are telegraphic;
+the full statements survive in the cited results, Assumption 2, and the Appendix scoping notes (i)–(iv).
+Result
+Idealization it assumes
+Implementation instead
+Gap status
+Lemma 3
+exact-IS ratio w; Monte-Carlo re-
+turn; sups KL drift δ
+dimension-normalized clamped ˜w; birth-
+time GAE target; k3 proxy
+normalization bounded: Lemma 7 (mean 2nd order;
+gradient 1st order, not relatively M-suppressed); GAE
+baseline part measured (Fig. 4), frozen part unob-
+served
+Prop. 3
+equal-variance, independent slices
+within-slice correlation; subsampled in-
+ner transitions
+σa measured flat (Fig. 9b); independence an idealiza-
+tion; cubic H⋆an empirically supported approxima-
+tion
+Prop. 4
+exact-IS
+baseline
+cancellation;
+ρ(s) > 0
+Eq[ ˜w]̸ = 1 leaks the baseline
+leakage bounded (Lemma 7); gain condition unveri-
+fied; ablation 0.10 (Table 6)
+Lemma 4
+holds for the PPO min-form
+—
+clip factors measured per age (Table 8)
+Cor. 1
+drift event at nominal δ0
+trust region thresholds uncalibrated k3
+proxy; no conversion claimed
+self-selection measured (Figs. 11–7);
+certification
+open
+Prop. 5
+KLmax policy-shift term
+monitored proxy does not certify it
+staleness term at assumed δ
+(1) Recovery in the scarce regime (headline).
+On
+TRANSPORT n=10, DPPO collapses to 0.05 and both Q-
+based methods collapse to 0.00; CHORD recovers to 0.52
+(paired per-seed improvement +0.477, 95% CI [0.35, 0.60],
+positive on all five seeds)1. The baselines are not straw men:
+they reach 0.96–0.98 on LIFT and DIPO reaches 0.58 on CAN.
+But they fall off the difficulty cliff earlier than on-policy
+DPPO: the fix for the scarce regime is not “add a Q-critic” but
+“reuse the on-policy chains you already have.” A modern off-
+policy baseline behaves consistently: DSRL (Wagenmaker
+et al., 2025), which runs SAC in the frozen policy’s initial-
+noise space, stays at 0.00–0.09 evaluation success on TRANS-
+PORT under the identical sparse protocol throughout 3.2M
+transitions and ends at 0.00 (single seed, 158 evaluations);
+CHORD reaches 0.52 within 2.9M. DPPO’s own replay-
+regression baseline DAWR likewise collapses under this pro-
+tocol (0.17 →0.000, three seeds; Related Work). Where
+DPPO already succeeds (LIFT, CAN, SQUARE at n=10; all
+D3IL modes), CHORD shows no statistically resolved differ-
+ence (equivalence not tested).
+(2) A second positive task: SQUARE under data scarcity.
+Shrinking SQUARE from n=10 to n=5 and n=3 environ-
+ments degrades DPPO from 0.64 to 0.51 and 0.38; CHORD
+retains 0.66 and 0.56:
+paired per-seed improvements of
++0.143 (95% CI [0.09, 0.20]) and +0.178 ([0.06, 0.30]), posi-
+tive on all five seeds in both cells (tests in the footnote above).
+The win is not a TRANSPORT-specific rescue.
+(3) The win is sample-efficiency-specific. If CHORD’s
+gain were generic it would persist as data grows; instead it
+narrows: TRANSPORT’s +0.48 at n=10 shrinks to +0.23 at
+1Conventions as in Statistical reporting (Setup). Paired primary: all 15
+per-seed differences positive across the three tested cells; one-sided exact
+sign test (count-based) p = 1/32 = 0.031 per cell, Holm across cells
+0.094; per-cell significant, not familywise. Sensitivity (unpaired one-sided
+exact Mann–Whitney): U=25, 23.5, 23; p = 0.004, 0.012, 0.016; Holm
+0.012, 0.024, 0.024. Five-seed cells exploratory; the frozen confirmatory
+replication on fresh seeds completed and replicated all three cells at every
+pre-specified tier (Statistical reporting; Appendix).
+n=25, qualitatively consistent with the broad scarcity predic-
+tion (P2). This is not a quantitative validation of the gradient-
+MSE cap, which bounds estimator MSE, not final success.
+(4) A pre-registered win on Franka Kitchen. Kitchen
+and locomotion entered the paper after the theory and con-
+figuration were frozen; we pre-registered the theory’s predic-
+tions before the full runs, from short drift probes alone. The
+predictions: Kitchen’s drift is low (Fig. 4), so H=4 replay
+should show no degradation; CHORD should match or beat
+DPPO at n=40, winning where pretraining leaves headroom;
+and the gap should widen in the scarce COMPLETE n=10 cell.
+The completed cells are qualitatively consistent with the pre-
+registered predictions: COMPLETE at n=40 ties at the ceil-
+ing (4.00 vs. 4.00 of 4 subtasks), PARTIAL is a win in the
+mean (3.03 →3.66; two of three seeds reach the ceiling),
+and the scarce COMPLETE n=10 cell is the paper’s largest
+effect (2.02 →4.00): the collapse-and-recovery pattern of
+TRANSPORT, reproduced in a third domain on schedule. The
+MIXED cell completed as a statistical tie (3.32 vs 3.33, high
+seed variance). Two locomotion cells are complete: HOP-
+PER (2923 →2738) and WALKER2D (3699 →3519). Both
+are dense-reward and data-rich (n=40), the regime where the
+σ2/N cap predicts little replay headroom, and both show no
+statistically resolved difference at 3 seeds, with slightly neg-
+ative point estimates (5 of 6 paired differences negative; nei-
+ther gap exceeds the descriptive bold threshold). HALFCHEE-
+TAH completed with the same signature (5008 →4836; all
+three paired differences negative). The scarce HOPPER n=8
+cell, the locomotion analogue of the pre-registered win con-
+dition, completed as a tie (2586 ± 148 vs 2600 ± 23): the
+sparse-domain scarce-regime win did not reproduce in dense
+locomotion. This is consistent with the σ2/N cap read at
+face value, because dense rewards keep gradient variance
+low even at n=8, so the removable variance is small; but
+we flag it plainly as a boundary of the phenomenon: the
+large scarce-regime gains in this paper are specific to sparse-
+reward manipulation (TRANSPORT, SQUARE, Kitchen), and
+17
+
+
+[PDF page 18]
+CHORD’s dense-locomotion point estimates are consistently
+slightly negative.
+A modern on-policy flow baseline collapses in the same
+scarce cell.
+We ran ReinFlow (Zhang et al., 2025) on
+Kitchen-COMPLETE at n=10 under the identical protocol
+(301 iterations, same evaluation cadence and simulator; the
+environment layer was ported from the DPPO codebase
+so both methods run the same Kitchen build), using its
+official code, its authors’ hyperparameters, and their re-
+leased rectified-flow state checkpoint. That checkpoint starts
+stronger than the DPPO counterpart: 3.7 of 4 subtasks at it-
+eration 0. Scarce fine-tuning destroys it: two of three seeds
+collapse to 0.00 within about 40 iterations and never recover,
+and the third falls to 0 before partially recovering to 1.9. The
+final window is 0.54 ± 0.77, versus 2.02 for DPPO and 4.00
+for CHORD. The policy class (rectified flow, 4 denoising
+steps) and the starting checkpoint both differ from ours, so
+we read this as evidence about the regime rather than a like-
+for-like ranking: discard-after-update fine-tuning can degrade
+catastrophically from a near-ceiling start when data is scarce,
+and chain replay is what removes that failure mode in our
+runs. Kitchen is the one domain with an author-released state
+checkpoint; the corresponding robomimic releases are vision-
+based, so no transport comparison was possible (details in the
+supplementary notes).
+D.2
+Ablations
+Buffer depth H (low-drift task).
+On TRANSPORT, a low
+per-iteration-KL task, deeper replay helps: H=2 →0.308,
+H=4 →0.544, H=8 →0.569, with H=8 tying H=4
+within noise (Table 6). This is consistent with variance re-
+duction dominating at this drift level; the cells are 3-seed and
+there is no direct bias measurement.
+Buffer depth H (high-drift task).
+On D3IL AVOIDING m1
+(high per-iteration KL) the tradeoff inverts: H=4 with the
+trust region is stable (≈96), but H=8 collapses to ≈5
+even with the trust region: deep replay overshoots on a fast-
+improving task. This drift-dependent flip of H⋆is the clearest
+evidence for the bias–variance account, and it is why the de-
+fault configuration uses the moderate H=4.
+Re-baselining.
+Removing the critic re-baseline (Eq. 5)
+drops TRANSPORT from 0.544 to 0.439: correcting value stal-
+eness with a single forward pass matters.
+Matched budget vs. trust region.
+Scaling PPO epochs
+down so CHORD’s total gradient steps approximately match
+DPPO still recovers most of the scarce-regime win (0.075 →
+0.411 ± 0.090, 3-seed cells). This favors replay’s variance
+reduction over extra gradient steps as the leading mecha-
+nism hypothesis (class H): a matched budget alone cannot
+Figure 9: Measured degradation travels through the staleness
+channel; the variance channel stays flat. (a) The squared devia-
+tion of the replayed gradient from the fresh on-policy gradient grows
+with replay depth h on high-drift D3IL (bootstrap s.e. over training
+iterations). The fresh gradient is itself a noisy estimate, so we read
+the growth with h (noise floor: the h=1 point) as the trend of the stal-
+eness channel of Lemma 3, not as a calibrated bias estimate. (b) Per-
+age gradient variance never exceeds the fresh slice’s (σ2
+a/σ2
+0 ≤1 in
+all four domains), consistent with the measured E[ ˜w2] ≤1.014 on
+the implemented (dimension-normalized) scale. The implemented
+update’s measured degradation is thus in the staleness channel, not
+the variance channel, so the σ2/(NH) variance term of Proposi-
+tion 3 is a valid upper bound. On the summed true-ratio scale the
+same logs give E[w2] up to ∼42, which is precisely why the im-
+plementation, inherited from DPPO, never applies summed-scale
+weights (Remark 5).
+exclude data-diversity or regularization effects.
+The com-
+pleted 2×2 factorial (H ∈{1, 4}× trust region on/off, shared
+seeds 42–46, pre-specified completion analysis in the Ap-
+pendix) isolates replay as the active component on TRANS-
+PORT: cell means 0.047/0.045/0.528/0.523 (H1-off / H1-
+on / H4-off / H4-on); replay main effect +0.48, positive on
+5/5 seeds (pre-specified count-based sign test, p = 0.031);
+trust-region main effect −0.003 and interaction −0.003, both
+declared negligible under the pre-specified equivalence rule
+(90% CIs [−0.05, +0.05] and [−0.09, +0.09], within ±0.10).
+On this low-drift task the trust region is inert (its statistic never
+crosses τ), so the factorial attributes the gain to replay; it does
+not by itself separate variance reduction from data-diversity
+effects, which is why the mechanism remains class H. The
+full trust-region-capped budget adds the remainder (0.544)
+and prevents the high-drift overshoot on D3IL with the same
+single configuration; whether a fixed matched budget would
+also prevent the D3IL overshoot was not tested.
+The ablations double as chain-adapted PPO-sample-reuse
+baselines.
+Each classical reuse design, transplanted to the
+denoising chain, is an ablation we already run: replay with
+birth advantages (AMBER-style; our no-re-baseline ablation)
+reaches 0.439 vs 0.544; fixed-budget reuse (GePPO-style;
+matched budget) 0.411; plain FIFO reuse with no trust re-
+gion matches CHORD on low-drift TRANSPORT (0.528, five
+seeds; the trust region is inert there) but is unstable on high-
+drift D3IL (Table 7). The chain-specific corrections are what
+separate CHORD from a generic PPO-replay transplant.
+18
+
+
+[PDF page 19]
+Task (regime)
+DPPO
+DIPO
+IDQL
+CHORD (ours)
+robomimic
+n=10
+LIFT
+0.967 ± 0.018
+0.961 ± 0.032
+0.975 ± 0.007
+0.983 ± 0.007
+CAN
+0.958 ± 0.012
+0.581 ± 0.055
+0.164 ± 0.049
+0.958 ± 0.012
+SQUARE
+0.639 ± 0.020
+0.183 ± 0.024
+0.189 ± 0.004
+0.639 ± 0.037
+TRANSPORT
+0.047 ± 0.051
+0.000 ± 0.000
+0.000 ± 0.000
+0.523 ± 0.089
+scarce
+regime
+TRANSPORT n=25
+0.327 ± 0.083
+0.002 ± 0.002
+0.003 ± 0.003
+0.561 ± 0.021
+SQUARE n=5
+0.513 ± 0.056
+0.278 ± 0.082
+0.100 ± 0.041
+0.657 ± 0.073
+SQUARE n=3
+0.383 ± 0.090
+0.278 ± 0.060
+0.056 ± 0.000
+0.561 ± 0.057
+D3IL
+(0–100)
+AVOID m1
+94.8 ± 2.9
+30.6 ± 5.0
+8.0 ± 3.2
+97.9 ± 4.0
+AVOID m2
+87.8 ± 2.2
+39.1 ± 2.7
+14.5 ± 7.1
+93.8 ± 6.2
+AVOID m3
+93.2 ± 3.1
+37.8 ± 12.9
+40.5 ± 4.5
+91.1 ± 1.6
+Kitchen
+(0–4)
+COMPLETE
+4.00 ± 0.00
+0.67 ± 0.47
+0.00 ± 0.00
+4.00 ± 0.00
+MIXED
+3.32 ± 0.48
+0.00 ± 0.00
+0.01 ± 0.01
+3.33 ± 0.48
+PARTIAL
+3.03 ± 0.03
+0.33 ± 0.47
+0.18 ± 0.06
+3.66 ± 0.48
+COMPLETE n=10
+2.02 ± 0.03
+0.67 ± 0.47
+0.00 ± 0.00
+4.00 ± 0.00
+locomotion
+(return)
+HOPPER
+2923 ± 102
+2599 ± 72
+3037 ± 39
+2738 ± 175
+WALKER2D
+3699 ± 180
+2944 ± 141
+4144 ± 94
+3519 ± 41
+HALFCHEETAH
+5008 ± 25
+4916 ± 129
+4684 ± 39
+4836 ± 36
+HOPPER n=8
+2586 ± 148
+2775 ± 74
+2957 ± 95
+2600 ± 23
+Table 5: Main results: CHORD shows no statistically resolved difference from DPPO where DPPO succeeds and is the only method
+that learns TRANSPORT at n=10, where DPPO collapses (0.05) and the Q-based diffusion-RL baselines collapse to zero despite reach-
+ing 0.96–0.98 on LIFT. Units: robomimic/scarce rows, success rate at n parallel envs; D3IL rows, episode reward 0–100; Kitchen rows,
+subtasks completed 0–4; locomotion rows, episode return. Seeds: mean±std; five seeds on TRANSPORT n=10 and SQUARE n=5, 3, three
+elsewhere. Marks: bold marks a CHORD-favoring gap whose magnitude exceeds the quadrature of the two methods’ seed standard deviations,
+a descriptive highlight with no inferential interpretation (inference is confined to the tested cells: footnote 1, Appendix); D3IL, Kitchen, and
+scarce-HOPPER baseline cells use DIPO/IDQL configurations adapted from the authors’ gym configurations (actor architecture matched to
+each domain’s pretrained checkpoint; algorithm hyperparameters unchanged), since the codebase provides no tuned configs for these domains.
+The Kitchen and locomotion cells were pre-registered before running.
+Configuration (TRANSPORT n=10)
+Success
+CHORD H=2
+0.308 ± 0.058
+CHORD H=4 (default)
+0.544 ± 0.109
+CHORD H=8
+0.569 ± 0.008
+CHORD H=4, no re-baseline
+0.439 ± 0.102
+CHORD H=4, matched budget (ep2)
+0.411 ± 0.090
+Table 6: Deeper replay helps on this low-drift task, re-baselining
+helps, and a matched update budget already retains most of the
+win (consistent with the variance-reduction hypothesis); the trust-
+region-capped full budget adds the rest. Ablations on TRANSPORT
+n=10 (success, 3 seeds).
+D.3
+Second domain: no detected degradation
+on D3IL
+With the trust region, CHORD shows no statistically resolved
+difference from DPPO on any of the three modes of D3IL,
+a second, structurally different, high-drift domain (Table 5);
+this includes m3, where CHORD’s mean is lower (91.1 ± 1.6
+vs 93.2 ± 3.1, n.s. at 3 seeds). We claim no detected degrada-
+tion, not equivalence. Two negative controls (Table 7) sharpen
+the method: naive CHORD without the trust region is unsta-
+ble on m1 (one seed degrades to 65; mean 84.4 with high vari-
+ance), and H=8 collapses (≈5) even with the trust region.
+Negative control
+(D3IL m1, reward 0–100)
+Final
+CHORD H=4, trust region (default)
+97.9±4.0
+CHORD H=4, no trust region
+84.4±13.8 (unstable)
+CHORD H=8, trust region
+4.6±6.5 (collapse)
+Table 7: Removing the trust region destabilizes replay, and over-
+deepening the buffer collapses it even with the trust region; this is
+the behavior anticipated by the drift-dependent depth limit of Propo-
+sition 3. Negative controls on the high-drift D3IL m1 task (3 seeds).
+Both motivate the default H=4-with-trust-region design.
+D.4
+Cost, measured against rollout-based off-
+policy RL
+CHORD trains on H× the data but adds zero environment
+interaction and only a single critic forward pass per stored
+sample. On TRANSPORT n=10 it costs 1.24× DPPO’s wall-
+clock (environment stepping dominates and is identical for
+both).
+To quantify the contrast with rollout-based off-policy dif-
+fusion RL, we ran OGPO’s official implementation on the
+same GPU, same task (TRANSPORT), and matched sparse-
+reward protocol and environment-step budget.
+Its official
+configuration uses a 10-critic ensemble updated every envi-
+19
+
+
+[PDF page 20]
+Figure 10: The spatial signature of overshoot (D3IL AVOIDING, iteration 20, seed 43). Ten rollouts over the obstacle field at the same
+training iteration. DPPO (left) still fans over multiple corridors; naive CHORD (center) has already collapsed onto a single corridor: the
+uncapped replay updates concentrate the policy earliest and, on this seed, into a low-reward region it never escapes (Fig. 11); CHORD with the
+trust region (right) concentrates gradually and onto a high-reward corridor. All methods eventually concentrate as they converge; the failure
+mode is premature concentration, which the trust region prevents.
+ronment step and group-based advantage estimation drawing
+32 denoising trajectories of 10 steps per state (320 policy-
+network evaluations per update sample, versus CHORD’s sin-
+gle critic forward pass). Under that configuration, OGPO’s
+measured training cost is 185 ms per environment transition,
+versus CHORD’s 8.6 ms: a 21× wall-clock gap at matched
+budget on identical hardware, i.e., about 165 GPU-hours per
+seed where CHORD needs 8. We therefore do not report a
+head-to-head success comparison: it would in any case be
+confounded by policy class (flow vs. DDPM), simulator ver-
+sion, and initialization protocol (OGPO pretrains its own BC
+policy, clipped to 0.45 success by its recipe; CHORD fine-
+tunes the public DPPO checkpoint starting at 0.17). OGPO’s
+published results on its own setup remain the reference for its
+final performance. CHORD’s claim is orthogonal: it occupies
+the lightweight end of the compute axis (21× lower training
+cost per transition at matched budget), at 1.24× the cost of on-
+policy DPPO; we make no matched-conditions performance
+claim against OGPO.
+E
+Additional D3IL training traces
+Figure 11 follows reward and the monitored KL statistic
+through training on the same seed. The update-budget com-
+parison across domains appears in Fig. 7.
+F
+Technical Appendix: Proofs
+Scoping notes: from the analyzed estimator to
+the implementation
+Four scoping notes relate the analyzed estimator (6) to the
+implementation; Table 4 indexes where each gap is bounded
+or measured.
+(i) Chain as one action.
+We analyze the chain-as-one-
+action view: a is the executed action chunk and w the
+full-chain likelihood ratio. The implementation subsam-
+ples inner-MDP transitions (s, zk); their stale-slice oc-
+cupancy shift is an additional O(a
+√
+δ) term absorbed
+into the constant. The implemented objective also car-
+ries DPPO’s per-step denoising discount and restricts the
+ratio to the executed action tokens; both are identical at
+every age including age 0 (= DPPO), so they modify the
+shared surrogate, not the replay gap we bound.
+(ii) Clipping. We analyze the unclipped exact-IS estimator.
+Lemma 4 bounds the gap to the clipped PPO estimator
+the implementation uses, and we measure that gap.
+(iii) Return target. The analysis takes R as the Monte-Carlo
+return; in the implementation R is the GAE-λ return tar-
+get computed at birth. It deviates from the analysis’s Qπt
+through (a) the age-growing staleness Qπt−a →Qπt,
+which is already channel (ii) of Lemma 3, and (b) the
+birth critic’s bootstrap error at downstream states, frozen
+at collection and folded into εA of Proposition 5. Chan-
+nel (b) is not fully replay-independent: older slices carry
+earlier critics’ errors, and re-baselining does not refresh
+downstream bootstraps. It is also not observable from
+stored quantities alone (the birth-time and re-baselined
+advantages share the same frozen R); quantifying it
+would require fresh current-policy rollouts per stored
+state, which we did not run. The advantage-agreement
+panel of Fig. 4 measures the baseline-drift component
+only.
+(iv) Dimension-normalized ratio. The implemented ratio is
+˜w = w1/M with clamped log-probabilities (Remark 5),
+and Eq[ ˜w]̸ = 1: Lemma 3’s IS identity and Proposi-
+tion 4’s baseline cancellation hold for the ideal estima-
+tor, not exactly for the implemented one. Lemma 7 com-
+20
+
+
+[PDF page 21]
+Figure 11: The KL signal is the collapse precursor, and the trust region acts on it. Episode reward (top row) and per-minibatch policy KL
+(bottom row, log scale) on D3IL AVOIDING, same seed. Left: naive CHORD’s KL crosses τ (dashed) at exactly the reward peak (dotted line);
+the policy then collapses permanently. Right: with the trust region the KL is clamped at τ, the early dip is transient, and the run converges to
+reward ≈100. On TRANSPORT the same signal never approaches τ (6 × 10−5, Fig. 7b): the buffer stays on-policy and deep replay shows no
+measured instability.
+putes two moments exactly for the Gaussian step: the
+mean-ratio identity fails only at second order in drift
+(|E[ ˜w]−1| ≤a2ˆδk/M, G-free), while the gradient-level
+baseline leakage is first order in a
+pˆδk and, in relative
+terms, not suppressed by M: the normalized ratio cor-
+rects only a 1/M fraction of the distribution shift (Re-
+mark 6). This is why implemented-estimator claims in
+this paper are measured (class M) rather than derived:
+per-age gradient variance and direction, ratio second mo-
+ments on both scales, clip mass, and the trust-region
+statistic.
+Proofs
+Throughout, fix iteration t and age a ≤H−1, and abbreviate
+π = πt, π′ = πt−a, d = dt, d′ = dt−a. We use two standard
+facts.
+Fact 1 (state-visitation shift; Kakade and Langford, 2002;
+Achiam et al., 2017).
+For any two policies, ∥dπ′ −dπ∥1 ≤
+2γ
+1−γ Dmax
+T V (π′, π).
+Fact 2 (value perturbation).
+|Qπ′(s, a) −Qπ(s, a)| ≤
+4γRmax
+(1−γ)2 Dmax
+T V (π′, π) for all (s, a).
+Proof of Fact 2.
+By the performance-difference lemma
+(Kakade
+and
+Langford,
+2002),
+V π′(s) −V π(s)
+=
+1
+1−γ E˜s∼dπ′,s,˜a∼π′[Aπ(˜s, ˜a)], where dπ′,s is the visitation
+distribution started at s.
+Since E˜a∼π[Aπ(˜s, ˜a)]
+=
+0,
+|E˜a∼π′[Aπ]| = |E˜a∼π′ −E˜a∼π|[Aπ] ≤2Aπ
+∞Dmax
+T V
+with
+Aπ
+∞≤
+2Rmax
+1−γ
+2. Hence |V π′ −V π| ≤
+4Rmax
+(1−γ)2 Dmax
+T V , and
+|Qπ′ −Qπ| = γ |Es′[V π′(s′) −V π(s′)]| obeys the same
+bound.
+□
+Telescoping the drift.
+Total variation is a metric, so
+Dmax
+T V (πt−a, πt) ≤Pt−1
+j=t−a Dmax
+T V (πj, πj+1) ≤a
+p
+δ/2, us-
+ing Pinsker’s inequality TV ≤
+p
+KL/2 and Assumption 2.
+Proof of Lemma 3.
+With exact action-IS, for fixed s,
+Ea∼π′[w ∇log π (R −b(s))] = Ea∼π[∇log π (Qπ′(s, a) −
+b(s))], and the baseline term vanishes since Ea∼π[∇log π] =
+0. Hence
+E[ˆgt,a] = Es∼d′ Ea∼π
+
+∇log π Qπ′(s, a)
+
+.
+Compare with gt = Es∼d Ea∼π[∇log π Qπ(s, a)] (again in-
+serting the zero-mean baseline V π freely). Decompose the
+difference into (i) replacing Qπ′ by Qπ under d′, bounded
+by G · 4γRmax
+(1−γ)2 Dmax
+T V (π′, π) by Fact 2; and (ii) changing the
+state distribution d′ →d for the bounded integrand f(s) =
+Ea∼π[∇log π Aπ], ∥f∥∞≤GAmax, bounded by ∥f∥∞∥d′−
+d∥1 ≤GAmax
+2γ
+1−γ Dmax
+T V (π′, π) by Fact 1. Summing and in-
+serting the telescoped drift Dmax
+T V (π′, π) ≤a
+p
+δ/2 gives the
+claim with κ = 2G
+  γAmax
+1−γ
++ 2γRmax
+(1−γ)2
+
+.
+□
+Proof of Proposition 3.
+Bias: by Jensen and Lemma 3,
+∥E[ˆgH] −gt∥≤
+1
+H
+PH−1
+a=0 κa
+p
+δ/2 = κ
+p
+δ/2 H−1
+2 . Vari-
+ance:
+slices are independent given the policy sequence
+2|Aπ(s, a)| = |(r(s, a) −Ea∼πr) + γ (Es′|aV π −Ea,s′V π)| ≤
+2Rmax + 2γRmax
+1−γ
+= 2Rmax
+1−γ ; the action-dependent immediate reward con-
+tributes even at γ = 0.
+21
+
+
+[PDF page 22]
+and each ˆgt,a averages N i.i.d. terms of variance σ2
+a, so
+Var(ˆgH) =
+1
+H2
+P
+a
+σ2
+a
+N . The MSE bound is bias2 + variance.
+Under σa ≈σ this is
+σ2
+NH + β(H −1)2, β = κ2δ/8; mini-
+mizing, ϕ′(H) = −
+σ2
+NH2 +2β(H −1) = 0 gives 2βH2(H −
+1) = σ2/N; for H ≫1, H⋆3 ≈
+σ2
+2βN
+=
+4σ2
+Nκ2δ.
+On
+the variance-inflation channel: on slice a the single-sample
+second moment is at most Ea[w2] sup ∥∇log π (R −b)∥2,
+so the importance-weighting contribution to any age depen-
+dence of σa is controlled by Ea[w2] (measured on the im-
+plemented scale as E[ ˜w2] ≤1.014; the summed-scale sec-
+ond moment is larger, Remark 5, but is never applied by the
+update). Other sources of age dependence (state-distribution
+change, target staleness) are not bounded by this argument
+and are instead measured directly via the per-age gradient-
+variance diagnostic. For (P2): MSE(ˆg1) = σ2/N (no bias at
+a = 0), and under the equal-variance, independent-slice ap-
+proximation MSE(ˆgH) ≥σ2/(NH) (this lower bound needs
+both: unequal σa or cross-slice covariance would change the
+1/H factor, though the weaker MSE(ˆg1) cap σ2/N survives),
+so the improvement is at most σ2
+N (1 −1
+H ).
+□
+Proof of Lemma 4.
+On Cc the pessimistic surrogate’s ac-
+tive branch is the unclipped term, so the gradients agree;
+on C the active branch is the clipped constant, whose
+gradient vanishes.
+The integrand difference is therefore
+w 1C ∇log πt (R−b(s)), bounded in norm by w 1C GAmax;
+on C, w ≤|w −clip(w)|+(1+ϵ). Take expectations and use
+Jensen.
+□
+Inner-MDP occupancy shift (scoping note (i)).
+The im-
+plementation samples inner transitions (s, zk) →zk−1 from
+the stored chains, i.e., from the behavior chain occupancy
+µt−a(s, zk) = dt−a(s) pπt−a(zk | s), and applies the per-step
+ratio πt(zk−1|zk, s)/πt−a(zk−1|zk, s). Relative to the chain-
+as-one-action analysis, the additional error is the shift of the
+inner occupancy pπt−a(zk|s) →pπt(zk|s). Lemma 8 in the
+extended appendix bounds this shift by a
+q
+ˆδ/2 uniformly in
+k, with no factor of the chain depth K, via the exact chain-
+KL decomposition (Lemma 5): total-variation sub-additivity
+would cost a factor K, whereas Pinsker applied once at the
+chain level costs only the square root of the summed per-step
+KLs. The term vanishes at age 0, where CHORD coincides
+with DPPO.
+Proof of Proposition 4.
+Unbiasedness: shown in the proof
+of Lemma 3; for any b(s) the term Ea∼π′[w ∇log π b(s)] =
+b(s) Ea∼π[∇log π] = 0 pointwise in s, including on stale
+slices. Variance: for fixed s, writing X = w∇log π and
+Y = R, Vara
+ X(Y −b)
+
+is a quadratic in b with leading
+coefficient E[∥X∥2] = ρ(s) ≥0; where ρ(s) > 0 it is min-
+imized at b⋆(s) = E[∥X∥2Y ]/E[∥X∥2]. The excess at any b
+is ρ(s)(b −b⋆)2; averaging over s and dividing by N gives
+the display. When ∥X∥2 and Y are uncorrelated given s,
+b⋆(s) = Ea∼π′[w . . .] →Ea∼πt[Qπ′(s, a)] ≈V πt(s) up to
+the O(a
+√
+δ) staleness of Fact 2.
+□
+Proof of Proposition 5.
+Define the on-policy surro-
+gate Lt(θ) = Es∼dt Ec∼πθ[Aπt(s, c)] and note LH(θ) =
+P
+a qa Es∼dt−a Ec∼πθ[Aπt(s, c)] by exact action-IS, and
+LH(πt)
+=
+Lt(πt)
+=
+0 pointwise (the advantage has
+zero mean under πt at every state, for any state distribu-
+tion).
+Step 1 (policy-shift).
+The TRPO bound (Schul-
+man et al., 2015; Achiam et al., 2017): J(πθ) −J(πt) ≥
+1
+1−γ Lt(θ) −4γAmax
+(1−γ)2 Dmax
+T V (πθ, πt)2, and D2
+T V ≤KLmax/2
+by Pinsker, giving the Cπ term.
+Step 2 (staleness).
+For
+each a, |Es∼dt−a[h(s)] −Es∼dt[h(s)]| ≤∥h∥∞∥dt−a −dt∥1
+with h(s) = Ec∼πθ[Aπt(s, c)], ∥h∥∞≤Amax; Fact 1
+and the telescoped drift give ∥dt−a −dt∥1 ≤
+2γ
+1−γ a
+p
+δ/2,
+hence |LH(θ) −Lt(θ)| ≤
+2γAmax
+1−γ
+P
+a qa a
+p
+δ/2; dividing
+by (1 −γ) gives the Cs term.
+Step 3 (estimation gaps).
+Replacing Aπt by the estimate ˆA changes LH by at most
+¯w P
+a qaE| ˆA −Aπt|; replacing ρθ by its clip changes it by
+at most AmaxE|ρθ −clip(ρθ)| (Lemma 4 argument at the sur-
+rogate level). Chaining Steps 1–3 yields the display.
+□
+Proof of Corollary 1. Immediate from Lemma 3 and Proposi-
+tion 3 with δ ≤δ0. The corollary is purely conditional on the
+drift event at the nominal level δ0; no relation between δ0 and
+the implemented statistic’s threshold τ is asserted (Assump-
+tion 2, gaps (0)–(3)). When the measured statistic satisfies
+δnat < τ the constraint never binds, so the unconstrained esti-
+mator (and its full replay benefit) is recovered.
+□
+Remark 3 (Scope) The analysis is estimator-level and con-
+ditional on the policy sequence: it does not model the opti-
+mization feedback loop (how using ˆgH changes future drift).
+Empirically that loop is exactly what the trust region stabi-
+lizes (Fig. 8 vs. the D3IL negative controls), and the measured
+per-age off-policyness and advantage-agreement spectra fol-
+low the assumed linear-in-age growth.
+G
+Extended Theory:
+The Gaussian
+Chain Toolbox
+This section exploits the specific structure of the fine-
+tuned denoising chain to sharpen the generic bounds of
+the main text:
+K steps of Gaussian kernels zk−1
+∼
+N(µθ(zk, s, k), σ2
+kI) with a fixed, shared variance sched-
+ule (in our runs the density-model standard deviation is
+the DDPM schedule floored at a fixed constant, identical
+across policies and iterations; frozen steps are shared by
+all policies).
+Throughout, Dk(zk, s) := ∥µπt(zk, s, k) −
+µπt−a(zk, s, k)∥/σk denotes the normalized per-step mean
+drift.
+Assumption 4 (Per-step
+drift
+constants)
+For
+each
+fine-tuned
+step
+k,
+let
+ˆδk
+:=
+maxj sups,zk KL
+ πj+1(·|zk, s, k) ∥πj(·|zk, s, k)
+
+over the
+replay window, and ˆδ := P
+k ˆδk. Note δ ≤ˆδ (chain KL is
+the sum of expected per-step KLs, Lemma 5, and expectations
+are below suprema).
+22
+
+
+[PDF page 23]
+Remark 4 (On the supremum, and a high-probability
+weakening) A supremum over all conditioning points cannot
+be verified for a neural µθ; measured tail quantiles cover only
+the visited distribution. All results below that use Assump-
+tion 4 hold unchanged under the weakening “per-step KL
+≤ˆδk at visited points with probability ≥1−q under the buffer
+occupancy, jointly over the window,” at the cost of an addi-
+tive term ¯w2
+clamp qtot (with ¯wclamp the hard log-probability
+clamp and qtot the joint failure mass) in the second-moment
+bounds; the clamp, not the supremum, is what caps the bad
+event. The per-age tail quantiles of Table 8 are estimates of
+the (1−q)-quantile constants in this sense.
+Age accounting for Table 8.
+The robomimic/gym/Kitchen
+probes log the diagnostic on the first training iteration after
+an eval-only iteration (val freq = 4), so calendar ages there
+were 0, 2, 3, 4; the eval iteration performs no policy update, so
+these correspond to 1–3 updates of staleness, consistent with
+the H=4 buffer (max staleness H−1=3). D3IL trains every
+iteration, so its calendar and update ages coincide.
+Lemma 5 (Exact chain-KL decomposition) For chain dis-
+tributions πθ(c|s), πθ′(c|s) with the same initial law and the
+same fixed variance schedule,
+KL
+ πθ(c|s) ∥πθ′(c|s)
+
+=
+X
+k
+Ezk∼pθ(·|s)
+∥µθ −µθ′∥2
+2σ2
+k
+
+,
+with frozen steps contributing zero.
+Moreover:
+(a)
+each per-step conditional KL is symmetric in (θ, θ′) (the
+chain-level KL is not:
+the weighting marginals differ);
+(b) for chains sampled from πθ, the expected summed
+per-step log-ratios equal KL(πθ∥πθ′) exactly;
+in par-
+ticular, summed log-ratios of stored (behavior-sampled)
+chains estimate KL(πbeh∥πt),
+which matches the for-
+ward direction to O(ˆδ3/2);
+(c) every marginal obeys
+TV(pθ(zk|s), pθ′(zk|s)) ≤
+p
+KL(πθ(c|s)∥πθ′(c|s))/2.
+Proof. Chain rule of KL for the Markov joint: the initial
+terms cancel (same law); each conditional term is the equal-
+covariance Gaussian KL ∥∆µ∥2/(2σ2
+k), which is symmetric,
+giving (a). (b) is the definition of KL applied to the prod-
+uct density; the direction gap is bounded by P
+k sup(D2
+k/2)
+times the marginal TV, which is O(ˆδ ·
+p
+ˆδ) by (c). (c) is
+data processing (zk is a pushforward of the chain) followed
+by Pinsker.
+□
+Remark 5 (The
+implemented
+ratio
+is
+a
+geometric
+mean) The implementation averages per-coordinate log-
+probabilities over the executed chunk and action dimen-
+sions (M
+=
+hexec × Da coordinates; M
+=
+112 on
+TRANSPORT, 8 on D3IL), so the ratio it clips and the KL
+it monitors live on the scale log ˜w =
+1
+M log w.
+Conse-
+quences, exact under Lemma 6(a): the monitored k1 statis-
+tic estimates KL/M and the k3 statistic ≈KL/M 2; and
+E[ ˜w2] = exp
+ D2(2 −M)/M 2
+≤1 for M ≥2, so
+dimension-normalized second moments are compressive and
+must be converted before being read as effective-sample-size
+statements about the true ratio w.
+Two facts are scale-
+invariant and unaffected: the linearity in age of mean log-
+ratios (a linear functional), and all regime comparisons made
+on a common scale (e.g., the trust region’s adaptive budget,
+Fig. 7).
+Conversely, the drift that enters the outer-MDP
+bounds (Facts 1–2) is the executed-chunk marginal’s TV,
+which by Lemma 5(c) is controlled by the chain KL; the
+summed scale is an over-estimate of the decision-relevant
+drift and should not be read as a warning sign.
+Lemma 6 (Gaussian log-ratio law) Fix (s, zk) and let
+zk−1 ∼πt−a(·|zk, s). Then: (a) log wk ∼N(−D2
+k/2, D2
+k)
+exactly, and the per-step conditional KL (either direction)
+is D2
+k/2; (b) under Assumption 4, pointwise Dk(πt−a →
+πt) ≤a
+p
+2ˆδk (triangle inequality on mean functions at the
+same conditioning point:
+√
+KL telescopes for fixed-variance
+Gaussians without invoking Pinsker); (c) Ec∼πt−a[w2] ≤
+exp
+  P
+k supzk D2
+k
+
+≤e2a2ˆδ, hence ESSa ≥Ne−2a2ˆδ and
+the IS contribution to σ2
+a is bounded by e2a2ˆδ · σ2
+0,sup; (d)
+E| log w| ≤a2ˆδ +
+p
+2/π a P
+k
+p
+2ˆδk, linear in age to lead-
+ing order, while E[w2] −1 = O(a2ˆδ) is quadratic in age.
+Proof. (a) At x = µ2 + σε, log N (x;µ1,σ2I)
+N (x;µ2,σ2I) = −∥∆µ∥2
+2σ2
+−
+⟨∆µ,ε⟩
+σ
+, Gaussian with the stated moments; the mean is forced
+by E[w] = 1. (b) ∥µπt −µπt−a∥≤P
+j ∥µj+1 −µj∥at the
+same (zk, s), and each summand is σk
+p
+2 KLj,k ≤σk
+p
+2ˆδk
+by (a). (c) E[w2
+k | zk] = eD2
+k (log-normal second moment
+with the pinned mean); the later factors are measurable w.r.t.
+the earlier steps, so peeling innermost-out and bounding each
+conditional factor by its supremum gives the product bound;
+insert (b). (d) E|N(m, v)| ≤|m|+
+p
+2v/π per step and sum;
+for the second claim expand e2a2ˆδ −1.
+□
+Lemma 7 (Two moments of the dimension-normalized
+ratio) Fix (s, zk), let zk−1 ∼πt−a(·|zk, s), ˜wk = w1/M
+k
+,
+Dk as in Lemma 6, ∆k := µπt −µπt−a, Jk := ∂θµπt.
+Exactly: (a) E[ ˜wk | zk] = exp
+ −(M−1)D2
+k
+2M2
+
+, hence 0 ≤
+1 −E[ ˜wk | zk] ≤
+(M−1)D2
+k
+2M2
+≤a2ˆδk/M: the mean-ratio
+identity fails only at second order in drift, with a G-free con-
+stant, so a baseline b(s) leaks into the implemented surro-
+gate value by at most |b(s)| a2ˆδk/M. (b) E[ ˜wk ∇θ log πt |
+zk] = −(1 −
+1
+M ) E[ ˜wk | zk] J⊤
+k ∆k/σ2
+k, so the baseline term
+of the implemented gradient (∇θ ˜w = ˜w ∇θ log πθ/M) does
+not cancel; its norm is at most |b(s)| M−1
+M 2 Gin a
+p
+2ˆδk: first
+order in a
+p
+ˆδ, the currency of Lemma 3.
+Remark 6 (What this lemma does and does not establish)
+The lemma bounds two moments; it is not an implementa-
+tion bridge. (i) The tilting in part (b) shows the normalized
+ratio corrects only a 1/M fraction of the action-distribution
+23
+
+
+[PDF page 24]
+Domain
+age
+E| log ˜w|
+p99| log ˜w|
+corr(Ab, Arb)
+sign-agree
+E[ ˜w2]
+E[w2]
+E| ˜w−clip|
+|Vnow−Vb|
+TRANSPORT (M=112)
+1
+0.0051
+0.031
+0.87
+0.74
+0.997
+5.8
+3×10−5
+0.39
+2
+0.0059
+0.034
+0.75
+0.70
+0.996
+4.8
+1×10−5
+0.43
+3
+0.0075
+0.045
+0.68
+0.60
+0.993
+24.1†
+4×10−5
+0.45
+D3IL AVOID (M=8)
+1
+0.0196
+0.112
+0.93
+0.88
+0.998
+1.11
+7×10−4
+0.32
+2
+0.0334
+0.183
+0.85
+0.73
+0.988
+1.22
+2.7×10−3
+0.52
+3
+0.0474
+0.231
+0.75
+0.58
+0.979
+1.33
+6.2×10−3
+0.78
+HOPPER (M=12)
+1
+0.0025
+0.010
+0.99
+0.93
+1.000
+—
+0
+0.03
+2
+0.0035
+0.014
+0.95
+0.88
+1.000
+—
+0
+0.06
+3
+0.0044
+0.018
+0.87
+0.81
+1.000
+—
+0
+0.09
+Kitchen (COMPLETE, M=36)
+1
+0.0059
+0.047
+0.82
+0.87
+0.997
+—
+4.7×10−4
+0.57
+2
+0.0076
+0.061
+0.66
+0.83
+0.996
+—
+4.5×10−4
+0.49
+3
+0.0083
+0.050
+0.75
+0.79
+0.995
+—
+3.7×10−4
+0.51
+Table 8: Per-age replay diagnostics across four domains (age = policy updates since collection, with calendar-age accounting in the Age
+accounting note of this appendix; single-seed instrumented probes, each cell pooling all logged minibatch diagnostics at iterations ≥6;
+CHORD H=4, τ=0.003 probes; Ab/Arb = birth-time / re-baselined advantage).
+˜w is the implemented dimension-normalized ratio; the
+summed true-ratio second moment E[w2] (Remark 5) is reported where logged. Note its magnitude on TRANSPORT (M=112): the geometric-
+mean form the update actually applies is what keeps the measured importance-weighting second moment ≤1.014. Note also E[ ˜w]̸ = 1
+(Lemma 7), so this second moment alone does not bound the normalized IS variance; the direct evidence is the measured per-age gradient
+variance (Fig. 9b). †mean over the two logged diagnostics (6.2 and 42.0; max 42), a fragile cell we report for transparency. Drift (E| log ˜w|)
+is linear in age in every domain with task-dependent slope; birth-vs-re-baselined credit agreement (corr, sign-agree) decays with age; the last
+column is the mean clipping distortion E| ˜w −clip( ˜w)| (not a clip probability), which stays negligible in the low-drift domains.
+shift (q ˜w has mean µbeh + ∆k/M, versus the exact-IS tar-
+get µbeh + ∆k): for general advantage-dependent integrands
+the gap to exact IS is first order, ≈(1−1
+M )∥∆k∥/σk, with
+no M suppression:
+for large M, ˜w →1 and the im-
+plemented update performs almost no distributional correc-
+tion, relying instead on the trust region and small measured
+drift. (ii) The absolute 1/M factor in the leakage bound is
+matched by the 1/M scaling of the implemented gradient sig-
+nal (∇θ ˜w = ˜w∇θ log πθ/M), so the relative distortion is not
+M-suppressed. (iii) The lemma treats the unclamped ratio;
+the implementation clamps log-probabilities. (iv) The age-0
+coincidence with DPPO holds at the first evaluation of each
+iteration; within-iteration PPO passes move θ off πbeh at ev-
+ery age, identically for CHORD and DPPO.
+Proof.
+(a)
+By
+Lemma
+6(a),
+log ˜wk
+|
+zk
+∼
+N(−D2
+k/(2M), D2
+k/M 2);
+the
+log-normal
+mean
+gives
+the display; 1 −x
+≤
+e−x
+≤
+1 and D2
+k
+≤
+2a2ˆδk
+(Lemma 6(b)) give the bracket.
+(b) log wk is linear
+in zk−1, so ˜wk
+∝
+exp(⟨∆k, zk−1⟩/(Mσ2
+k)); exponen-
+tial tilting of N(µ′, σ2
+kI) shifts its mean by ∆k/M, so
+E[ ˜wkf(zk−1)] = E[ ˜wk] Ez∼N(µ′+∆k/M, σ2
+kI)[f(z)].
+The
+score of πt is linear in zk−1 and evaluates at the tilted
+mean to −(1 −
+1
+M )J⊤
+k ∆k/σ2
+k.
+For the norm, write
+J⊤
+k ∆k/σ2
+k = Dk · J⊤
+k ˆu/σk with ˆu = ∆k/∥∆k∥; J⊤
+k ˆu/σk
+is the score at the one-σ point µπt + σkˆu, bounded by Gin;
+insert Lemma 6(b), E[ ˜wk] ≤1, and the 1/M prefactor of
+∇θ ˜w.
+□
+Corollary 2 (Bias is first-order in drift; IS variance is
+second-order) In the common currency ˆδ: the staleness bias
+of an age-a slice is at most κ a
+q
+ˆδ/2 (Lemma 3 with δ ≤ˆδ),
+which is first-order in a
+p
+ˆδ, while the importance-weighting
+variance inflation is e2a2ˆδ −1 = O(a2ˆδ), which is second-
+order. Within the IS channel (the only variance channel this
+bounds; state-distribution and target-staleness contributions
+to σa are measured, not bounded, as in Proposition 3), replay
+degrades through bias before it degrades through variance,
+in the small-drift asymptotic where these bounds are infor-
+mative (empirically consistent in all measured regimes). The
+exponential bound is sharp only for small a2ˆδ; at large drift
+the hard clamps take over.
+Lemma 8 (Per-step subsampling; occupancy shift with-
+out the K factor) (a) Sampling denoising indices uniformly
+gives an unbiased (up to the fixed 1/K, resp. mean-over-
+pairs, normalization shared with on-policy DPPO) estimator
+of the all-steps objective: subsampling adds variance, never
+bias. (b) Let ginner
+t
+be the current inner-MDP gradient (the
+DPPO objective at age 0) and Gin the per-step score bound.
+Under Assumptions 2, 3, 4, the exact-IS per-step replay esti-
+mator obeys
+
+
+E[ˆgsub
+t,a ] −ginner
+t
+
+
+ ≤κ a
+p
+δ/2 + GinAmax a
+q
+ˆδ/2,
+i.e., the inner-occupancy term carries no factor of K.
+Proof. (a) Linearity of expectation over the uniform index.
+(b) Exact per-step IS corrects the sampled action at step k;
+the residual is the occupancy mismatch, split as ∥dt−a −
+dt∥T V (inside κ, Fact 1) plus Es TV(pt−a(zk|s), pt(zk|s)).
+By Lemma 5(c) the latter is at most
+p
+KLchain/2, and by
+24
+
+
+[PDF page 25]
+Lemma 6(b) KLchain = P
+k E[D2
+k/2] ≤a2ˆδ; hence the shift
+is ≤a
+q
+ˆδ/2 uniformly in k. TV sub-additivity across steps
+would cost a factor K; one application of Pinsker at the chain
+level costs only the square root of the summed KLs.
+□
+Proposition 6 (Optimal age weights:
+water-filling) Let
+ˆgq = PH−1
+a=0 qaˆgt,a with q on the simplex, slices indepen-
+dent given the policy sequence, σa ≈σ, and v := σ2/N,
+β := κ2δ/2 (so that uniform weights recover Proposition 3
+exactly: β(P
+a a/H)2 = κ2δ
+8 (H −1)2). Then
+MSE(ˆgq) ≤F(q) := v
+X
+a
+q2
+a + β
+ X
+a
+qaa
+2
+,
+F is strictly convex with the unique water-filling minimizer
+q⋆
+a =
+ ν −2β¯a⋆a
+
++/(2v), a linearly decreasing ramp trun-
+cated at a cutoff age; in the continuum limit the cutoff is a⋆=
+(12σ2/(Nκ2δ))1/3 = 31/3H⋆with q⋆(a) ∝(a⋆−a)+. (A)
+As δ →0 at fixed window, q⋆→uniform: λ = 1 is bound-
+optimal exactly in the low-drift regime where replay wins.
+(B) (Continuum asymptotic) minH F(uniformH)
+
+F(q⋆) =
+34/3/4 ≈1.082: age-shaping improves the bound by at most
+8.2% over tuned-uniform, at every (N, δ).
+(C) Along the
+geometric family qa ∝λa (the λage of Eq. 5): F ′(1) =
+2β¯a Var(a) > 0, so λ⋆< 1 strictly for δ > 0, λ⋆→1
+as δ →0, and the excess of λ = 1 is O(δ2), i.e., second-
+order, while the choice of H is first-order: tune H, leave
+λ = 1. This parallels the sample-reuse programs of GePPO
+(Queeney, Paschalidis, and Cassandras, 2021); the objective
+here is the gradient MSE under the drift model (bias enters
+squared through a rank-one term), yielding the closed-form
+cutoff tied to the cubic law and the no-shaping conclusion
+(A)–(C), where GePPO’s penalty-plus-ESS program yields
+reuse weights it recommends deploying.
+Proof. Bias by linearity and the triangle inequality over slices
+(Lemma 3); variance by independence.
+∇2F
+= 2vI +
+2βaa⊤≻0. KKT on the simplex: 2vqa + 2β¯aa = ν −µa;
+complementary slackness gives the ramp with prefix support.
+Continuum: normalizing q(a) = c(a⋆−a)+ gives c = 2/a⋆2,
+¯a = a⋆/3; the boundary condition q(a⋆) = 0 with stationarity
+yields a⋆3 = 6v/β = 3H⋆3. (B): F(uniformH) = v/H +
+βH2/4, minimized at H⋆3 = 2v/β with value
+3
+2v/H⋆;
+F(q⋆) = 2v/a⋆= 2·3−1/3v/H⋆. (C): ˙qa|λ=1 = (a−¯a)/H,
+so
+d
+dλ
+P q2
+a = 0 and
+d
+dλ
+P qaa = Var(a) = (H2 −1)/12;
+strict convexity converts F ′(1) = O(δ) into an O(δ2) excess
+at the geometric-family optimum.
+□
+Corollary 3 (A sufficient condition for re-baselining gain)
+Fix an age slice and suppose ρ(s) ∈[ρmin, ρmax] with ρmin >
+0 (an explicit assumption: w > 0 alone does not give a uni-
+form lower bound, since the score norm can vanish). With
+∆V := Vϕ,now −Vbirth and ε2 := ∥Vϕ,now −b⋆∥L2(d′),
+Var(Vbirth) −Var(Vϕ,now) ≥
+1
+N
+
+ρmin E[∆2
+V ] −2ρmax ε2
+q
+E[∆2
+V ]
+
+,
+strictly positive whenever the measured critic drift exceeds the
+critic-suboptimality threshold,
+p
+E[∆2
+V ] > 2(ρmax/ρmin)ε2.
+We do not estimate b⋆, ε2, or ρmin / max in our runs, so
+whether the threshold holds is not verified; the V -drift panel
+of Fig. 4 measures only ∆V , and the design choice is sup-
+ported empirically by the ablation (Table 6).
+Proof. From Proposition 4, Var(b) −Var(b⋆) =
+1
+N E[ρ (b −
+b⋆)2]. Subtract the two instances and expand (Vb −b⋆)2 −
+(Vn −b⋆)2 = ∆2
+V −2∆V (Vn −b⋆); bound the square term
+below with ρmin and the cross term with Cauchy–Schwarz
+and ρmax.
+□
+Lemma 9 (Behavior-centered clipping implies approxi-
+mate current-centered clipping) Let w = πt/πbeh at an
+age-a data point and let r = πθ/πbeh be the implemented
+(behavior-centered) ratio, clipped to [1 −ϵ, 1 + ϵ].
+Writ-
+ing rt = πθ/πt = r · u with u = 1/w: on the event
+|w −1| ≤1
+2, the behavior-centered clip range is contained
+in a current-centered clip of radius ϵ + 2|w −1|(1 + ϵ).
+Moreover: (i) by Lemma 6(a)–(b), with probability ≥1 −q
+over the sampled point, |w −1| = O
+ a
+q
+ˆδk ln(1/q)
+
+; (ii)
+distribution-free, P(|w −1| ≥x) ≤3 ¯Ka/x2 for x ≤
+1
+2,
+where ¯Ka is the measured occupancy-averaged age-a KL, us-
+ing h(1 ± x) ≥x2/3 on [0, 1
+2] and Markov. Hence CHORD’s
+fixed-radius behavior-centered clip is, per sample with high
+probability, a current-centered clip whose radius degrades
+linearly in age, on the same scale as Lemma 3; this quan-
+tifies the concern that stale proximal centers degrade PPO
+(Queeney, Paschalidis, and Cassandras, 2021).
+Proof. Containment: |rt −1| ≤u|r −1| + |u −1| ≤ϵ +
+|u −1|(1 + ϵ) and |u −1| = |w −1|/w ≤2|w −1| for
+|w −1| ≤1
+2. (i) Gaussian tail on log w, exponentiate. (ii)
+h(w) = (w −1) −log w is decreasing on (0, 1), increasing
+on (1, ∞); h(1 + x) ≥x2
+2 −x3
+3 ≥x2
+3 and h(1 −x) ≥x2
+2 on
+[0, 1
+2]; Markov on h.
+□
+Proposition 7 (Tightness) (a) If γ = 0 (contextual bandit),
+the exact-IS replay estimator (6) is exactly unbiased at every
+age: both channels of Lemma 3 require γ > 0, so staleness
+cost is an MDP phenomenon; the chain itself replays for free.
+(b) The linear-in-age rate is attained: let s0 have actions u
+(terminate, reward 1) and d (self-loop, reward 0) with πj =
+Bern(pj) drifting at KL = δ per iteration. Then V π(s0) =
+p/(1 −γ(1 −p)), dπ(s0) = (1 −γ)/(1 −γ(1 −p)), and the
+exact-IS stale expectation collapses to g(pt−a) with g(p) =
+(1 −γ)2/(1 −γ(1 −p))2; since |g′| ≥2γ(1 −γ)2 > 0 and
+g is strictly monotone, the two bias channels reinforce and
+∥E[ˆgt,a] −gt∥= Θ(a
+√
+δ) for a ≤a0(δ).
+Proof. (a) With d′ = d = ρ0 and Qπ′ = Qπ (both policy-
+independent at γ = 0), both channels in the proof of Lemma 3
+vanish.
+(b) Direct computation: the Bernoulli score gives
+Ea∼π[∇log π Qπ′] = Qπ′(u) −Qπ′(d) = 1 −γV π′; mul-
+tiplying by the stale visitation dπ′(s0) gives g(p′); Bernoulli
+25
+
+
+[PDF page 26]
+drift at KL = δ has |pj+1 −pj| = Θ(
+√
+δ) for p bounded away
+from {0, 1}; the mean value theorem on the monotone g gives
+the rate.
+□
+Proposition 8 (The trust-region statistic concentrates) Let
+c
+KL =
+1
+m
+Pm
+i=1 h( ˜wi) be the implemented k3 statistic over a
+minibatch of m transitions drawn without replacement from
+the buffer, with h ≥0 and | log ˜wi| ≤B (hard clamps).
+Its estimand is ¯K = Ebuffer[h( ˜w)], the occupancy-averaged,
+mixed-age, dimension-normalized divergence (≈KL/M 2 to
+leading order, Remark 5). Then, with vh the population vari-
+ance and Uemp the population range of h( ˜w) (both com-
+putable from logs; Hoeffding’s without-replacement reduc-
+tion applies to the Bernstein MGF),
+P
+ | c
+KL −¯K| ≥ϵ
+
+≤2 exp
+
+−mϵ2
+2vh + 2
+3Uempϵ
+
+,
+and under Lemma 6(a), vh = O(a4ˆδ2
+k/M 4) (multiplicative
+scale).
+Union-bounding over the a-priori pass grid Pmax
+(epochs × minibatches, fixed in the configuration): if every
+executed pass ends with c
+KL ≤τ −ϵ(m, β) on a fresh evalua-
+tion minibatch, then ¯K ≤τ for all passes simultaneously with
+probability ≥1 −Pmaxβ. Algorithm 2 implements the plain
+thresholded training-minibatch statistic without the margin
+or the fresh evaluation minibatch (and keeps the overshoot
+pass); the proposition states what the stricter protocol would
+guarantee; it is not a property of the runs we report. The re-
+maining gaps of Assumption 2, occupancy-average vs. supre-
+mum and the single kept overshoot pass, are unchanged and
+stated there.
+Proof. h ≥0, bounded on the clamp range; Bernstein’s in-
+equality for bounded variables, valid under sampling with-
+out replacement by the convex-order reduction of Hoeffding
+(1963, §6). The variance bound follows from E[h | z] =
+D2/(2M 2) + O(D4) and Var(h) = O(D4/M 4) under the
+Gaussian law. The union bound is over a deterministic grid,
+avoiding optional-stopping issues; evaluating the stopping
+statistic on a fresh minibatch decouples it from the parame-
+ters updated within the pass.
+□
+H
+Per-Seed Results and Frozen Con-
+firmatory Protocol
+Per-seed final-window success (exploratory cells).
+The
+two methods share seed IDs; the paired difference column is
+the primary quantity. Extracted from the per-run Hydra logs
+with collision-checked matching; runs whose log files were
+entangled by same-second launch collisions were re-run and
+are excluded.
+Current frozen confirmatory protocol (v2 summary; the
+full hashed protocol file and frozen analysis script accom-
+Seed
+DPPO
+CHORD
+diff
+TRANSPORT n=10
+42
+0.100
+0.408
++0.308
+43
+0.117
+0.675
++0.558
+44
+0.008
+0.550
++0.542
+45
+0.000
+0.475
++0.475
+46
+0.008
+0.508
++0.500
+∆= +0.477 ± 0.100, CI95 [0.353, 0.600]
+SQUARE n=5
+42
+0.583
+0.767
++0.183
+43
+0.550
+0.683
++0.133
+44
+0.517
+0.683
++0.167
+45
+0.417
+0.583
++0.167
+46
+0.500
+0.567
++0.067
+∆= +0.143 ± 0.047, CI95 [0.086, 0.201]
+SQUARE n=3
+42
+0.528
+0.639
++0.111
+43
+0.361
+0.611
++0.250
+44
+0.361
+0.500
++0.139
+45
+0.250
+0.556
++0.306
+46
+0.417
+0.500
++0.083
+∆= +0.178 ± 0.095, CI95 [0.059, 0.296]
+Table 9: Per-seed final-window success for the three tested cells
+(mean of the last three evaluations; ± is SD with ddof 1 of the paired
+differences; CI95 uses the t4 quantile). All 15 paired differences are
+positive; one-sided exact sign test p = 1/32 per cell (Holm 0.094).
+These cells are exploratory: seeds 45–46 were added after the three-
+seed results were known.
+pany the submission).
+Consolidated as a single canoni-
+cal protocol (v2) before any confirmatory run started; ear-
+lier versions (v1: five pairs, unpaired primary) are super-
+seded and so marked in the protocol file’s changelog. De-
+sign: cells TRANSPORT n=10, SQUARE n=5, SQUARE n=3;
+methods DPPO vs. CHORD (H=4, τ=0.003, re-baseline on,
+the paper’s single configuration); fresh seeds 47–54 (eight per
+method per cell, 48 runs; no prior run of this project used
+these seeds); endpoint identical to the paper (final-window
+success: mean of the evaluations at iterations 70/80/90).
+Primary test (fully defined): one-sided exact sign test on
+the count of positive paired differences, T = #{di > 0},
+p = 2−neff P
+k≥T
+ neff
+k
+
+, exact zeros dropped, cell inconclu-
+sive if neff < 6; Holm across the three cells. The statistic
+uses signs only (T=8 →p = 1/256; T=7 →p = 9/256).
+Paired means, SDs, t-CIs, Wilcoxon signed-rank, and the
+magnitude sign-flip of the mean are descriptive; unpaired ex-
+act Mann–Whitney over all
+ 16
+8
+
+= 12,870 assignments ( 1
+2
+tie credit) is a labeled sensitivity analysis. Three-tier success
+criteria per cell: (1) statistically replicated: sign test Holm-
+significant at 0.05; (2) practically meaningful: paired mean
+above the margin (+0.10 TRANSPORT, +0.05 SQUARE); (3)
+strongly confirmed: lower 95% paired-CI bound above the
+margin. Headline criterion: direction replicates in all three
+cells and TRANSPORT reaches tier 1. Power (labeled an op-
+timistic normal plug-in from outcome-aware exploratory mo-
+26
+
+
+[PDF page 27]
+ments; not a guarantee): P(T=8) ≈1.00/0.99/0.78 per cell;
+P(TRANSPORT tier 1) ≈1.00. Failure rules: a run is valid iff
+its log has 9–12 evaluations and an unshared output directory
+(the collision rule); crashes rerun the same seed once, then
+the pair is dropped and reported; no seed replacement; pro-
+tocol changes are prohibited once any confirmatory evalua-
+tion output is known. The analysis is executed by a frozen
+script; its SHA-256, the protocol file’s, and the extraction
+matcher’s are recorded in the protocol file. Transport facto-
+rial: a pre-specified completion analysis, not a blind prereg-
+istration; three of four cells were partially known at specifi-
+cation time. Sole inferential contrast: the replay main effect
+(count-based sign test on per-seed effects across the shared
+seeds, one-sided, predicted ≈+0.45). The trust-region main
+effect and the interaction (both predicted ≈0) are assessed by
+equivalence: declared negligible only if the 90% paired CI
+lies within ±0.10, otherwise reported as unresolved.
+Per-seed
+values
+for
+the
+remaining
+paired
+cells
+(3
+seeds
+each).
+TRANSPORT
+n=25:
+DPPO
+(0.417, 0.347, 0.217),
+CHORD
+(0.553, 0.540, 0.590),
+diffs (+0.137, +0.193, +0.373);
+SQUARE n=10:
+DPPO
+(0.625, 0.667, 0.625),
+CHORD
+(0.617, 0.692, 0.608),
+diffs
+(−0.008, +0.025, −0.017);
+LIFT:
+DPPO
+(0.942, 0.975, 0.983),
+CHORD
+(0.975, 0.992, 0.983),
+diffs
+(+0.033, +0.017, 0.000);
+CAN:
+DPPO
+(0.950, 0.950, 0.975), CHORD (0.967, 0.942, 0.967), diffs
+(+0.017, −0.008, −0.008). Seeds 42/43/44 in order; these
+back the corresponding error bars of Fig. 6.
+Factorial
+cells
+and
+DAWR,
+per
+seed
+(TRANSPORT
+n=10, seeds 42–46 / 42–44).
+H=1/TR-on (full CHORD
+stack,
+no
+replay):
+(0.033, 0.000, 0.150, 0.033, 0.008),
+mean 0.045.
+H=4/TR-off (replay,
+no trust region):
+(0.433, 0.675, 0.550, 0.475, 0.508),
+mean
+0.528;
+seed
+42
+is
+the
+archival
+June-29
+run
+with
+identical
+over-
+rides,
+and seeds 43–46 were launched for the com-
+pletion analysis.
+H=1/TR-off (DPPO) and H=4/TR-
+on (CHORD) are in Table 9.
+Per-seed replay effects:
+(+0.354, +0.617, +0.471, +0.458, +0.500). DAWR (identi-
+cal protocol): final-window (0.000, 0.000, 0.000) from starts
+of 0.15–0.25.
+27

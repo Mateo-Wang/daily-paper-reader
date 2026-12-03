@@ -1,0 +1,1565 @@
+
+[PDF page 1]
+UnboundRun: Real-Time Endless Parkour Worlds with
+3D Visibility-Guided Memory
+Xiyao Deng1,2,†
+Zhiyang Deng1,2,†
+Xingyi Yang3,∗
+Yeying Jin1,2,∗,‡
+1Tencent
+2National University of Singapore
+3The Hong Kong Polytechnic University
+Project Page: yeyinglab.github.io/UnboundRun
+Code: github.com/YeyingLab/UnboundRun
+Abstract
+Playable generative worlds must preserve the appearance of previously rendered surfaces across long-horizon revisits
+during real-time exploration—a capability we call interactive appearance persistence. Evaluating this capability under
+real-time interaction requires trajectories that combine rapid, controllable actions with nonlinear motion and long intervals
+between visits. Benchmarks based on passive video, short rollouts, or gradual camera motion capture only part of this
+setting. To generate these conditions reproducibly, we construct a procedural parkour environment that lets us vary scene
+layouts, control routes, and replay them with exact geometry. We use it to build Parkour-Revisit for geometry-aligned
+evaluation and UnboundRun-Pairs for synchronized whitebox–RGB supervision. We address this task with UnboundRun,
+a real-time world model that combines agent-guided course extension with a two-step causal renderer conditioned on
+whitebox observations and a style frame. Its training-free 3D visibility-guided memory uses exact engine geometry to
+retrieve historical key–value entries according to occlusion-aware surface visibility and restricts attention within those
+entries to tokens corresponding to currently visible surfaces. On Parkour-Revisit, UnboundRun reduces revisit LPIPS from
+0.380 with FIFO-19 to 0.314 with the renderer and active-history budget held fixed. The full pipeline achieves 40 FPS at
+832×480 on three GPUs.
+run
+wall run
+jump
+vault
+slide
+balance
+turn
+climb
+UnboundRun
+real-time · endless
+0 s
+18 s
+36 s
+54 s
+long-horizon generation
+t = 17 s: whitebox
+ours  ✓
+rolling cache  ✗
+4 s
+8 s
+12 s
+16 s
+…
+3D visibility-guided
+memory
+revisit after turning back
+Figure 1: UnboundRun renders an endless, procedurally extended parkour world from a whitebox stream and one style frame in
+real time. Top: our output for eight moves in eight styles (inset: the whitebox input). Bottom left: two 56 s runs, sampled every 18 s.
+Bottom right: after the runner turns back at 17 s, the roof first seen at 4 s comes back into view; the rolling cache only holds the
+recent window and repaints it, while 3D visibility-guided memory retrieves the first visit using engine-derived visibility.
+1
+Introduction
+Recent advances in causal video generation are bringing
+generative worlds closer to real-time play [6, 15, 18, 26].
+†Work done during internships at Tencent, supervised by Yeying
+Jin.
+∗Corresponding authors.
+‡Project Lead.
+As players explore a world and return to previously vis-
+ited places, the model must preserve the appearance
+it assigned to surfaces on earlier visits.
+We call this
+requirement interactive appearance persistence. Engine-
+conditioned renderers can follow scene geometry and
+motion [4, 10, 27], but preserving the appearance of a
+1
+arXiv:2612.02942v1  [cs.CV]  2 Dec 2026
+
+
+[PDF page 2]
+surface requires recovering information from earlier views
+that may have left the renderer’s local context.
+General video benchmarks such as VBench [7] measure
+visual quality and temporal consistency. WorldPlay [15]
+compares corresponding frames along outgoing and re-
+turn paths. Closing the Loop [11] evaluates mined naviga-
+tion loops and panorama-based rotation and zoom revisits.
+LoopBench from WorldTrace [20] varies revisit topology,
+duration, orientation, and repetition. We complement
+these settings with procedurally generated, replayable
+parkour routes combining rapid viewpoint changes, occlu-
+sion, and delayed revisits. Exact engine geometry aligns
+co-visible static surfaces across views, enabling appear-
+ance comparisons even when camera poses differ.
+We use first-person parkour to construct these con-
+ditions. Jumps and sharp turns induce rapid viewpoint
+changes, while detours and occluders allow previously
+seen surfaces to reappear after long gaps. A procedu-
+ral engine lets us vary layouts, specify revisit patterns,
+and replay the same routes across methods. We intro-
+duce Parkour-Revisit, a benchmark of 90 engine-generated
+routes lasting 30–56 s.
+Its 70 revisiting routes cover
+loops, reversals, occlusion, and distant landmarks, and its
+20 forward-only routes serve as controls for continuous
+traversal. We use engine geometry to align observations
+and measure appearance consistency on co-visible static
+regions. Synchronized replay in the whitebox renderer
+and Unreal Engine also yields UnboundRun-Pairs, a dataset
+of whitebox–RGB videos for training.
+These revisits place two demands on the renderer’s
+memory. It must find relevant observations after a rolling
+cache would have evicted them, and it must identify which
+parts of those observations correspond to surfaces visible
+now. Existing memory methods retrieve views by camera
+pose [24], compress history into persistent slots [20], or
+combine pose retrieval with depth-reprojection attention
+biases [11]. Under occlusion, nearby cameras can observe
+different surfaces, and even a relevant historical view can
+contain many tokens unrelated to the current observation.
+We address this setting with UnboundRun (Fig. 1),
+a real-time world model that combines agent-guided,
+engine-validated course extension with a two-step causal
+renderer conditioned on whitebox observations and a
+single style frame. Its training-free 3D visibility-guided
+memory uses exact engine geometry to determine which
+previously rendered surfaces are visible in the current
+block. Within a fixed active-history budget, the same
+visibility signal guides retrieval of historical key–value
+entries and restricts attention within those entries to the
+corresponding visible tokens.
+On the 70 revisiting routes, UnboundRun achieves an
+LPIPS of 0.314, compared with 0.380 for FIFO-19 and
+0.329 for our reimplementation of Closing the Loop, with
+the renderer and active-history budget held fixed (Tab. 2).
+In an interactive browser deployment, the full pipeline
+with visibility-guided memory enabled achieves 40 FPS
+at 832×480 on three GPUs.
+Our contributions are threefold.
+• We present UnboundRun, a real-time generative world
+model for first-person parkour that combines agent-
+guided, engine-validated course extension with a two-
+step causal renderer conditioned on whitebox observa-
+tions and a single style frame.
+• We introduce 3D visibility-guided memory, a training-
+free mechanism that uses exact engine geometry to
+jointly control historical KV retrieval and token access
+through occlusion-aware surface visibility.
+• To study interactive appearance persistence, we intro-
+duce Parkour-Revisit, a benchmark that uses controlled
+parkour trajectories to evaluate appearance consistency
+on geometrically aligned surface regions across long-
+horizon revisits; UnboundRun-Pairs, a dataset of pixel-
+aligned whitebox–RGB videos for renderer training.
+2
+Related Work
+Video world models. Interactive video world models
+generate observations in response to actions, enabling
+exploration in learned environments [3, 5, 18]. Efficient
+causal video generation provides a foundation for their
+deployment. CausVid [26] distills bidirectional video dif-
+fusion into a few-step autoregressive generator, while
+Self Forcing [6] reduces the training–inference mismatch
+by training on self-generated rollouts. LongLive [23]
+supports long streaming generation through long-video
+training, short-window attention, and cache updates for
+changing prompts. Causal Forcing++ [29] initializes
+few-step autoregressive students through causal consis-
+tency distillation, followed by distribution-matching train-
+ing. Our renderer follows the Causal Forcing++ training
+pipeline and adapts it to whitebox-conditioned video gen-
+eration, while a game engine maintains world state and
+executes actions.
+Engine-driven generative rendering. Generative ren-
+derers synthesize appearance from structural observations
+while an engine controls geometry and motion. Condi-
+tioning interfaces range from depth and semantic maps in
+general video models [8, 12] to untextured whitebox ob-
+servations and material-aware G-buffers. AlayaRenderer-
+Flash [10] combines G-buffer conditioning with few-step
+autoregressive generation and lightweight distilled codecs.
+SolarRenderer [4] supports diverse structural represen-
+tations and provides a block-causal streaming variant.
+Magpie [27] separates engine-controlled gameplay from
+whitebox-conditioned visual generation, using a style
+frame and text for initialization and camera informa-
+tion for historical retrieval.
+Building on this engine–
+renderer separation, UnboundRun focuses on continu-
+ous first-person parkour, combining agent-guided, engine-
+2
+
+
+[PDF page 3]
+validated course extension with 3D visibility-guided mem-
+ory for consistent revisits.
+Memory for persistent generative worlds. Long roll-
+outs require access to observations outside the local atten-
+tion window. WorldMem [21] retrieves past observations
+and incorporates them through learned state-aware mem-
+ory attention. GEN3C [13] maintains a 3D cache of past
+observations and conditions video generation on its ren-
+derings from new viewpoints. Training-free approaches
+instead reuse existing KV representations. WorldKV [24]
+retrieves evicted chunks through camera or action corre-
+spondence and compresses redundant tokens using key
+similarity. WorldTrace [20] maintains memory access
+through in-range virtual temporal positions, with Field
+aggregating historical summaries and Landmark preserv-
+ing selected scene traces. Closing the Loop [11] retrieves
+historical chunks by camera pose and uses depth reprojec-
+tion to apply query-dependent Gaussian attention biases.
+Its source-depth visibility test disables the geometric bias
+for occluded correspondences, leaving ordinary attention
+available. Our 3D visibility-guided memory uses exact
+engine geometry to rank historical entries by the fraction
+of tokens corresponding to static surfaces visible in the
+current block. Within retrieved entries, tokens failing this
+visibility test are masked out of attention, while recent
+context remains fully accessible.
+3
+Method
+3.1
+Problem Formulation
+We study real-time, engine-controlled first-person park-
+our generation. Given player actions, optional course
+instructions, and a style frame 𝐼0, the system generates
+RGB video that follows engine geometry and motion while
+preserving appearance across revisits. At frame 𝑡, the en-
+gine provides a whitebox observation 𝑊𝑡and geometry
+𝐺𝑡= (𝐷𝑡, 𝑁𝑡, 𝑆𝑡, 𝐶𝑡): depth, world-space normals, semantic
+labels, and camera parameters.
+Generation proceeds in four-frame blocks T𝑘= {4𝑘−
+3, . . . , 4𝑘}, 𝑘≥1. Let 𝑐𝑘and 𝑧𝑘denote the encoded white-
+box condition and RGB latent for block 𝑘. Given previously
+committed KV entries B<𝑘and engine geometry, a mem-
+ory controller assembles a bounded active context H𝑘
+containing historical entries and their attention mask:
+H𝑘= M(B<𝑘, 𝐺≤4𝑘),
+𝑧𝑘∼𝑝𝜃( · | 𝑐𝑘, 𝐼0, H𝑘).
+(1)
+The current block’s geometry is available before RGB gen-
+eration, enabling visibility-guided memory access.
+3.2
+Agent-Guided Procedural World
+We extend the parkour course through agent-guided pro-
+cedural generation, allowing players to shape upcoming
+challenges through natural-language requests. Given a
+player instruction, dialogue history, and the current course
+plan, a Qwen3-VL-8B-Instruct agent [2] produces an or-
+dered sequence of supported parkour primitives with
+bounded parameters, including run-up distance, jump
+gap, and turning angle. The procedural engine instanti-
+ates this plan as scene geometry and kinematic motion
+trajectories, then checks parameter bounds, geometric
+feasibility, roof support at traversal endpoints, and spatial
+and temporal continuity. On failure, the agent receives
+the validation errors and may revise the plan once. If vali-
+dation fails again, the system retains the current plan and
+prompts the player to revise the request. Planning runs
+asynchronously with gameplay and rendering. Accepted
+updates affect only segments beyond those already gener-
+ated or prefetched. The engine aligns each new segment
+with the preceding endpoint and heading and blends cam-
+era and body poses across the boundary. Beyond course
+layout, the engine maintains gameplay state, including
+collectible coins, falling rocks, and collapsing floors. We
+evaluate instruction following, validation success, and
+planning latency in Sec. 5.2.
+3.3
+Whitebox-Conditioned Streaming Renderer
+Conditioning.
+We adapt Wan2.2-TI2V-5B [16], using its
+causal VAE to encode aligned RGB and whitebox videos.
+The noisy RGB latents and corresponding whitebox latents
+are concatenated along the channel dimension. Their
+patch embedding is implemented as the sum of the origi-
+nal RGB projection and an additional whitebox projection,
+whose weights and bias are initialized to zero. A single
+style frame 𝐼0 provides the initial sink latent and separate
+reference KV entries that remain accessible throughout
+generation. At inference, Qwen-Image-2.1-Turbo [19]
+generates 𝐼0 by editing the initial whitebox frame accord-
+ing to the player’s style description. The editing instruc-
+tions request changes to materials, colors, and lighting
+while preserving the camera viewpoint, scene layout, and
+character pose. The video renderer retains the backbone’s
+text cross-attention and uses a fixed scene prompt in-
+structing it to follow whitebox geometry and motion and
+match the appearance of 𝐼0. At 832×480, each four-frame
+generation block corresponds to one latent frame with
+𝑃= 15×26 spatial tokens.
+Training. We first adapt the bidirectional backbone to
+paired whitebox–RGB supervision. Following Causal Forc-
+ing++ [29], we then train a causal teacher, perform
+causal consistency distillation for few-step initialization,
+and apply self-forcing distribution matching [6, 25] on
+self-generated history. The adapted bidirectional renderer
+serves as the frozen teacher during distribution matching.
+Our evaluations use the final two-step student.
+Streaming inference. Each step encodes four white-
+box frames and generates an RGB latent through two
+denoising passes, with re-noising between them. Our 3D
+visibility-guided memory assembles recent context and
+relevant historical KV entries within a fixed active budget
+3
+
+
+[PDF page 4]
+(a) Two-step streaming renderer
+Style frame
+Whitebox stream
+Memory bank
+< k: committed K/V
+VAE encoder
+Style tokens
+Whitebox latents ck
+Noisy zk
+Channel
+concat.
+Patch
+embedding
+Ez + Ec
+Ec: zero-init
+History K/V
+selected in (b)
+Fixed scene prompt
+2 denoising steps + clean commit
+N × DiT block
+AdaLN(t)
+Engine-masked
+self-attention
+read
+History K/V
+Current Q
+visibility mask from (b)
+Cross-attention (text)
+FFN
+VAE dec.
+Generated RGB frames
+clean commit → bank
+(b) 3D visibility-guided memory
+1
+Compute surface visibility
+Current k
+History j=14
+3D visibility
+Depth + normals
+Semantics + cameras
+pool
+Token visibility Vk, j
+visible
+occluded
+same visibility mask
+2
+Retrieve top-15 older latents
+sk, j = mean(Vk, j); minimum 5%
+Example candidates
+57%
+j=5
+30%
+j=14
+29%
+j=20
+1%
+j=50
+Below 5%
+7%
+j=58
+Outside top-15
+3
+Read selected tokens
+Retrieved: visible tokens only
+… +
+Recent (4): full
+read
+masked
+History K/V → (a)
+Figure 2: Renderer and 3D visibility-guided memory. (a) A two-step causal renderer generates RGB video from whitebox observations,
+a style frame, and a scene prompt. Channel-concatenated RGB and whitebox latents are patch-embedded using separate projections
+whose outputs are summed; the whitebox projection is initialized to zero. A clean commit pass stores KV entries for future blocks.
+(b) Engine geometry determines token visibility, which guides both history retrieval and attention access. Up to 15 older latents
+are retrieved by visible-token share, subject to a 5% minimum. Only example candidates are shown: 𝑗= 58 passes the minimum
+but falls outside the top-15. Retrieved entries expose only visible tokens, while recent and filling entries remain fully accessible.
+Denoising and clean commit use the same attention mask.
+of one attention sink and up to 19 history latents. An
+additional zero-noise clean commit pass writes the new
+KV entries to the memory bank using the same histori-
+cal context and visibility mask. Causal VAE states persist
+across blocks. The live pipeline overlaps condition en-
+coding, DiT inference with memory, and RGB decoding
+across three GPUs, using CUDA graphs for the fixed-shape
+inference path.
+3.4
+3D Visibility-Guided Memory
+The engine provides the current block’s geometry before
+its RGB frames are generated. We use this information to
+retrieve relevant historical KV entries and control access
+to their tokens. This training-free mechanism stores com-
+mitted history in B<𝑘while limiting active attention to
+one sink and up to 19 history latents. The attention con-
+text is bounded, whereas historical storage and visibility
+evaluation grow with rollout length.
+3D surface visibility. Historical KV entries retain their
+image-grid indexing. We approximate their spatial sup-
+port using the last frame of each historical latent, 𝑠= 4𝑗,
+as a geometric proxy. For a pixel u in this frame, engine
+depth and camera parameters recover its world point and
+project it into a current frame 𝑡∈T𝑘:
+X𝑠(u) = Unproject(u, 𝐷𝑠(u), 𝐶𝑠),
+(v𝑡, ˆ𝑑𝑡) = Project(X𝑠(u), 𝐶𝑡).
+(2)
+Let 𝑚𝑠→𝑡(u) indicate whether the projected point lies in-
+side the current image, is in front of the camera, belongs
+to static surfaces in both views, and passes depth and
+normal consistency checks. Specifically, we require
+𝐷𝑡(v𝑡) −ˆ𝑑𝑡
+ ≤max
+
+2 cm, 0.015 ˆ𝑑𝑡
+
+,
+𝑁𝑠(u)⊤𝑁𝑡(v𝑡) > 0.9,
+where normals are expressed in world coordinates and
+target-view buffers are sampled at the nearest pixel to v𝑡.
+These checks reject geometrically inconsistent correspon-
+dences, including points occluded in the current view.
+For the pixel region P𝑎associated with historical token
+𝑎, we take the union of visibility across the current block
+and pool it to the token grid:
+𝑉𝑘,𝑗(𝑎) = 1
+Í
+u∈P𝑎max𝑡∈T𝑘𝑚4𝑗→𝑡(u)
+|P𝑎|
+> 𝜂
+
+.
+(3)
+Thus, 𝑉𝑘,𝑗(𝑎) describes whether a historical token’s sur-
+face is visible during the current four-frame block. We
+use 𝜂= 0.25 and compute geometry at 416×240, where
+each token corresponds to a 16×16 pixel region. Visibil-
+ity depends only on engine geometry through frame 4𝑘,
+independently of generated RGB content.
+Visibility-guided retrieval.
+We retain the four most re-
+cent latents in full for local continuity, including dynamic
+content. For each older latent, its retrieval score is the
+4
+
+
+[PDF page 5]
+visible-token share:
+𝑠𝑘,𝑗= 1
+𝑃
+𝑃
+∑︁
+𝑎=1
+𝑉𝑘,𝑗(𝑎).
+(4)
+We retrieve up to 15 older latents with the highest scores
+satisfying 𝑠𝑘,𝑗≥0.05, breaking ties in favor of newer
+observations. Denote this set by R𝑘. Unused slots are filled
+with the newest unselected history latents, preserving
+recent context during forward traversal. The assembled
+cache therefore contains three types of history: recent
+entries and filling entries read in full, and retrieved entries
+subject to visibility masking.
+Selected entries are ordered chronologically after the
+sink. The bank stores pre-RoPE keys and their values,
+allowing temporal positions to be reassigned within the
+training range when history is assembled [20]. Spatial
+token positions remain unchanged.
+Visibility-controlled attention. Within retrieved en-
+tries, invisible historical keys receive the following ad-
+ditive attention bias:
+𝑏𝑘( 𝑗, 𝑎) =
+(
+−∞,
+𝑗∈R𝑘and 𝑉𝑘,𝑗(𝑎) = 0,
+0,
+otherwise.
+(5)
+This bias is applied to historical key columns and shared
+across all current queries. Geometry determines which
+historical tokens are eligible for attention, while query-
+specific matching is left to the renderer’s learned attention
+mechanism. This design avoids imposing explicit point-
+wise correspondences on temporally compressed and con-
+textualized KV features. Recent and filling entries, the
+sink, current tokens, and style-reference tokens remain
+fully accessible. The mask controls readability while pre-
+serving attention sequence length.
+The same assembled history and mask are used during
+both denoising passes and clean commit, ensuring that
+stored representations are computed under the context
+used to generate them. Newly committed KV entries are
+appended to the bank for future retrieval.
+4
+Dataset
+To support whitebox-conditioned rendering and evalu-
+ate visual persistence, we construct UnboundRun-Pairs
+through synchronized procedural replay. The pipeline
+produces aligned structural observations and RGB targets,
+while retaining engine geometry for memory construction
+and evaluation (Fig. 3).
+Synchronized paired rendering.
+A procedural episode
+specifies scene geometry, character motion, timestamps,
+and cameras.
+We replay the episode in both the
+lightweight whitebox renderer and Unreal Engine. The
+Unreal player instantiates corresponding scene primitives
+with PBR materials and animates the character using
+Task
+𝑁Follow↑Valid@1↑Valid@≤2↑
+Time (s)↓
+Action composition 30
+100.0
+96.7
+100.0
+3.3 / 4.6
+Parameter control
+30
+90.0
+100.0
+100.0
+2.7 / 3.8
+Multi-turn edits
+30
+93.3
+100.0
+100.0 2.2 / 22.2
+Overall
+90
+94.4
+98.9
+100.0
+2.8 / 8.1
+Table 1: Agent-guided course planning on 90 requests. Follow:
+percentage producing a validated course satisfying all annotated
+request constraints. Valid@1 and Valid@≤2: engine-validation
+success on the first attempt and within at most two attempts.
+Time: median / P95 end-to-end planning latency, including
+compilation and any correction, on a warm single-GPU worker
+separate from rendering, excluding model loading. All rates
+include failed requests.
+logged joints. Shared geometry, motion, and viewpoints
+yield pixel-aligned whitebox–RGB pairs. We check align-
+ment through semantic-label agreement between the two
+renderers, obtaining a mean agreement of 98.1% and a
+minimum per-run agreement of 94.2%.
+Scene and motion variation.
+Procedural episodes cover
+diverse rooftop layouts and parkour moves, including
+jumps, vaults, slides, climbs, wall runs, and turns. Mate-
+rial and lighting variations provide appearance diversity,
+while paired streams retain matching scene structure and
+motion. The scenes span forty environment types. The
+recorded annotations include semantic labels, camera
+parameters, character joints, and interaction events.
+Sample construction and splits.
+The full UnboundRun-
+Pairs collection contains 40 h of paired whitebox–RGB
+video across 40 scenes. For the reported experiments,
+model training and validation use a 5 h subset covering
+10 scenes. We partition this subset by complete runs into
+50 training runs (2,802 clips) and 10 validation runs
+(562 clips). Parkour-Style100 uses held-out runs, while
+Parkour-Revisit uses separately generated trajectories;
+neither benchmark’s trajectories are included in training.
+5
+Experiments
+We evaluate UnboundRun in terms of rendering quality,
+revisit consistency, and generation efficiency. Compar-
+isons with existing methods assess the renderer and mem-
+ory mechanism, while controlled ablations examine the
+contribution of visibility estimation, token access, and
+temporal positioning.
+5.1
+Experimental Setup
+Benchmarks.
+We evaluate rendering quality on Parkour-
+Style100, containing 100 five-second clips from 10 held-
+out runs with five appearance styles and balanced action
+groups. The trajectories are excluded from training.
+We evaluate memory on Parkour-Revisit, containing 90
+engine-generated routes of 30–56 s. The main comparison
+uses 70 routes covering loops, reversals, occlusion, and
+5
+
+
+[PDF page 6]
+(a) Procedural world generation
+tower → bridge
+rock fall
+fork
+coins
+Motion diversity
+Jump
+Vault
+Slide
+Climb
+Wall run
+Balance
+(b) Paired rendering and annotation
+Shared episode
+geometry · motion · camera · timestamps
+Whitebox engine
+Structural observations
+Unreal Engine 5
+RGB targets
+also at inference
+Geometry & paired semantics
+Depth
+Normals
+WB sem.
+UE sem.
+Alignment check
+98.1%
+semantic agreement
+min 94.2%
+metadata:
+camera
+keys + mouse
+22 joints @ 48 Hz
+lane
+coins
+events
+(c) UnboundRun-Pairs
+40 h
+40 scenes
+paired whitebox–RGB videos
+course
+Figure 3: Construction of UnboundRun-Pairs. (a) Procedural episodes specify course layouts, interaction events, and diverse parkour
+motions. (b) Synchronized replay in the whitebox engine and Unreal Engine produces pixel-aligned whitebox–RGB videos with
+geometric annotations for memory and evaluation. Semantic agreement is used to check cross-engine alignment. (c) The dataset
+contains 40 h of paired video across 40 scenes; selected examples illustrate scene and appearance diversity.
+Rendering quality on Parkour-Style100: 100 short clips
+Method
+Control
+Causal Denoising steps DiT FPS↑Warp↓
+CSD↑
+Imaging↑
+𝛿1.25 ↑
+Wan2.2-VACE-Fun-A14B [8] depth
+50
+0.2
+4.91
+0.650
+64.1
+0.706
+Cosmos-Transfer2.5 [12]
+depth†
+35
+0.3
+6.45
+0.489
+51.6
+0.645
+SolarRenderer [4]
+whitebox
+✓
+4
+–§
+4.13
+0.685
+68.3
+0.813
+AlayaRenderer-Flash [10]
+approx. G-buffer‡
+✓
+4
+42
+5.32
+0.362
+72.1
+0.630
+UnboundRun (ours)
+whitebox
+✓
+2
+45
+4.46
+0.686
+72.1
+0.750
+Memory consistency on Parkour-Revisit: 70 revisiting routes
+Method
+PSNR↑
+LPIPS↓
+MEt3R↓
+Readable history
+Sliding window (FIFO-19)
+17.17
+0.380
+0.423
+19.0
+WorldTrace-Field [20]
+16.89
+0.381
+0.422
+19.0
+WorldTrace-Landmark [20]
+17.67
+0.362
+0.392
+19.0
+WorldKV [24]
+18.70
+0.332
+0.370
+11.5
+Closing the Loop [11]
+18.94
+0.329
+0.371
+19.0
+UnboundRun (ours)
+19.38
+0.314
+0.362
+12.5
+Table 2: Rendering quality and revisit consistency. Rendering results use two seeds for UnboundRun and one for each external
+renderer. DiT FPS measures single-GPU throughput, excluding condition encoding, RGB decoding, and memory preparation; our
+measurement uses FIFO-19 and includes the clean commit pass. All memory policies are reimplemented on the same final renderer
+with a sink plus 19 history slots, and their results are averaged over two seeds. Readable history is measured in latent equivalents
+and does not denote total storage or attention sequence length. †Style frame used as an appearance reference only. ‡Approximate
+G-buffers and text-specified style, without a style-image input. §Structural caching was disabled in the recorded run.
+distant landmarks; 20 forward routes provide controls
+for continuous traversal.
+For agent-guided course control, we use 90 authored
+Chinese requests, with 30 each for action composition,
+parameter control, and multi-turn local edits. Each re-
+quest has a fixed engine seed and a feasible reference
+plan verified before testing; edit tasks additionally pro-
+vide a valid starting plan and a two-message dialogue
+history. We evaluate the deployed Qwen3-VL-8B-Instruct
+agent with greedy decoding and at most one correction
+following a validation failure.
+Baselines.
+Rendering baselines include SolarRenderer’s
+block-causal variant [4], depth-conditioned VACE-Fun [8]
+and Cosmos-Transfer [12], and AlayaRenderer-Flash [10].
+Inputs come from the same engine state via method-
+specific interfaces. Alaya receives approximate G-buffers
+with semantic colors as albedo and text-specified style,
+while Cosmos uses the style frame only as an appear-
+ance reference.
+Memory baselines include FIFO-19, WorldTrace-Field
+and WorldTrace-Landmark [20], WorldKV [24], and Clos-
+ing the Loop [11]. All memory baselines are our reimple-
+6
+
+
+[PDF page 7]
+Style frame
+Whitebox
+VACE-Fun
+Cosmos-Transfer
+SolarRenderer
+Alaya-Flash
+UnboundRun (ours)
+Impasto / slide
+2.5 s
+Neon rain / turn
+2.5 s
+Golden hour / climb
+2.5 s
+Figure 4: Rendering comparisons on three Parkour-Style100 styles at 2.5 s with a shared field of view. The first two columns show
+the style reference and target whitebox view. Each method uses its benchmark input interface.
+Sliding window
+WorldTrace-Landmark
+WorldKV
+Closing the Loop
+Ours
+Out-and-back
+Occluded
+Landmark
+first 6.2 s  →  revisit 41.8 s
+first 22.8 s  →  revisit 37.0 s
+first 7.5 s  →  revisit 29.4 s
+0.459
+0.336
+0.263
+0.263
+0.216
+0.315
+0.332
+0.302
+0.285
+0.276
+0.500
+0.184
+0.028
+0.028
+0.027
+Figure 5: Revisits on Parkour-Revisit using a shared renderer. Rows show out-and-back, occluded, and distant-landmark revisits.
+Insets show first visits and values report aligned LPIPS. For each category, we use seed 0, the route with median improvement over
+FIFO-19, and the highest-overlap pair at least 10 s apart. The landmark example uses a landmark-region pair.
+mentations on the same final renderer, with exact engine
+geometry supplied where required.
+Evaluation metrics. Rendering quality is measured us-
+ing RAFT warping error [9, 17], CSD style similar-
+ity [14], VBench imaging quality [7], and depth fidelity
+𝛿1.25 [22]. Revisit consistency is measured using PSNR
+and LPIPS [28] on geometrically aligned co-visible static
+regions. MEt3R [1] provides a complementary consis-
+tency score without using engine geometry, evaluated on
+up to 96 pairs per route. Readable history is reported in
+latent equivalents, separately from storage and runtime.
+For course control, we report instruction following
+(Follow), engine validation success on the first attempt
+(Valid@1) and within two attempts (Valid@≤2), and me-
+dian and P95 end-to-end planning latency. Follow re-
+quires a validated course that satisfies all annotated con-
+straints. All rates include failed requests. Timing details
+are given in Tab. 1.
+5.2
+Comparison and Evaluation
+Agent-guided course control. As shown in Tab. 1, 85
+of 90 requests satisfy all constraints. The first output
+passes validation for 89 requests; one schema failure is
+corrected on the second attempt. Five compilable plans
+still violate instructions: two add extra actions, one misses
+the requested roof height, and two interpret an absolute
+recovery time as an increment. Thus, engine validity does
+not guarantee instruction adherence. These results assess
+control within the supported procedural grammar, rather
+than physical playability or human preference.
+Rendering quality. Table 2 shows that UnboundRun
+achieves style fidelity comparable to that of SolarRen-
+derer and matches AlayaRenderer-Flash in imaging qual-
+ity, using two-step causal generation. It improves on the
+depth-conditioned baselines across the reported quality
+metrics, while SolarRenderer achieves lower warping er-
+ror and higher depth fidelity. Qualitative comparisons in
+Fig. 4 illustrate appearance generation under the same
+scene geometry and viewpoints. Figure 4 shows that Un-
+boundRun follows the reference palette while preserving
+the rooftop layout and obstacles.
+Revisit consistency. On Parkour-Revisit, 3D visibility-
+guided memory substantially improves consistency over
+7
+
+
+[PDF page 8]
+Variant
+PSNR↑LPIPS↓MEt3R↓Readable
+3D visibility-guided memory
+19.38
+0.314
+0.362
+12.5
+Retrieval signal
+frustum visibility only
+19.07
+0.320
+0.368
+13.1
+estimated depth, occlusion test
+18.97
+0.323
+0.369
+11.5
+estimated depth, no occlusion test
+19.06
+0.321
+0.368
+13.2
+random retrieval, same slots
+18.19
+0.349
+0.389
+19.0
+Token access and context filling
+whole latents, no token mask
+19.17
+0.319
+0.366
+19.0
+free slots left empty
+19.14
+0.319
+0.365
+10.8
+no mask during clean commit
+17.92
+0.341
+0.388
+12.5
+Temporal positions
+original temporal offsets
+19.34
+0.318
+0.365
+12.5
+Table 3: Memory ablations on the 70 revisiting routes of Parkour-
+Revisit, averaged over two generation seeds (0 and 1). Estimated
+depth is obtained from generated history and aligned to engine
+scale; poses and semantics remain engine-provided. Readable:
+history visible to attention, in latent equivalents.
+the rolling cache and outperforms WorldKV and Closing
+the Loop (Tab. 2). We select the attention-bias parameters
+of our Closing the Loop reimplementation on 12 of the 70
+revisiting routes (three per category, seed 0). Our method
+retains its advantage on the remaining 58 routes after
+excluding this tuning subset (LPIPS −0.015 vs. Closing the
+Loop). Compared with WorldKV, our method achieves
+better revisit consistency by using surface visibility to
+guide both history retrieval and token access. Figure 5
+illustrates how recalled history helps preserve roof colors
+and facade appearance when previously observed surfaces
+return to view. On the 20 forward-control routes, our
+method remains close to FIFO-19, with LPIPS scores of
+0.353 and 0.349, respectively.
+5.3
+Ablation Studies
+We examine the retrieval signal, token access, and tem-
+poral positioning in Tab. 3. Each variant changes one
+design choice while keeping the renderer and remaining
+memory settings fixed. Occlusion-aware engine visibil-
+ity provides the most effective retrieval signal among the
+tested alternatives, supporting geometric relevance be-
+yond merely storing more history. Token masking and
+newest-first context filling serve complementary roles:
+masking restricts access within retrieved entries to visi-
+ble content, while filling preserves recent context when
+few older views qualify. Removing the mask during clean
+commit causes the largest degradation among the ac-
+cess variants, highlighting the importance of using the
+same history-access policy for denoising and memory writ-
+ing. The temporal-position comparison favors keeping
+retrieved history within the training range.
+5.4
+Efficiency and Streaming Deployment
+The two-step renderer achieves 45 FPS on a single GPU
+with FIFO-19 history, which has the same attention length
+as our memory, including denoising and clean commit but
+excluding condition encoding, RGB decoding, and mem-
+ory preparation. In our browser deployment, the pipeline
+achieves an end-to-end throughput of 40 FPS at 832×480
+on three GPUs with 3D visibility-guided memory enabled.
+6
+Conclusion
+We introduced Parkour-Revisit to evaluate interactive ap-
+pearance persistence across long-horizon revisits on con-
+trolled parkour trajectories, and UnboundRun-Pairs to
+provide pixel-aligned whitebox–RGB supervision. Our
+system, UnboundRun, combines agent-guided, engine-
+validated course extension with a two-step causal ren-
+derer and training-free 3D visibility-guided memory. On
+Parkour-Revisit, this memory reduces revisit LPIPS from
+0.380 with FIFO-19 to 0.314. In interactive deployment,
+the full pipeline with memory enabled achieves 40 FPS.
+Current limitations include memory restricted to static
+surfaces and historical storage that grows linearly with
+rollout length. Future work will explore memory for dy-
+namic scenes and bounded historical storage.
+LLM Usage Statement
+LLM-based tools, including Claude (Anthropic) and Codex
+(OpenAI), assisted with manuscript drafting and edit-
+ing, literature search, figure preparation, and developing
+training, evaluation, and demonstration code. They also
+helped prepare the course-control evaluation requests and
+check experiment logs. Qwen3-VL-8B-Instruct serves as
+the course-planning agent, while Qwen-Image-2.1-Turbo
+generates the style-reference images used for appearance
+conditioning and evaluation. Quantitative results are
+computed from model outputs and engine runs using the
+evaluation protocols described in the paper. The authors
+retain responsibility for the scientific claims, experimental
+results, references, and final manuscript.
+References
+[1] Mohammad Asim, Christopher Wewer, Thomas Wimmer,
+Bernt Schiele, and Jan Eric Lenssen. MEt3R: Measuring
+multi-view consistency in generated images. In CVPR,
+2025.
+[2] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen,
+Xionghui Chen, et al. Qwen3-VL technical report. arXiv
+preprint arXiv:2511.21631, 2025.
+[3] Jake Bruce et al. Genie: Generative interactive environ-
+ments. In ICML, 2024.
+[4] Guian Fang, Shengju Qian, Dongyue Lu, Junchao Huang,
+Lutao Jiang, Xin Wang, Yiren Song, Li Jiang, and
+Mike Zheng Shou. SolarRenderer: Few-step generative
+reference rendering. arXiv preprint arXiv:2610.28630,
+2026.
+[5] Xianglong He et al. Matrix-Game 2.0: An open-source,
+real-time, and streaming interactive world model. arXiv
+preprint arXiv:2508.13009, 2025.
+[6] Xun Huang, Zhengqi Li, Guande He, Mingyuan Zhou, and
+Eli Shechtman. Self forcing: Bridging the train-test gap in
+autoregressive video diffusion. In NeurIPS, 2025.
+8
+
+
+[PDF page 9]
+[7] Ziqi Huang, Yinan He, Jiashuo Yu, Fan Zhang, Chenyang
+Si, et al. VBench: Comprehensive benchmark suite for
+video generative models. In CVPR, 2024.
+[8] Zeyinzi Jiang, Zhen Han, Chaojie Mao, Jingfeng Zhang,
+Yulin Pan, and Yu Liu. VACE: All-in-one video creation
+and editing. In ICCV, 2025.
+[9] Wei-Sheng Lai, Jia-Bin Huang, Oliver Wang, Eli Shecht-
+man, Ersin Yumer, and Ming-Hsuan Yang. Learning blind
+video temporal consistency. In ECCV, 2018.
+[10] Guixu Lin, Zheng-Hui Huang, Siqi Yang, Ming-Hsuan
+Yang, Kaipeng Zhang, and Zhixiang Wang.
+Genera-
+tive world renderer at the speed of play. arXiv preprint
+arXiv:2607.18703, 2026.
+[11] Wenchao Ma, Changran Liu, Sharon X. Huang, and Hao-
+miao Jiang. Closing the loop: Training-free revisit con-
+sistency for autoregressive generative rendering. arXiv
+preprint arXiv:2607.21848, 2026.
+[12] NVIDIA, Arslan Ali, Junjie Bai, Maciej Bala, Yogesh Balaji,
+et al. World simulation with video foundation models for
+physical AI. arXiv preprint arXiv:2511.00062, 2025.
+[13] Xuanchi Ren, Tianchang Shen, Jiahui Huang, Huan Ling,
+Yifan Lu, Merlin Nimier-David, Thomas Müller, Alexander
+Keller, Sanja Fidler, and Jun Gao. GEN3C: 3D-informed
+world-consistent video generation with precise camera
+control. In CVPR, 2025.
+[14] Gowthami Somepalli, Anubhav Gupta, Kamal Gupta, Shra-
+may Palta, Micah Goldblum, Jonas Geiping, Abhinav Shri-
+vastava, and Tom Goldstein. Investigating style similarity
+in diffusion models. In ECCV, 2024.
+[15] Wenqiang Sun, Haiyu Zhang, Haoyuan Wang, Junta Wu,
+Zehan Wang, et al. WorldPlay: Towards long-term geomet-
+ric consistency for real-time interactive world modeling.
+In ICML, 2026.
+[16] Team Wan, Ang Wang, et al.
+Wan:
+Open and ad-
+vanced large-scale video generative models. arXiv preprint
+arXiv:2503.20314, 2025.
+[17] Zachary Teed and Jia Deng. RAFT: Recurrent all-pairs
+field transforms for optical flow. In ECCV, 2020.
+[18] Dani Valevski, Yaniv Leviathan, Moab Arar, and Shlomi
+Fruchter. Diffusion models are real-time game engines. In
+ICLR, 2025.
+[19] Chenfei Wu, Jiahao Li, Jingren Zhou, Junyang Lin,
+Kaiyuan Gao, et al. Qwen-Image technical report. arXiv
+preprint arXiv:2508.02324, 2025.
+[20] Xindi Wu, Sven Elflein, James Lucas, Olga Russakovsky,
+Laura Leal-Taixé, Despoina Paschalidou, Jonathan Lor-
+raine, and Aljaš Ošep. Addressable memory for video
+world models. arXiv preprint arXiv:2608.07408, 2026.
+[21] Zeqi Xiao, Yushi Lan, Yifan Zhou, Wenqi Ouyang, Shuai
+Yang, Yanhong Zeng, and Xingang Pan. WorldMem: Long-
+term consistent world simulation with memory. arXiv
+preprint arXiv:2504.12369, 2025.
+[22] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xi-
+aogang Xu, Jiashi Feng, and Hengshuang Zhao. Depth
+anything V2. In NeurIPS, 2024.
+[23] Shuai Yang, Wei Huang, Ruihang Chu, Yicheng Xiao,
+Yuyang Zhao, et al. LongLive: Real-time interactive long
+video generation. arXiv preprint arXiv:2509.22622, 2025.
+[24] Jung Yi, Minjae Kim, Paul Hyunbin Cho, Wooseok Jang,
+Sangdoo Yun, and Seungryong Kim. WorldKV: Efficient
+world memory with world retrieval and compression. arXiv
+preprint arXiv:2605.22718, 2026.
+[25] Tianwei Yin, Michaël Gharbi, Richard Zhang, Eli Shecht-
+man, Frédo Durand, William T. Freeman, and Taesung
+Park. One-step diffusion with distribution matching distil-
+lation. In CVPR, 2024.
+[26] Tianwei Yin, Qiang Zhang, Richard Zhang, William T. Free-
+man, Frédo Durand, Eli Shechtman, and Xun Huang. From
+slow bidirectional to fast autoregressive video diffusion
+models. In CVPR, 2025.
+[27] Xiaoyu Zhan, Xinyu Wang, Xiaohong Zhang, Huanjie Zhu,
+Tengjiao Sun, Pengcheng Fang, Jiaxing Yu, Yanwen Guo,
+and Dongjie Fu. Magpie: Real-time world renderer for
+interactive games. arXiv preprint arXiv:2608.27168, 2026.
+[28] Richard Zhang, Phillip Isola, Alexei A. Efros, Eli Shecht-
+man, and Oliver Wang. The unreasonable effectiveness of
+deep features as a perceptual metric. In CVPR, 2018.
+[29] Min Zhao, Hongzhou Zhu, Kaiwen Zheng, Zihan Zhou,
+Bokai Yan, Xinyuan Li, Xiao Yang, Chongxuan Li, and Jun
+Zhu. Causal Forcing++: Scalable few-step autoregres-
+sive diffusion distillation for real-time interactive video
+generation. arXiv preprint arXiv:2605.15141, 2026.
+9
+
+
+[PDF page 10]
+UnboundRun: Real-Time Endless Parkour Worlds with
+3D Visibility-Guided Memory
+Supplementary Material
+7
+Implementation Details
+Training stages and checkpoints. The four training
+stages follow the sequence in Sec. 3.3. Stage 0 adapts
+Wan2.2-TI2V-5B to whitebox conditioning for 10,000 up-
+dates. Stage 1 initializes from the final Stage 0 student
+and trains the causal teacher for 6,000 updates. Stage
+2 initializes from the final Stage 1 model and performs
+12,000 updates of causal consistency distillation. The self-
+forcing distribution-matching student in Stage 3 initializes
+from the final Stage 2 EMA checkpoint, while its frozen
+bidirectional teacher and initial critic use the final Stage
+0 student. Stage 3 runs for 500 updates, using rollouts of
+20 generated latent frames following one real anchor, de-
+noising timesteps (1000, 250), and five critic updates per
+student update. The final Stage 3 student at update 500 is
+used for the reported renderer and memory evaluations.
+Streaming implementation.
+The whitebox encoder and
+RGB decoder retain their causal VAE states across four-
+frame blocks. Two denoising passes generate each latent,
+and a separate zero-noise clean commit stores its KV en-
+tries. The condition encoder, DiT worker with memory,
+and RGB decoder run on three GPUs with overlapping
+execution. CUDA graphs are used for the fixed-shape in-
+ference path. Training uses the paired RGB clip’s first
+frame as the reference condition; this is distinct from the
+appearance-edited style references used at inference and
+in the appearance benchmark.
+3D visibility-guided memory. We compute visibility
+from engine depth, world-space normals, semantic labels,
+and camera parameters at 416×240. Historical geometry
+is represented by the last frame of each latent. Projected
+correspondences use nearest-pixel sampling and require
+static surfaces in both views, positive depth, an in-image
+projection, depth agreement within max(2 cm, 0.015ˆ𝑑),
+and normal dot product greater than 0.9. Visibility is
+unioned over the four current frames before pooling to
+the 15×26 token grid. A token is visible when more than
+25% of its 16×16 geometry pixels pass the test. The
+four most recent latents remain fully readable; up to 15
+older entries are selected by visible-token share, with
+a minimum share of 5% and ties resolved in favor of
+newer entries. Unused slots are filled with the newest
+unselected history. Retrieved entries expose only visible
+tokens, whereas recent and filling entries are read in full.
+The same mask is used for denoising and clean commit.
+The bank stores pre-RoPE keys and values, together
+with historical geometry. Selected entries are ordered
+chronologically and assigned temporal positions within
+the training range; spatial token positions are unchanged.
+The active attention budget is one sink plus at most 19
+history latents. Additive masking changes readable tokens
+without shortening the attention sequence. This bounds
+active attention, but does not bound the stored bank or
+the amount of historical geometry examined: both grow
+with rollout length in the evaluated implementation.
+Memory-baseline implementation. All memory base-
+lines use the same final renderer, engine cameras, and
+sink-plus-19 history-slot budget as our method. The fol-
+lowing settings describe our reimplementations in this
+shared renderer. FIFO-19 keeps the 19 newest history
+latents. WorldKV and both WorldTrace variants reserve
+four recent latents and 15 older-history slots; Closing the
+Loop reserves 16 recent latents and one three-latent re-
+trieved chunk. Stored keys are unrotated, and assembled
+slots receive in-range temporal positions.
+WorldKV. Older history is partitioned into fixed chunks
+of three consecutive latents; a chunk is eligible once all
+its entries leave the recent window. Retrieval uses the
+first latent’s camera, scoring squared translation distance
+plus geodesic rotation angle, each normalized by its maxi-
+mum among candidates. The nearest chunks are selected,
+with ties favoring newer chunks. For each layer, the first
+latent of a chunk remains fully readable. Tokens in the
+other two latents are ranked by mean cosine similarity
+to the first latent’s keys, with heads concatenated, and
+the least-similar quarter of these tokens remains readable.
+Compression is implemented by additive attention masks
+in both denoising and clean commit. Five chunks occupy
+the 15 older-history slots, yielding 4 + 5(1 + 2/4) = 11.5
+readable latent equivalents when full. Thus, this compar-
+ison matches temporal slots rather than maximizing the
+number of compressed chunks under a token-only budget.
+Before five chunks are available, unused slots receive the
+newest unselected whole latents.
+WorldTrace-Field. At each step, history outside the re-
+cent window is split into up to 15 contiguous groups of
+near-equal size. Each summary stores the per-spatial-
+token mean of its group’s pre-RoPE keys and values, re-
+computed from the original entries and ordered from
+oldest to newest.
+WorldTrace-Landmark. When a latent leaves the recent
+window, its key change is one minus the cosine similarity
+10
+
+
+[PDF page 11]
+to its predecessor, computed on token-averaged raw keys
+and averaged across layers. Our implementation selects a
+landmark when this change exceeds the 90th percentile
+of changes observed so far; during the first eight changes
+it selects every fourth latent. It retains the 15 newest
+landmarks. If fewer landmarks exist, remaining slots
+repeat the oldest landmark, subject to the number of
+available temporal positions.
+Closing the Loop. The retrieved chunk is placed imme-
+diately before the 16 recent entries. Eligible chunks are
+the fixed groups 1–3, 4–6, and so on, entirely older than
+the recent window. The camera of the middle latent repre-
+sents each chunk. Retrieval minimizes ∥𝑐𝑗−𝑐𝑘∥/𝐸+0.5(1−
+𝑣⊤
+𝑗𝑣𝑘), where 𝑐and 𝑣are camera center and unit viewing
+direction. In this offline benchmark, 𝐸is the diagonal of
+the full route’s camera bounding box. Candidates require
+normalized translation distance at most 0.3 and viewing-
+angle difference at most 60◦. If none qualifies, all 19 slots
+hold recent history. For a retrieved latent, current query-
+token centers are lifted using engine depth and projected
+into its camera. Its key logits receive a Gaussian bias
+−𝜆∥𝑢−𝑢𝑠∥2/(2𝜎2) in token-grid coordinates. Queries on
+sky, outside the source view, or occluded under a source-
+depth test with 5% tolerance receive no bias. The bias
+applies during denoising and clean commit. We choose
+(𝜎, 𝜆) = (4, 1) from {(2, 0), (1, 1), (2, 1), (4, 1), (2, 4)} on
+12 of the 70 revisiting routes (three per category, gen-
+eration seed 0). Results excluding these 12 routes are
+reported in Sec. 11.
+Ablation construction. For the no-occlusion variant in
+Tab. 3, a static historical point counts as visible when its
+projection is inside the current camera frustum; depth
+and normal agreement are omitted. The estimated-depth
+variants run Depth Anything V2 (Large) on generated
+history, fitting its disparity to engine disparity on static
+pixels by per-frame affine least squares. Engine cameras
+and semantic labels remain available, so this tests esti-
+mated per-pixel depth with engine scale rather than fully
+estimated geometry. Historical static points form a grow-
+ing point cloud at 208×120. Since the current RGB block
+is not yet generated, its occluding depth is obtained by
+rendering this cloud into the current cameras. The oc-
+clusion variant uses relative depth tolerance 0.4 without
+a normal test; the other variant omits this depth test.
+The no-commit-mask variant removes visibility masking
+only from clean commit. For original temporal offsets,
+history latent 𝑗is rotated to 𝜏−(𝑘−𝑗), including nega-
+tive positions for sufficiently old history, rather than to
+its assembled slot position.
+8
+Agent Evaluation Protocol
+Tasks. The 90 authored Chinese requests in Tab. 1 are
+divided equally into three categories. Action composi-
+tion specifies move types, counts, and order, such as a
+platform jump followed by a slide. Parameter control ad-
+ditionally specifies numerical constraints, such as three
+consecutive platform jumps with 3 m gaps. Multi-turn
+local edits modifies a specified action in an existing plan
+while preserving unrelated parameters, such as changing
+only the second jump’s gap to 2 m. The set covers all ten
+supported moves: running, platform jumping, long jump-
+ing, vaulting, sliding, climbing, wall running, balancing,
+and left and right turns. Each request has a fixed engine
+seed, machine-checkable constraints, and an evaluator-
+only reference plan whose compilation is verified before
+model trials. Reference plans establish feasibility with-
+out requiring exact agreement on unspecified parameters.
+Edit tasks provide an authored valid starting plan and
+a two-message user–assistant history; the setup turn is
+not a separate model trial. The requests, seeds, scoring
+predicates, and decoding settings are fixed before testing.
+Agent and correction budget. We evaluate the de-
+ployed Qwen3-VL-8B-Instruct policy with greedy decod-
+ing and a maximum of 2,200 generated tokens per call. In-
+puts contain player text, dialogue history, and the current
+plan; no images are supplied. The same plan compiler and
+publishing logic are used as in the game backend, with
+evaluation outputs isolated from live sessions. A format,
+operation, or engine-validation failure permits one correc-
+tion using the actual backend error, for at most two model
+calls per request. The first valid plan ends the procedure.
+Semantically incorrect but compilable plans receive no
+extra attempt or feedback from the reference predicates.
+Edits are applied through a target action identifier and
+a whitelist of parameter changes, so preservation of non-
+target parameters is enforced by the system operation
+rather than attributed to the language model alone.
+Scoring and latency.
+Follow requires a validated course
+satisfying every annotated constraint and execution
+check; a request fails if any check fails. Valid@1 measures
+validation on the first attempt, and Valid@≤2 is cumula-
+tive validation success within the two-call budget, not a
+conditional correction rate. All rates use all requests as
+the denominator. Checks inspect both the emitted plan
+and native motion and roof geometry, including action
+order and count, roof-edge gap widths, signed turn an-
+gles, roof dimensions, run-up distance, recovery duration,
+and timing metadata where specified. Distance and angle
+comparisons use an absolute tolerance of 10−3 in the cor-
+responding units; recovery timing permits one 48 Hz sim-
+ulation frame. Latency is wall-clock time from invoking
+the chat policy to its response or final rejection, including
+model calls, compilation, and persistence, with failed re-
+quests retained. Reference-plan verification, fixture setup,
+independent scoring, worker startup, and model loading
+are excluded. Timing uses a warm single-GPU worker
+separate from the rendering pipeline.
+11
+
+
+[PDF page 12]
+Scenes / appearances
+10 / 7
+Training runs / validation runs
+50 / 10
+Training clips / validation clips
+2,802 / 562
+Frames per training-cache clip
+81
+Sampling rate
+16 fps
+Cached RGB / whitebox resolution
+832×480
+Table 4: The 5 h subset of UnboundRun-Pairs used for training
+and validation in this paper. Clips from a complete run belong
+to only one split. Resolution refers to the training cache.
+Results and scope. The run uses 91 model calls for 90
+requests, with one initial schema failure corrected on the
+second attempt. The overall Follow rate is 85/90 (94.4%;
+Wilson 95% interval: 87.6–97.6%). All five semantic fail-
+ures remain in the reported scores: two plans add actions,
+one leaves the initial roof height at 10 m instead of 9 m,
+and two set recovery to 1.4 s instead of 1 s by treating an
+absolute setting as an increment. One repaired case does
+not establish a general advantage from correction. These
+checks assess instruction control and kinematic execution
+within the supported procedural grammar, not collision-
+free physical traversal, visual fidelity, human enjoyment,
+or skill improvement. Preserving non-target plan param-
+eters also does not imply that every subsequent world
+coordinate or background surface remains unchanged.
+9
+Dataset and Benchmark Details
+Training subset. Table 4 summarizes the training and
+validation subset. Splitting is performed at run level, with
+one validation run per scene and a fixed split seed of
+0. The seven recorded appearances are default, autumn,
+golden, night, overcast, palette, and snow. Paired RGB
+and whitebox frames receive the same bicubic resize and
+center crop before VAE encoding. The reference condition
+is the cropped RGB first frame, encoded separately. The
+cache reads the recorded JPEG frames directly without
+an intermediate MP4 recompression.
+Parkour-Style100. The benchmark contains 100 five-
+second clips sampled at 16 fps from the ten held-out runs;
+none of these source runs occurs in the training split.
+The five requested styles—impasto oil, neon rain, un-
+derwater, snow, and golden—have 20 clips each. The
+six action groups contain 17 turning, 17 jumping, 17
+sliding, 17 vaulting/climbing, 16 wall-running, and 16
+balancing/dropping clips. These counts balance the re-
+quested styles and action groups without treating every
+style–action combination as a separate benchmark.
+Parkour-Revisit. The 90 separately generated routes
+comprise 20 loops (48 s), 20 out-and-back routes (45 s),
+20 occluded revisits (45 s), ten distant-landmark routes
+(56 s), and 20 forward controls (30 s). The first four cate-
+gories form the 70-route main memory comparison; for-
+ward controls are reported separately. Each of the five ap-
+pearance styles occurs on 18 routes. Geometry is recorded
+at 416×240 and 16 fps. Ordinary revisit-pair construc-
+tion considers target frames every two frames, starting at
+frame 76. For each target, candidate source frames are
+sampled every four frames and must precede it by at least
+76 frames (4.75 s). The source with the greatest static-
+surface overlap is selected when overlap is at least 30%.
+Landmark routes additionally provide landmark-specific
+pairs. The same cached pairs and correspondence masks
+are used for every memory policy.
+10
+Metric Details
+Rendering alignment.
+Short-clip evaluation uses a com-
+mon 8 fps timeline: every second frame for 16 fps outputs
+and every third frame for SolarRenderer’s 24 fps outputs.
+Method-specific spatial resampling aligns outputs to the
+common 832×480 canvas. Warp and CSD exclude the
+top and bottom eight rows, giving a 832×464 compari-
+son region. VBench and depth evaluation use the shared
+field of view after excluding four rows at each boundary,
+giving 832×472 input videos.
+Warping error.
+RAFT-large estimates flow in both direc-
+tions between adjacent evaluated frames, using 12 flow
+updates. Let 𝑓be target-to-source flow and 𝑏the reverse
+flow sampled at the corresponding source location. A
+pixel is retained when ∥𝑓+ 𝑏∥2 ≤0.01(∥𝑓∥2 + ∥𝑏∥2) + 0.5.
+We bilinearly warp the source RGB frame and average
+squared RGB residuals in [0, 1] over retained pixels and
+channels, then over the 39 adjacent frame pairs. The
+reported Warp value is this mean multiplied by 103.
+Appearance and imaging quality. CSD uses the ViT-
+L/14 style head with short-side resize to 224 pixels and
+center cropping. We compute cosine similarity between
+normalized style embeddings of each generated frame
+and the reference image, excluding the first generated
+frame from the clip average. VBench imaging quality is
+computed on the temporally and spatially aligned videos
+using its imaging-quality evaluator.
+Depth fidelity.
+Depth Anything V2 (Large) predicts rel-
+ative disparity from the generated RGB frames. For each
+evaluated frame, an affine least-squares fit aligns pre-
+dicted disparity to inverse engine depth on valid static
+pixels. After conversion to depth, 𝛿1.25 is the fraction satis-
+fying max( ˆ𝐷/𝐷, 𝐷/ˆ𝐷) < 1.25. Frame scores are averaged
+within each clip. This measures structural depth agree-
+ment after per-frame scale and shift alignment, rather
+than absolute metric-depth prediction.
+Geometrically aligned PSNR and LPIPS. For each
+cached revisit pair, engine geometry projects co-visible
+static surfaces between the source and target views. The
+correspondence mask is eroded with a 3×3 kernel to re-
+duce boundary sensitivity, and pairs with fewer than 100
+12
+
+
+[PDF page 13]
+Method
+Loop
+Out-and-back
+Occluded
+Landmark
+Revisiting
+Forward
+Routes
+20
+20
+20
+10
+70
+20
+FIFO-19
+0.356
+0.399
+0.399
+0.351
+0.380
+0.349
+WorldTrace-Field
+0.356
+0.404
+0.396
+0.352
+0.381
+0.372
+WorldTrace-Landmark
+0.320
+0.401
+0.395
+0.304
+0.362
+0.374
+WorldKV
+0.266
+0.377
+0.389
+0.257
+0.332
+0.360
+Closing the Loop
+0.270
+0.381
+0.371
+0.258
+0.329
+0.351
+UnboundRun (ours)
+0.247
+0.369
+0.359
+0.244
+0.314
+0.353
+Table 5: Per-category aligned LPIPS (↓) on Parkour-Revisit, averaged over generation seeds 0 and 1. Revisiting aggregates the first
+four categories with equal weight per route and reproduces the main comparison. Forward routes are a separate control and are
+excluded from Revisiting. Bold denotes the lowest value in each column.
+valid pixels are discarded. Generated images are com-
+pared on the 416×240 geometry grid with the top and
+bottom two rows excluded. The source RGB image is
+bilinearly warped into the target view. PSNR uses mean
+squared RGB error over the valid mask. For LPIPS, pixels
+outside the mask in the warped source are replaced by
+target pixels before applying the spatial AlexNet LPIPS
+network to inputs in [−1, 1]; the resulting spatial map
+is averaged only inside the mask.
+MEt3R.
+Each route uses a fixed, route-seeded sample of
+up to 64 ordinary pairs and 32 landmark pairs, shared
+across methods. Frames are resized to 448×256. MEt3R
+uses its MASt3R geometry backbone and DINO/FeatUp
+features to score the pair without engine geometry in
+the score computation. The input pairs still come from
+the common benchmark pair-selection protocol. Pairs
+whose estimated overlap is below 5% are excluded from
+this metric.
+Aggregation and readable history.
+For the main mem-
+ory comparison, pair scores are averaged within each
+route and generation seed; the two seed scores are then
+averaged for each route, followed by an equal-weight av-
+erage across routes. Route-bootstrap intervals resample
+routes 10,000 times with a fixed random seed of 0. The
+combined revisiting result weights the 70 routes equally,
+rather than weighting the four categories equally. Read-
+able history is the number of accessible historical tokens
+divided by 𝑃= 390, excluding the sink, current latent, and
+separate style-reference entries. It is reported separately
+from physical cache slots, total bank storage, and runtime.
+In particular, an additive mask can reduce readable history
+while leaving attention sequence length unchanged.
+11
+Additional Revisit Results
+Table 5 breaks down the main memory comparison by
+route category. 3D visibility-guided memory has the low-
+est aligned LPIPS in all four revisiting categories. FIFO-19
+remains best on the forward controls, where our LPIPS
+is 0.353 versus 0.349 for FIFO-19. Thus, the benefit is
+concentrated on revisiting previously seen surfaces rather
+than uniform improvement on every traversal type. Ex-
+Component
+ms / four-frame block
+Whitebox VAE encoding
+26.8
+Engine-derived visibility
+1.5
+History selection
+0.1
+History and mask assembly
+1.5
+DiT: two denoising passes + commit
+96.5
+KV bank write
+0.6
+RGB VAE decoding
+84.0
+Three-GPU throughput
+39.7 FPS
+Table 6: Generation-compute profiling at 832×480 with 3D
+visibility-guided memory, averaged over two repetitions of a
+recorded 45 s occluded-revisit route. Visibility is recomputed
+during inference. Encoder, DiT/memory, and decoder stages
+overlap across three GPUs, so component times should not be
+summed to infer throughput.
+cluding the 12 routes used to tune Closing the Loop leaves
+58 revisiting routes: LPIPS is 0.314 for our method and
+0.329 for Closing the Loop, a difference of −0.015. These
+results are computed from the same stored runs as the
+main comparison.
+12
+Inference Runtime
+Table 6 complements the browser deployment result in
+the main text with a component profile on recorded en-
+gine inputs. The timed pipeline includes online visibility,
+retrieval and mask assembly, whitebox encoding, both
+denoising passes, clean commit, bank writes, and RGB de-
+coding. The two repetitions achieve 39.76 and 39.66 FPS,
+consistent with approximately 40 FPS generation through-
+put under this measurement boundary.
+The optimized implementation batches historical vis-
+ibility tests on the GPU and uses preallocated assembly
+buffers. Against the reference implementation, its visibil-
+ity masks have zero differing bits over 596 tested blocks
+from three recorded routes spanning loops, occluded re-
+visits, and landmarks. On the profiled route, all 180 gen-
+erated RGB blocks are identical between implementations
+in each of the two repetitions.
+13

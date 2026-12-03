@@ -1,0 +1,1242 @@
+
+[PDF page 1]
+Preprint.
+GLANCEWAM:
+SPARSE
+TEST-TIME
+IMAGINATION
+FOR WORLD-ACTION MODELS
+Linhan Wang1
+Zijian An2
+Mingyuan Zhang3
+Chen Dai1
+Yi Xu3
+Can Cui4
+Jiayan Wang3
+Zichong Yang4
+Yinlin Chen1
+Lifeng Zhou2
+Chang-Tien Lu1
+1Virginia Tech
+2Drexel University
+3Northeastern University
+4Purdue University
+ABSTRACT
+Video generative models provide rich physical priors for robot learning, yet ex-
+isting world-action models (WAMs) face a fundamental trade-off: synchronous
+video generation at control rate is latency-prohibitive, while abandoning test-
+time visual imagination sacrifices task success. We show that visual imagina-
+tion achieves both real-time inference and superior success rates when gener-
+ated asynchronously off the critical path and consumed directly in latent space.
+We introduce GlanceWAM, which decouples imagination from control on a sin-
+gle shared video DiT backbone: an asynchronous proposer glances ahead on a
+slow clock to imagine a single lookahead frame seconds into the future in the
+background, while an action head decodes action chunks at control rate (48 ms)
+purely in latent space without blocking. Enabled by a non-interfering attention
+mask that isolates video representations and staleness-robust horizon training that
+accommodates asynchronous lookahead aging, GlanceWAM breaks the speed–
+success dilemma.
+Trained purely on demonstrations, it attains 72.2% on the
+24-task RoboCasa kitchen benchmark (vs. 67.1% for synchronous Cosmos Pol-
+icy) and 99.0% on LIBERO while cutting per-chunk control latency 24× relative
+to synchronous world-action models (48 ms on one A100). In single-arm and
+bimanual real-robot manipulation, it achieves higher average success than π0.5
+without any robot-data pretraining. Code is available at https://github.
+com/linhanwang/GlanceWAM; real-robot videos are on the project page
+https://linhanwang.github.io/glancewam/.
+1
+INTRODUCTION
+Video generative models capture rich physical priors over object dynamics, contact physics, and 3D
+scene evolution (NVIDIA, 2025a; Wan Team, 2025; SkyReels Team, 2025), offering a promising
+foundation for autonomous robots to anticipate the consequences of their actions. In robot ma-
+nipulation, world-action models (WAMs) leverage these predictive backbones through two distinct
+pathways: (i) representation shaping, where future-prediction losses enrich shared visual features,
+and (ii) visual foresight, where the model explicitly synthesizes future visual states to guide down-
+stream policy execution (Kim et al., 2026). However, existing WAMs couple future prediction and
+action decoding synchronously at the control rate (Figure 1a) (Kim et al., 2026; Li et al., 2026c).
+This tight coupling incurs two fundamental costs: prohibitive inference latency and myopic fore-
+sight. Over the short duration of an action chunk the scene barely changes, so predicting only that
+far ahead reduces world modeling to near-trivial reconstruction of the current observation.
+To bypass this latency bottleneck, recent approaches advocate abandoning test-time visual imagina-
+tion entirely, relegating video modeling purely to offline pretraining or feature regularization (Yuan
+et al., 2026b; Cai et al., 2026). While this strategy eliminates generative overhead during control,
+it discards explicit visual foresight—depriving downstream policies of the future visual destina-
+tions and spatial guidance needed for long-horizon manipulation. Conversely, architectures that
+retain visual foresight continue to couple dense future synthesis directly to high-frequency action
+chunks (Kim et al., 2026; Li et al., 2026c), remaining bounded by prohibitive diffusion latencies
+and near-static prediction horizons. Current world-action models are thus caught in a speed–success
+1
+arXiv:2608.23927v3  [cs.CV]  27 Oct 2026
+
+
+[PDF page 2]
+Preprint.
+(a) The speed–success dilemma
+Imagination-
+free
+Video DiT Action head
+Real-time ✓   Foresight ✗
+Synchronous 
+WAM
+Video DiT
+Foresight ✓   Real-time ✗
+(b) GlanceWAM: glance slowly, act fast
+Video DiT
+Action head
+Foresight ✓
+Real-time ✓
+(c) RoboCasa kitchen
+64.4
+Imagination-
+free
+67.1
+Cosmos
+Policy
+72.2
+Ours
++5.1
+Figure 1: Synchronous imagination versus sparse lookahead foresight. (a) Existing WAMs either
+skip test-time foresight or imagine video synchronously with every action chunk, paying K heavy
+video denoising steps per chunk. (b) GlanceWAM glances ahead asynchronously to a single latent
+lookahead frame Hf ≈3 s away and reuses it across ≈4 action chunks, each decoded in 48 ms.
+(c) Success rate on RoboCasa kitchen (24 tasks, demos only).
+dilemma: either synthesize video synchronously at the control rate and forfeit real-time reactivity,
+or discard test-time imagination and forfeit the performance benefits of visual foresight.
+In this paper, we show that this dilemma is not an intrinsic property of visual foresight, but an artifact
+of coupling imagination synchronously to high-frequency control chunks. Downstream policies do
+not require dense, frame-by-frame future video of the immediate milliseconds; they primarily need a
+distant spatial destination (“where to go”). We introduce GlanceWAM, a framework that decouples
+visual imagination from real-time control on a single shared video DiT backbone. GlanceWAM
+makes visual foresight fast through asynchronous execution off the critical path: the model glances
+ahead on a slow clock to generate a single lookahead frame seconds into the future (Hf ≈3 s) in the
+background, completely isolating generative sampling latency from the high-frequency control loop.
+Crucially, the entire imagination-and-control loop operates purely in latent space without decoding
+to raw pixels, allowing the action head to decode short action chunks at the control rate (48 ms) in
+a single forward pass. This architecture is enabled by two key mechanisms: (i) a non-interfering
+attention mask (prefix-LM) that isolates video representations by preventing lookahead tokens from
+contaminating observation encodings, and (ii) staleness-robust horizon training that supervises the
+policy across varying time offsets (u ∼U(0, Hf]) to tolerate lookahead aging.
+Trained purely on demonstrations, GlanceWAM establishes a new state-of-the-art among world-
+action models across both manipulation success rate and inference speed, resolving the speed–
+success dilemma in practice. On the 24-task RoboCasa kitchen benchmark (Nasiriany et al., 2024),
+GlanceWAM achieves 72.2% success, outperforming both synchronous Cosmos Policy (67.1%) and
+imagination-free co-training (64.4%), while reaching 99.0% on LIBERO (Liu et al., 2023). Concur-
+rently, its action decoding executes in 48 ms per chunk on a single NVIDIA A100 GPU (24× lower
+control-path latency than synchronous WAMs), operating comfortably within real-time control bud-
+gets. In single-arm and bimanual real-robot manipulation, GlanceWAM achieves higher average
+success than π0.5 (Physical Intelligence, 2025) without any robot-data pretraining (§4.3). System-
+atic diagnostics further confirm that lookahead conditioning is causally load-bearing and remains
+robust under asynchronous execution delays, demonstrating that world-action models do not need
+to choose between speed and imagination—sparse, asynchronous visual foresight delivers both.
+2
+RELATED WORK
+World-action models. Generative video models capture expressive physical priors over scene dy-
+namics, prompting diverse strategies to harness them for robot manipulation. Early “predict-then-
+act” paradigms synthesize dense multi-frame video rollouts and decode actions through inverse dy-
+namics (Du et al., 2023; Ajay et al., 2023; Li et al., 2026d), incurring severe generative latency
+on the critical control path. Recent world-action models (WAMs) tighten this integration: Cosmos
+Policy (Kim et al., 2026) co-denoises robot actions, single future observation frames, and value es-
+timates within a unified diffusion sequence; LingBot-VA (Li et al., 2026c), VideoVLA (Shen et al.,
+2
+
+
+[PDF page 3]
+Preprint.
+2025), and GigaWorld-Policy (Ye et al., 2026) autoregressively interleave video and action tokens
+across matched intervals; and UWM (UWM authors, 2025) jointly trains video and action diffusion.
+In these architectures, future prediction is tightly coupled to the action chunk horizon (e.g., 0.8–
+1.6 s), paying multi-step diffusion sampling overhead on every action chunk while predicting near-
+static short-horizon transitions. Conversely, purely auxiliary frameworks such as FLARE (FLARE
+authors, 2025) leverage future prediction strictly as a representation learning objective without test-
+time foresight. GlanceWAM unifies both pathways: it decouples timescales to generate seconds-
+scale lookaheads (Hf ≈3 s) on an amortized slow clock, while retaining real-time 48 ms action de-
+coding purely in latent space. Concurrent works such as DeVA (Zhang et al., 2026) and Flex-π (Yan
+et al., 2026) explore alternative joint video–action denoising and compute-flexible architectures (de-
+tailed comparisons in Appendix A).
+Test-time imagination and efficiency. A recent line of inquiry questions whether world-action
+models require test-time visual imagination at all.
+Fast-WAM (Yuan et al., 2026b) and AHA-
+WAM (Cai et al., 2026) argue that future prediction is unnecessary during inference and can be rele-
+gated entirely to offline representation shaping. Both achieve this through causal attention masking,
+isolating observation token encodings so that future prediction tokens can be losslessly removed at
+test time. AHA-WAM further introduces observation-guided context routing and phase-offset train-
+ing to refresh stale planner representations under temporal latency. Complementary acceleration
+efforts explore progressive distillation (Akbari et al., 2026), lightweight 1B architectures (Li et al.,
+2026b;e), persistent rolling memory (Yang et al., 2026b), or predictive representation folding (Zeng
+et al., 2026). While removing or distilling test-time generation mitigates sampling latency, amor-
+tizing world dynamics strictly into static weights deprives downstream policies of explicit visual
+targets. In this work, we demonstrate within a controlled, unified architecture that test-time visual
+foresight provides critical task guidance (+7.8% on RoboCasa kitchen), and show that sparse asyn-
+chronous amortization removes the latency bottleneck without discarding imagination. Unlike prior
+WAMs that retain test-time imagination, GlanceWAM takes generation off the control path.
+Visual lookaheads and foresight. Conditioning visuomotor policies on future visual targets has
+a rich foundation in hierarchical robot learning. Prior methods instantiate visual subgoals through
+image-editing models (Black et al., 2024b), progress-filtered subgoal candidates (Hatch & and oth-
+ers, 2025), and dedicated high-level video planners refreshed every few seconds (Physical Intelli-
+gence, 2026). While GlanceWAM shares the principle of multi-second visual lookahead condition-
+ing, it unifies the lookahead generator and policy backbone within a single video DiT rather than
+maintaining separate, disjoint models (e.g., BAGEL and π0 in Physical Intelligence (2026)), ensur-
+ing that predictive world modeling directly shapes shared policy representations. On latency and rep-
+resentation grounds, an emerging line explores non-RGB and latent-space foresight: LaWAM (Chen
+et al., 2026) and RepWAM (Wang et al., 2026) propose predicting latent visual features or repre-
+sentation tokenizers rather than raw pixels; EgoWAM (Li et al., 2026a), DreamWAM (Yuan et al.,
+2026a), LiLa-WAM (Yang et al., 2026a), and VLA-JEPA (Sun et al., 2026) explore geometry, 3D
+flow, and joint-embedding predictive representations. However, in methods like LaWAM, subgoals
+are generated conditioned on the policy’s already-predicted actions, rendering the subgoal down-
+stream of action selection. In contrast, GlanceWAM synthesizes action-independent lookahead la-
+tents seconds in advance to provide explicit spatial destinations (“where to go”) that guide subse-
+quent action chunks directly in latent space.
+3
+METHOD
+In this section, we present GlanceWAM, a world-action model that decouples test-time visual fore-
+sight from high-frequency action execution on one shared video DiT backbone, read by a lightweight
+flow-matching action head (Lipman et al., 2023; NVIDIA, 2025b). We formalize the dual-timescale
+problem (§3.1), then detail the architecture (§3.2), staleness-robust co-training (§3.3), and asyn-
+chronous latent-space inference (§3.4).
+3.1
+PROBLEM FORMULATION AND DUAL-TIMESCALE SETUP
+Setting and video diffusion foundation. We consider language-conditioned visuomotor manipula-
+tion from demonstration trajectories. At each decision step t, the policy receives observation history
+o≤t and instruction c, predicting an action chunk at = [at, . . . , at+Ha−1] ∈RHa×Da spanning
+3
+
+
+[PDF page 4]
+Preprint.
+(a) Isolated lookahead co-training
+VAE
+VAE
+Shared video DiT
+5
+12
+19
+26
+M
+O F L
+O
+F
+L
+Action DiT head
+(b) Asynchronous latent-space inference
+Video DiT
+Action DiT head
+Generate
+Actions
+Figure 2: GlanceWAM architecture. (a) In co-training, the video DiT predicts the future target
+xt+Hf , while the action head learns inverse dynamics toward a lookahead frame xt+u at a random
+offset u ∼U(0, Hf], conditioned on ∆= u, so it sees every lookahead age it will meet at de-
+ployment. Two separate VAE passes and the prefix-LM mask M keep the lookahead out of video
+prediction. (b) At inference, the lookahead latent ˆzla is generated asynchronously once per Hf and
+never decoded; each 0.8 s action chunk reads the held ˆzla at the decaying offset ∆in 48 ms, within
+the offset range seen in training.
+control horizon Ha (16 steps at 20 Hz = 0.8 s) (Zhao et al., 2023; Chi et al., 2023; Kim et al., 2026).
+Our framework builds upon a latent video diffusion transformer (SkyReels-V2-DF, 1.3B) (SkyReels
+Team, 2025) that compresses video frames into latent representations zi via a frozen causal video
+VAE encoder E (Wan Team, 2025) (reproducibility details in Appendix E). We write o for observed
+frames, available at deployment, and x for future frames of the demonstration video, available only
+in training; both are encoded by E into latents z. Under diffusion forcing (Chen et al., 2024), each
+latent frame carries an independent noise level τi ∈[0, 1]: clean observation frames have τi = 0,
+while generative targets draw τi from a shifted logit-normal (Esser et al., 2024).
+Dual-timescale formulation. A visual forward world model anticipates future scene evolution
+xt+Hf over a foresight horizon Hf conditioned on context. Existing world-action models couple
+foresight synchronously to the control rate (Hf ≡Ha) (Kim et al., 2026; Li et al., 2026c), incurring
+heavy sampling delays and myopic foresight (§1). To resolve this, GlanceWAM decouples the fore-
+sight horizon (Hf ≈3.0 s on a slow background clock) from the control rate (Ha = 0.8 s on a fast
+latent clock). This decoupling introduces a central challenge: a lookahead latent generated once per
+Hf is held and reused across ≈Hf/Ha consecutive action chunks. Consequently, the policy must
+act against visual foresight whose temporal offset ∆decays from Hf toward 0 between refreshes —
+a staleness that the training interface must anticipate.
+3.2
+UNIFIED LATENT WORLD-ACTION ARCHITECTURE
+Three-role training window. Training a dual-timescale world-action model requires supervising
+two concurrent capabilities: generating visual foresight and conditioning actions on that foresight.
+To supervise both in a single forward pass, each training sequence provides three distinct visual
+inputs (Figure 2a): (i) Observation history o≤t (τ = 0) provides clean visual context. (ii) A noised
+future target xt+Hf (τ ∈(0, 1)) at the full foresight horizon Hf supervises the video backbone’s
+generative forward dynamics. (iii) A clean lookahead condition xt+u (τ = 0) at a randomized
+intermediate offset u ∼U(0, Hf] provides teacher-forced visual guidance for action execution.
+Separating the future target from the lookahead condition is essential: while the world model must
+learn to predict long-horizon transitions at Hf, the policy at deployment executes against a held
+lookahead whose remaining offset ∆decays over time. Sampling u ∈(0, Hf] exposes the policy to
+4
+
+
+[PDF page 5]
+Preprint.
+this varying offset during training. The three roles occupy dedicated 3D rotary position embedding
+(RoPE) temporal slots (0, 1, and 2).
+Two-pass causal visual encoding. Encoding these three frames into latent tokens requires pre-
+venting temporal information leakage during compression.
+Because standard 3D causal video
+VAEs (Wan Team, 2025; SkyReels Team, 2025) aggregate features temporally across frames, encod-
+ing all three frames in a single pass would allow future information from xt+Hf to contaminate the
+lookahead latent zt+u. To guarantee strict causal isolation, we encode the inputs in two independent
+passes of E: Pass 1 (generative stream) computes E([o≤t, xt+Hf ]) = [z≤t, zt+Hf ] to provide stan-
+dard video co-training supervision; Pass 2 (policy stream) computes E([o≤t, xt+u]) = [z≤t, zt+u],
+ensuring the lookahead latent depends solely on past context and its own frame.
+zobs
+zobs
+zfut
+zfut
+zla
+zla
+K
+Q
+M = 1
+M = 0
+Figure 3: Non-interfering
+attention mask. 3-class
+prefix-LM mask M.
+Non-interfering 3-class attention mask. A second leakage path
+arises inside the transformer: under full self-attention, video
+generation queries could attend directly to the clean lookahead
+frame, turning future prediction into a trivial copying shortcut.
+To eliminate representation contamination, we design a struc-
+tured 3-class prefix-LM block mask M ∈{0, 1}S×S (Figure 3)
+implemented via FlexAttention (He et al., 2024): (i) Observation
+queries attend exclusively to observations (M(zobs, zobs) = 1).
+(ii) Future prediction queries attend to observations and future
+targets (M(zfut, {zobs, zfut}) = 1), but are strictly blocked from
+lookahead tokens (M(zfut, zla) = 0). (iii) Lookahead queries at-
+tend to observations and themselves (M(zla, {zobs, zla}) = 1).
+Because no non-lookahead tokens attend to the lookahead frame
+(M(·, zla) = 0), the backbone representations for observations
+and future targets remain mathematically identical to standard
+video co-training, ensuring all policy gains stem strictly from
+the lookahead conditioning channel.
+3.3
+STALENESS-ROBUST CO-TRAINING
+Joint flow-matching objective. We train the shared video backbone θdit and the action head ϕact
+end-to-end via joint conditional flow matching (Lipman et al., 2023). The video objective supervises
+forward dynamics velocity prediction vθ on the noised future target z(τ)
+t+Hf :
+Lvideo(θdit) = Eτ,ϵ,z
+
+
+
+vθ
+
+z(τ)
+t+Hf , τ | z≤t, c
+
+−(ϵ −zt+Hf )
+
+
+
+2
+.
+(1)
+Simultaneously, the action head learns an inverse dynamics model by flow matching on the con-
+tinuous action chunk at ∈RHa×Da, predicting its velocity uϕ conditioned on the DiT backbone’s
+multi-layer visual representations h, task instruction c, and lookahead offset ∆:
+Laction(θdit, ϕact) = Eσ,ϵa,a
+
+
+
+uϕ
+
+a(σ)
+t
+, σ | [hobs; hla], c, ∆
+
+−(ϵa −at)
+
+
+
+2
+,
+(2)
+where σ is the Beta-distributed action flow timestep (Black et al., 2024a), and the overall loss is
+L = Lvideo + Laction.
+Staleness-robust horizon randomization. During asynchronous deployment, a lookahead frame
+generated at time t0 is held across multiple control cycles, meaning subsequent action chunks at
+t0 + k · Ha execute with an aging visual guide whose remaining offset decays toward zero. To make
+the policy inherently robust to this staleness without frequent re-generation, we pair the randomized
+offset sampling u ∼U(0, Hf] with explicit temporal conditioning: the action head receives the
+exact offset ∆= u via a sinusoidal time embedding (Vaswani et al., 2017). Exposing the policy
+to all intermediate offsets during training teaches it to seamlessly follow visual foresight regardless
+of where the current execution step falls within the refresh cycle. To retain robust control when
+foresight is absent or degraded, we apply lookahead token dropout with probability p = 0.1.
+Multi-layer visual extraction. Rather than extracting features solely from the final DiT block, the
+action head cross-attends to concatenated representations [hobs; hla] pooled across four uniformly
+spaced transformer layers {5, 12, 19, 26} (Figure 2a). This multi-layer conditioning combines low-
+level spatial details from shallow layers with high-level semantic destinations from deep layers,
+providing a +0.7% improvement on RoboCasa kitchen (§4.4).
+5
+
+
+[PDF page 6]
+Preprint.
+ot̂
+zla (decoded)
+xt+3s
+Press start
+ot̂
+zla (decoded)
+xt+3s
+Egg → plate
+ot̂
+zla (decoded)
+xt+3s
+Onion → plate
+Remove cap
+Stack cups
+(bimanual)
+Box → bowl
+(bimanual)
+Figure 4: Imagined lookaheads. Observation ot, the GlanceWAM lookahead ˆzla (decoded for
+display only), and the real frame xt+3 s, in RoboCasa kitchen (top) and real IMETA Y1 rollouts
+(bottom). The lookahead gets the target layout right while coarsening texture. Wrist view inset;
+more in Figure 10.
+3.4
+ASYNCHRONOUS LATENT-SPACE INFERENCE
+Pure latent-space control path. At test time, the model conditions directly on its own generated
+visual foresight (Figure 2b). Once per horizon Hf (∼3.0 s), the video DiT runs an ODE flow sampler
+for 1–10 steps to generate the lookahead latent ˆzla from current observation tokens z≤t. Crucially,
+ˆzla is never decoded to raw RGB pixels (Figure 4 decodes some for display): it is retained entirely
+within the normalized latent space of the causal VAE, directly serving as the slot-2 conditioning
+tokens for subsequent action forward passes. Eliminating VAE decoding from the control loop
+removes substantial computational overhead and preserves fine-grained spatial representations.
+Asynchronous amortization. While the lookahead latent is held, the action head decodes subse-
+quent 0.8 s action chunks in real time (48 ms per chunk on a single NVIDIA A100 GPU). Each
+chunk conditions on the decaying lookahead offset ∆= Hf −(t mod Hf) ∈(0, Hf], matching
+the training distribution of u (§3.3). Because a single lookahead frame serves approximately 4 con-
+secutive action chunks (Hf/Ha ≈4), video sampling overhead is amortized across control cycles
+(∼17% at 10 steps, and ∼2% at the 1-step regime validated in §4.5). By pipelining lookahead gen-
+eration on a background thread behind active action execution, the lookahead proposer leaves the
+critical control path entirely, enabling low-latency, closed-loop manipulation.
+4
+EXPERIMENTS
+Our experimental evaluation addresses four questions: (Q1) How does GlanceWAM compare with
+state-of-the-art imitation policies and world-action models? (§4.2) (Q2) Does the sparse lookahead
+transfer to physical single-arm and bimanual robots? (§4.3) (Q3) Where does the gain come from,
+and is the lookahead causally load-bearing? (§4.4) (Q4) What does the lookahead cost at deploy-
+ment, in latency and generative compute? (§4.5)
+4.1
+EXPERIMENTAL SETUP
+RoboCasa kitchen. RoboCasa (Nasiriany et al., 2024) comprises 24 kitchen manipulation tasks,
+spanning pick-and-place operations between counters and appliances, door and drawer articulation,
+knob turning, and button pressing with a Franka Emika Panda arm in procedurally generated scenes.
+We adopt the evaluation protocol of Cosmos Policy (Kim et al., 2026): reporting average success
+rates across 50 evaluation episodes per task (n = 1200 total) in five held-out kitchen layouts with
+unseen object instances (10 episodes per scene). Observations comprise three RGB views (two third-
+person camera views and one wrist view); Figures 4 and 10 show representative tasks alongside
+model-generated lookahead frames. Following Cosmos Policy, training uses the replay-filtered split
+of 50 demonstrations per task.
+LIBERO. LIBERO (Liu et al., 2023) includes four benchmark suites (Spatial, Object, Goal, and
+Long) containing 10 manipulation tasks each, with 50 demonstrations per task. We evaluate 50
+episodes per task (500 episodes per suite, 2000 episodes total) using two RGB camera views (third-
+person and wrist).
+6
+
+
+[PDF page 7]
+Preprint.
+Table 1: RoboCasa kitchen. 24-task av-
+erage SR, held-out scenes; baselines as
+reported (NVIDIA, 2025b; Black et al.,
+2024a; UWM authors, 2025; Li et al.,
+2026d; FLARE authors, 2025; Kim et al.,
+2026). Blocks: VLA policies, WAMs.
+Model
+SR (%) Demos/task
+GR00T-N1
+49.6
+300
+GR00T-N1 + DreamGen
+57.6
+300
+GR00T-N1 + DUST
+58.5
+300
+π0
+62.5
+300
+GR00T-N1.5
+64.1
+300
+GR00T-N1.5 + HAMLET
+66.4
+300
+UVA
+50.0
+300
+UWM
+60.8
+300
+Video Policy
+66.0
+300
+FLARE
+66.4
+300
+Cosmos Policy
+67.1
+50
+GlanceWAM (ours)
+72.2
+50
+Table 2: LIBERO. Per-suite SR as reported (Chi
+et al., 2023; Pertsch et al., 2025; Physical Intelligence,
+2025; Kim et al., 2025; CogVLA authors, 2025; Kim
+et al., 2026; Li et al., 2026c; Yuan et al., 2026b; Zeng
+et al., 2026); blocks as in Table 1; best bold, second
+underlined. Sizes and latencies: Figure 8.
+Method
+Spatial Object Goal Long Avg
+Diffusion Policy
+78.3
+92.5
+68.3
+50.5
+72.4
+π0-fast
+96.4
+96.8
+88.6
+60.2
+85.5
+π0.5
+98.8
+98.2
+98.0
+92.4
+96.9
+OpenVLA-OFT
+97.6
+98.4
+97.9
+94.5
+97.1
+CogVLA
+98.6
+98.8
+96.6
+95.4
+97.4
+Motus
+96.8
+99.8
+96.6
+97.6
+97.7
+DiT4DiT
+98.4
+99.6
+98.6
+97.6
+98.6
+Fast-WAM
+98.2
+100.0
+97.0
+95.2
+97.6
+Enfold-Flash
+97.0
+99.8
+96.6
+96.6
+97.5
+Cosmos Policy
+98.1
+100.0
+98.2
+97.6
+98.5
+LingBot-VA
+98.5
+99.6
+97.2
+98.5
+98.5
+GlanceWAM (ours)
+99.4
+100.0
+99.0
+97.8
+99.0
+Baselines. Imitation policies: Diffusion Policy (Chi et al., 2023), π0 (Black et al., 2024a), π0-
+fast (Pertsch et al., 2025), π0.5 (Physical Intelligence, 2025), OpenVLA-OFT (Kim et al., 2025),
+CogVLA (CogVLA authors, 2025), and GR00T-N1/N1.5 (NVIDIA, 2025b) with data augmentation
+(+DreamGen, +DUST, +HAMLET). World-action models: UVA (Li et al., 2025), UWM (UWM au-
+thors, 2025), Video Policy (Li et al., 2026d), FLARE (FLARE authors, 2025), Cosmos Policy (Kim
+et al., 2026), LingBot-VA (Li et al., 2026c), Fast-WAM (Yuan et al., 2026b), Motus, Enfold-Flash,
+and DiT4DiT. Baseline numbers are from the original publications; all internal comparisons share
+datasets, backbones, and evaluation pipelines.
+Training details.
+All GlanceWAM variants and internal baselines are implemented in
+StarVLA (StarVLA Community, 2026) and initialize from the pretrained SkyReels-V2-DF-1.3B
+backbone (SkyReels Team, 2025) and train strictly on demonstration data without online rollouts,
+specialized data curation, or auxiliary labels beyond RGB images and robot actions. All models
+are trained on 4× NVIDIA H200 GPUs. Benefiting from effective pretraining and sparse looka-
+head conditioning, GlanceWAM converges rapidly: it requires only 10k training steps on RoboCasa
+kitchen and 15k steps on LIBERO to reach top performance, substantially faster than typical baseline
+training horizons (e.g., 60k–100k+ steps). We evaluate EMA checkpoints (details in Appendix E).
+In simulation, the client pauses the simulator while each lookahead is generated (asynchronous ex-
+ecution with zero delay; §4.5 tests a pipelined schedule); on the real robot, GlanceWAM runs fully
+asynchronously on a single machine.
+4.2
+(Q1) COMPARISON WITH STATE-OF-THE-ART POLICIES
+Tables 1 and 2 evaluate GlanceWAM against top-performing imitation policies and world-action
+models.
+On the 24-task RoboCasa kitchen benchmark, GlanceWAM achieves an average suc-
+cess rate of 72.2% with 50 demonstrations per task, outperforming Cosmos Policy by +5.1% un-
+der matched demonstration data and exceeding all baselines trained with 6× more demonstration
+episodes (300 vs. 50). On LIBERO, GlanceWAM attains 99.0% average success across the four
+suites.
+4.3
+(Q2) REAL-ROBOT EVALUATION
+We deploy GlanceWAM on the IMETA Y1 platform against π0.5 (Physical Intelligence, 2025) and
+Fast-WAM (Yuan et al., 2026b) in two configurations (Figure 5): a single arm (side and wrist cam-
+eras) on stack cups, pick and place, and remove cup cap, and a dual-arm setup (top camera plus one
+wrist camera per arm) on bimanual stack cups and bowl (pick up the bowl and put the box into it).
+All policies are fine-tuned on identical 50 demonstrations per task, deployed with LeRobot (Cadene
+et al., 2026) and real-time chunking (RTC) (Black et al., 2025), and evaluated over 50 physical trials
+per task under randomized initializations. GlanceWAM achieves 79.2% average success vs. 69.6%
+7
+
+
+[PDF page 8]
+Preprint.
+0
+25
+50
+75
+100
+Success rate (%)
+62
+78
+94
+20
+72
+58
+48
+68
+88
+60
+66
+84
+50
+64
+72
+48.0
+69.6
+79.2
+Single-arm
+Bimanual
+Stack Cups
+Pick and Place Remove Cup Cap
+Stack Cups
+Bowl
+Average
+GlanceWAM
+π0.5
+Fast-WAM
+Figure 5: Real-robot evaluation on IMETA Y1. Success of GlanceWAM, π0.5, and Fast-WAM
+over 50 trials per task; thumbnails show one GlanceWAM rollout per task.
+for π0.5 and 48.0% for Fast-WAM, outperforming π0.5 on macro-reconfigurations: single-arm stack
+cups (94% vs. 78%) and remove cup cap (88% vs. 68%), and both bimanual tasks (84% vs. 66%
+on stack cups, 72% vs. 64% on bowl). This holds although π0.5 is pretrained on large-scale robot
+data, whereas GlanceWAM starts from an internet video prior and sees robot data only in the 50
+demonstrations. Fast-WAM, which keeps video modeling at training time only, trails both on every
+task. GlanceWAM trails π0.5 only on pick and place (58% vs. 72%), where the 3×3 cm cube spans
+just 1–2 latent tokens and millimeter grasp alignment falls to local visual feedback (Appendix D).
+4.4
+(Q3) WHERE DOES THE GAIN COME FROM?
+Table
+3:
+Internal
+comparison
+on
+RoboCasa kitchen (24-task SR, held-
+out scenes, demos only;
+shared back-
+bone, data, protocol).
+(a) Components.
+(b) Lookahead sampler steps, single-layer
+checkpoint, paired re-evaluation (1,200
+episodes/point).
+†Correct lookahead, ∆
+fixed to one frame; paired sweep, 1,200
+episodes (baseline 71.3, zeroed 62.7).
+(a) System
+SR (%)
+Cosmos Policy (external anchor)
+67.1
+plain co-training (no lookahead)
+64.4
+GlanceWAM, single-layer lookahead
+71.5
+same checkpoint, lookahead zeroed
+61.6
+same checkpoint, offset ∆pinned†
+61.8
+retrained without mask (bidirectional)
+47.0
+GlanceWAM, multi-layer (final)
+72.2
+(b) Euler steps
+1
+2
+5
+10
+30
+SR (%)
+71.2
+71.7
+71.4
+71.5
+69.8
+Component isolation. Table 3a systematically iso-
+lates the contribution of each design component. Stan-
+dard video–action co-training without lookahead con-
+ditioning (using the same backbone, data, and com-
+pute budget) reaches 64.4% success, demonstrating
+that representation learning alone at a short action
+horizon does not bridge the performance gap to Cos-
+mos Policy (67.1%). Introducing the lookahead con-
+ditioning channel via single-layer extraction yields a
++7.1% improvement (71.5%), and extracting looka-
+head features across four transformer layers (§3.3)
+provides an additional +0.7%, reaching 72.2%. Repli-
+cated lookahead runs land at 71.4% and 71.2%, while
+lookahead-free co-training plateaus near 64% even at
+60k steps. Retraining the single-layer model without
+the non-interfering mask (bidirectional attention, oth-
+erwise identical recipe) collapses success to 47.0%.
+The lookahead is causally load-bearing.
+To test
+whether lookahead features are causally responsible
+for action decisions rather than merely present, we ap-
+ply an evaluation-time intervention that sets all looka-
+head tokens to zero on the trained checkpoint. Success drops from 71.5% to 61.6% (Table 3a), below
+the baseline trained without lookaheads (64.4%): the policy has learned to rely on the lookahead.
+Keeping the correct lookahead but pinning its offset ∆to one frame falls to the same floor (61.8%):
+the head also reads the offset.
+The action head reads the lookahead. We probe the action head’s cross-attention over [hobs; hla]
+on 12 demonstration contexts (single-layer checkpoint of Table 3a). Lookahead tokens supply 40%
+of the action queries’ cross-attention output (value-weighted share; 34% of the raw softmax mass).
+Two independent measurements agree on where the lookahead is read (Figure 6): the value-weighted
+8
+
+
+[PDF page 9]
+Preprint.
+cross-attention
+action sensitivity
+“open the cabinet door”
+Figure 6: The action head reads the looka-
+head. Value-weighted cross-attention and ac-
+tion sensitivity on a decoded lookahead ˆzla;
+more in Figure 9.
+0.8 s
+1.5 s
+2.2 s
+3.0 s
+3.8 s
+62
+66
+70
+74
+71.6%
+GlanceWAM (Hf )
+plain co-training (Hv)
+prediction horizon H
+RoboCasa SR (%)
+Figure 7: Prediction horizon. RoboCasa SR
+vs. lookahead Hf and plain co-training target
+Hv.
+attention of each lookahead token, and the causal action shift when a 2×2-token lookahead patch
+is overwritten with the corresponding observation tokens. Both peak on the interaction the looka-
+head depicts (the gripper at the cabinet-door edge; the mug at the dispenser in Figure 9), correlate
+spatially within a context (r = 0.55, mean over the 12 contexts), and split across cameras alike
+(0.28/0.32/0.41 vs. 0.27/0.29/0.43 for third-person L/R and wrist).
+How far ahead should the prediction target be? Figure 7 examines the effect of prediction hori-
+zons across both paradigms. For plain co-training (representation shaping), predicting future targets
+at Hv = 1.6–2.4 s outperforms the action-chunk horizon of 0.8 s (63.1% →65.7%): predicting be-
+yond immediate transitions enriches the representation. For GlanceWAM (visual foresight), success
+rises from 66.3% at Hf = 1.4 s to a peak of 71.6% at 3.0 s (60 frames) and plateaus at 3.8 s (71.1%):
+foresight helps most when it anticipates distal subgoals (∼3 s) rather than short-horizon transitions.
+4.5
+(Q4) DEPLOYMENT COST
+50
+200
+1,000
+5,000
+97
+98
+99
+Fast-WAM 6B
+Cosmos Policy 2.1B
+LingBot-VA 5.5B
+Motus 8B
+Enfold-Flash
+3B
+π0.5 3.5B
+GlanceWAM 1.6B
+latency per chunk (ms, log)
+LIBERO SR (%)
+Figure 8:
+Latency vs. success on
+LIBERO. Per-chunk latency (B=1);
+marker area: model size.
+Real-time latent-space decoding. With one clean DiT
+pass plus the action head and no VAE decoding (§3.4), the
+control path takes 48 ms per 16-action chunk on LIBERO
+at B = 1 on an NVIDIA A100 40GB GPU (break-
+down in Appendix B). Figure 8 illustrates the latency–
+performance landscape across world-action models: syn-
+chronous architectures that reach comparable success
+rates require 24–80× higher inference latency (1133–
+3812 ms), while accelerated alternatives such as Fast-
+WAM (91.5 ms compiled) and Enfold-Flash (49 ms) ex-
+hibit lower task success (97.5–97.6%) while maintaining
+2–4× larger parameter counts (3–6B vs. 1.6B). Looka-
+head generation (478.6 ms per refresh at 10 steps, ≈145 ms at 1 step; Appendix B) runs in the
+background and never enters the control loop.
+A pipelined variant that refreshes the lookahead every chunk changes success by −0.5% relative
+to the blocking evaluation (p = 0.72), provided lookaheads are refreshed at the scheduled cadence
+(paired re-evaluation, 1,200 episodes).
+One sampler step suffices. Sweeping the lookahead sampler over 1–30 Euler steps (a 30× compute
+span; Table 3b) moves success by at most 1.9% (71.2% at 1 step vs. 71.5% at 10), although image
+sharpness visibly differs (Figure 11, Appendix C). A 1-step sampler thus cuts proposer compute
+10× at no measurable cost: the policy reads low-frequency spatial layout.
+5
+CONCLUSION
+Synchronous world-action models tie visual prediction to the action-chunk rate, which makes their
+foresight both slow and myopic. GlanceWAM decouples the two on one video DiT: it imagines a
+single latent lookahead frame seconds ahead, off the control path, and decodes actions against it
+in 48 ms, reaching 72.2% on RoboCasa kitchen, 99.0% on LIBERO, and higher real-robot success
+9
+
+
+[PDF page 10]
+Preprint.
+than π0.5 and Fast-WAM. Sparse, asynchronous foresight lets world-action models keep test-time
+imagination without paying for it in the control loop.
+REPRODUCIBILITY STATEMENT
+Source code is publicly available at https://github.com/linhanwang/GlanceWAM,
+comprising training and simulation evaluation code built on StarVLA (StarVLA Community,
+2026) and real-robot deployment code built on LeRobot (Cadene et al., 2026) with RTC (Black
+et al., 2025); real-robot rollout videos for all five tasks are on the project page (https://
+linhanwang.github.io/glancewam/). Simulation experiments use the public RoboCasa
+and LIBERO benchmarks with their standard demonstration splits and evaluation protocols (§4.1).
+Model architecture, hyperparameters, and training configuration are given in Appendix E, latency
+measurement in Appendix B, and the physical robot setup in Appendix D.
+AI USE STATEMENT
+In this work, we used generative AI tools to assist in implementing methods (writing and editing
+software code). We have not used generative AI tools to generate synthetic data, develop theoret-
+ical models or conceptual frameworks, formulate or prove mathematical claims, propose or refine
+hypotheses, design research methodology or experiments, clean or reformat datasets, or interpret
+results; translation and qualitative data analysis are not applicable to this work. Additionally, we
+used generative AI tools to edit the paper to improve readability. We have reviewed all AI-assisted
+work: the authors carefully read the full paper and all AI-assisted code, and verified the code through
+rigorous testing. We take responsibility for the final content of this work, including text, claims or
+artifacts produced with the aid of generative AI.
+REFERENCES
+Anurag Ajay, Seungwook Han, Yilun Du, Shuang Li, Abhi Gupta, Tommi Jaakkola, Joshua B.
+Tenenbaum, Leslie Kaelbling, Antonio Torralba, and Pulkit Agrawal. Compositional founda-
+tion models for hierarchical planning. In Advances in Neural Information Processing Systems
+(NeurIPS), 2023. arXiv:2309.08587.
+Arman Akbari, Ci Zhang, Arash Akbari, Lin Zhao, Yixiao Chen, Weiwei Chen, Xuan Zhang, Geng
+Yuan, and Yanzhi Wang. Flash-WAM: Modality-aware distillation for world action models. arXiv
+preprint arXiv:2606.05254, 2026.
+Kevin Black, Noah Brown, Danny Driess, Adnan Esmail, Michael Equi, Chelsea Finn, et al. π0: A
+vision-language-action flow model for general robot control. arXiv preprint arXiv:2410.24164,
+2024a.
+Kevin Black, Mitsuhiko Nakamoto, Pranav Atreya, Homer Walke, Ilya Kostrikov, and Sergey
+Levine. Zero-shot robotic manipulation with pretrained image-editing diffusion models. In Inter-
+national Conference on Learning Representations (ICLR), 2024b. arXiv:2310.10639.
+Kevin Black, Manuel Y. Galliker, and Sergey Levine. Real-time execution of action chunking flow
+policies. In Advances in Neural Information Processing Systems (NeurIPS), 2025.
+Remi Cadene, Simon Alibert, Francesco Capuano, Michel Aractingi, Adil Zouitine, Pepijn Kooij-
+mans, Jade Choghari, Martino Russi, Caroline Pascal, Steven Palma, Mustafa Shukor, Jess Moss,
+Alexander Soare, Dana Aubakirova, Quentin Lhoest, Quentin Gallou´edec, and Thomas Wolf.
+Lerobot: An open-source library for end-to-end robot learning. In International Conference on
+Learning Representations (ICLR), 2026.
+Jisong Cai, Long Ling, Shiwei Chu, et al. AHA-WAM: Asynchronous horizon-adaptive world-
+action modeling with observation-guided context routing.
+arXiv preprint arXiv:2606.09811,
+2026.
+Boyuan Chen, Diego Mart´ı Mons´e, Yilun Du, Max Simchowitz, Russ Tedrake, and Vincent Sitz-
+mann. Diffusion forcing: Next-token prediction meets full-sequence diffusion. In Advances in
+Neural Information Processing Systems (NeurIPS), 2024. arXiv:2407.01392.
+10
+
+
+[PDF page 11]
+Preprint.
+Jialei Chen, Kai Wang, Kang Chen, Shuaihang Chen, Feng Gao, Wenhao Tang, Zhiyuan Li, Weilin
+Liu, Zhuyu Yao, Boxun Li, Yuanbo Xu, and Chao Yu. LaWAM: Latent world action models for
+efficient dynamics-aware robot policies. arXiv preprint arXiv:2606.15768, 2026.
+Cheng Chi, Siyuan Feng, Yilun Du, Zhenjia Xu, Eric Cousineau, Benjamin Burchfiel, and Shuran
+Song. Diffusion policy: Visuomotor policy learning via action diffusion. In Robotics: Science
+and Systems (RSS), 2023. arXiv:2303.04137.
+CogVLA authors. Cogvla. arXiv preprint, 2025.
+Yilun Du, Sherry Yang, Bo Dai, Hanjun Dai, Ofir Nachum, Joshua B. Tenenbaum, Dale Schu-
+urmans, and Pieter Abbeel. Learning universal policies via text-guided video generation. In
+Advances in Neural Information Processing Systems (NeurIPS), 2023. arXiv:2302.00111.
+Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim Entezari, Jonas M¨uller, Harry Saini, Yam
+Levi, Dominik Lorenz, Axel Sauer, Frederic Boesel, Dustin Podell, Tim Dockhorn, Zion English,
+and Robin Rombach. Scaling rectified flow transformers for high-resolution image synthesis. In
+International Conference on Machine Learning (ICML), 2024.
+FLARE authors.
+Flare:
+Robot learning with implicit world modeling.
+arXiv preprint
+arXiv:2505.15659, 2025.
+Kyle B. Hatch and and others. Ghil-glue: Hierarchical control with filtered subgoal images. In IEEE
+International Conference on Robotics and Automation (ICRA), 2025. arXiv:2410.20018.
+Horace He, Yanbo Feng, Andrew Wang, Albert Gu, and Zachary DeVito.
+Flexattention: Fast,
+flexible attention with pytorch. PyTorch Technical Report, 2024.
+Moo Jin Kim, Chelsea Finn, and Percy Liang. Fine-tuning vision-language-action models: Opti-
+mizing speed and success. arXiv preprint arXiv:2502.19645, 2025.
+Moo Jin Kim, Yihuai Gao, Tsung-Yi Lin, Yen-Chen Lin, Yunhao Ge, Grace Lam, Percy Liang,
+Shuran Song, Ming-Yu Liu, Chelsea Finn, and Jinwei Gu. Cosmos policy: Fine-tuning video
+models for visuomotor control and planning. arXiv preprint arXiv:2601.16163, 2026.
+Baoyu Li, Xinchen Yin, Mengying Lin, Yixin Zhang, and Danfei Xu. EgoWAM: World action
+models beyond pixels with in-the-wild egocentric human data. arXiv preprint arXiv:2607.08436,
+2026a.
+Jiajun Li, Tiecheng Guo, Yifan Ye, Rongyu Zhang, Xiaowei Chi, Qianpu Sun, Ying Li, Yunfan
+Lou, Yan Huang, Zhihe Lu, Meng Guo, and Shanghang Zhang. Efficient-WAM: A 1b-parameter
+world-action model with low-cost future imagination. arXiv preprint arXiv:2606.10040, 2026b.
+Lin Li, Qihang Zhang, Yiming Luo, Shuai Yang, Ruilin Wang, Fei Han, Mingrui Yu, Zelin Gao,
+Nan Xue, Xing Zhu, Yujun Shen, and Yinghao Xu. Lingbot-va: Causal world modeling for robot
+control. arXiv preprint arXiv:2601.21998, 2026c.
+Shuang Li, Yihuai Gao, Dorsa Sadigh, and Shuran Song. Unified video action model. In Robotics:
+Science and Systems (RSS), 2025. arXiv:2503.00200.
+Sizhe Lester Li, Evan Kim, Xingjian Bai, Tong Zhao, Tao Pang, Max Simchowitz, and Vincent
+Sitzmann. Turning video models into generalist robot policies. arXiv preprint arXiv:2605.27817,
+2026d.
+Ziang Li, Dongzhou Cheng, Yibin Wang, Shiyue Wang, Xiaoyang Xu, Lingxuan Weng, Juan Wang,
+and Jiaqi Wang. Light-WAM: Efficient world action models with state-fusion action decoding.
+arXiv preprint arXiv:2606.08242, 2026e.
+Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching
+for generative modeling. In International Conference on Learning Representations (ICLR), 2023.
+arXiv:2210.02747.
+Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter Stone. Libero:
+Benchmarking knowledge transfer for lifelong robot learning. In Advances in Neural Information
+Processing Systems (NeurIPS), 2023. arXiv:2306.03310.
+11
+
+
+[PDF page 12]
+Preprint.
+Soroush Nasiriany, Abhiram Maddukuri, Lance Zhang, Adeet Parikh, Aaron Lo, Abhishek Joshi,
+Ajay Mandlekar, and Yuke Zhu. Robocasa: Large-scale simulation of everyday tasks for gener-
+alist robots. In Robotics: Science and Systems (RSS), 2024. arXiv:2406.02523.
+NVIDIA.
+Cosmos world foundation model platform for physical AI.
+arXiv preprint
+arXiv:2501.03575, 2025a.
+NVIDIA. Gr00t n1: An open foundation model for generalist humanoid robots. arXiv preprint
+arXiv:2503.14734, 2025b.
+William Peebles and Saining Xie.
+Scalable diffusion models with transformers.
+In IEEE/CVF
+International Conference on Computer Vision (ICCV), 2023.
+Karl Pertsch, Kyle Stachowicz, Brian Ichter, Danny Driess, Suraj Nair, Quan Vuong, Oier Mees,
+Chelsea Finn, and Sergey Levine. Fast: Efficient action tokenization for vision-language-action
+models. arXiv preprint arXiv:2501.09747, 2025.
+Physical Intelligence. π0.5: A vision-language-action model with open-world generalization. arXiv
+preprint arXiv:2504.16054, 2025.
+Physical Intelligence. π0.7: A vision-language-action model with a generative high-level policy.
+arXiv preprint arXiv:2604.15483, 2026.
+Yichao Shen, Fangyun Wei, Zhiying Du, Yaobo Liang, Yan Lu, Jiaolong Yang, Nanning Zheng,
+and Baining Guo. VideoVLA: Video generators can be generalizable robot manipulators. arXiv
+preprint arXiv:2512.06963, 2025.
+SkyReels Team.
+Skyreels-v2:
+Infinite-length film generative model.
+arXiv preprint
+arXiv:2504.13074, 2025.
+StarVLA Community. Starvla: A lego-like codebase for vision-language-action model developing.
+arXiv preprint arXiv:2604.05014, 2026.
+Jingwen Sun, Wenyao Zhang, Zekun Qi, Shaojie Ren, Zezhi Liu, Hanxin Zhu, Guangzhong Sun,
+Xin Jin, and Zhibo Chen. VLA-JEPA: Enhancing vision-language-action model with latent world
+model. arXiv preprint arXiv:2602.10098, 2026.
+UWM authors. Unified world models: Coupling video and action diffusion for pretraining on large
+robotic datasets. arXiv preprint arXiv:2504.02792, 2025.
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N Gomez,
+Łukasz Kaiser, and Illia Polosukhin. Attention is all you need. In Advances in Neural Infor-
+mation Processing Systems (NeurIPS), 2017.
+Wan Team.
+Wan: Open and advanced large-scale video generative models.
+arXiv preprint
+arXiv:2503.20314, 2025.
+Junke Wang, Qihang Zhang, Shuai Yang, Yiming Luo, Yujun Shen, Zuxuan Wu, Yu-Gang Jiang,
+and Yinghao Xu. RepWAM: World action modeling with representation visual-action tokenizers.
+arXiv preprint arXiv:2606.13674, 2026.
+Ge Yan, Jinghao Liu, Yuzhi Fan, Lei Cai, Minwen Liao, Jesse Zhang, and Dieter Fox. Flex-π:
+A multi-stream world-action model with compute flexibility. arXiv preprint arXiv:2608.10860,
+2026.
+Fan Yang, Yuting Su, Xiaobo Wang, Yuncheng You, Fugui Fan, Yuting Wu, Minghui Wu, Chenxu
+Zhao, JiaHong Ning, and Peiguang Jing. LiLa-WAM: Lightweight latent reasoning world-action
+model for robotic manipulation. arXiv preprint arXiv:2608.03701, 2026a.
+Sizhe Yang, Juncheng Mu, Tianming Wei, Chenhao Lu, Xiaofan Li, Linning Xu, Zhengrong Xue,
+Zhecheng Yuan, Dahua Lin, Jiangmiao Pang, and Huazhe Xu. MemoryWAM: Efficient world
+action modeling with persistent memory. arXiv preprint arXiv:2606.20562, 2026b.
+12
+
+
+[PDF page 13]
+Preprint.
+Angen Ye, Boyuan Wang, Chaojun Ni, Guan Huang, Guosheng Zhao, Hao Li, Hengtao Li, Jie Li,
+Jindi Lv, Jingyu Liu, Min Cao, Peng Li, Qiuping Deng, Wenjun Mei, Xiaofeng Wang, Xinze
+Chen, Xinyu Zhou, Yang Wang, Yifan Chang, Yifan Li, Yukun Zhou, Yun Ye, Zhichao Liu, and
+Zheng Zhu. GigaWorld-Policy: An efficient action-centered world–action model. arXiv preprint
+arXiv:2603.17240, 2026.
+Shanglin Yuan, Weiheng Zhao, Xin Shi, Haoyi Jiang, Xianda Guo, Liu Liu, Wenyu Liu, Wei Sui,
+and Xinggang Wang. DreamWAM: Beyond RGB future prediction for world action models. arXiv
+preprint arXiv:2608.04996, 2026a.
+Tianyuan Yuan, Zibin Dong, Yicheng Liu, and Hang Zhao. Fast-wam: Do world action models need
+test-time future imagination? arXiv preprint arXiv:2603.16666, 2026b.
+Weili Zeng, Yitong Xing, Fulong Liu, Chengqun Yang, Antao Xiang, Feng Tian, Jingnan Gao,
+Jisong Cai, Xin Wang, Xiaomin Wu, Yao Mu, Xiaokang Yang, and Yichao Yan. Enfold: Fold-
+ing world model imagination into predictive representations for ultra-efficient embodied control.
+arXiv preprint arXiv:2607.26657, 2026.
+Mengqi Zhang, Sahil Khose, Yuchen Song, Simar Kareer, Unnat Jain, and Judy Hoffman. Deva:
+Decoupled video-action model with physical guidance for robot policy learning. arXiv preprint
+arXiv:2607.24159, 2026.
+Tony Z Zhao, Vikash Kumar, Sergey Levine, and Chelsea Finn. Learning fine-grained bimanual
+manipulation with low-cost hardware. In Robotics: Science and Systems (RSS), 2023.
+A
+CONCURRENT WORK
+Two concurrent world-action models appeared while this work was in preparation (Table 4).
+DeVA (Zhang et al., 2026) (July 2026) pairs a Cosmos-Predict2 video expert with a GR00T-style
+action DiT through a multi-level feature bridge, supervises the video features with affordance and
+depth decoders (labels from contact annotations and a pretrained depth model), and denoises video
+and action jointly in one synchronous pass. Flex-π (Yan et al., 2026) (August 2026) is a 6B WAM
+that jointly denoises RGB, 3D-pointmap, and DINOv3 futures with actions, and uses per-stream
+dropout to fall back to action-only inference at deployment.
+Table 4: Comparison with concurrent world-action models. Benchmark numbers as reported
+by each paper under its own evaluation protocol. The DeVA ablation row removes its affordance
+and depth decoders, leaving RGB demonstrations only, as in GlanceWAM. Flex-π does not report
+RoboCasa kitchen; its two LIBERO rows are the reported FLEX-π∗deployment modes.
+RoboCasa
+LIBERO
+Auxiliary supervision
+World model
+kitchen
+(avg)
+beyond RGB demos
+at test time
+DeVA (Zhang et al., 2026)
+72.0
+99.0
+affordance + depth decoders
+(contact labels, depth model)
+joint denoising,
+every chunk
+w/o guidance (their ablation)
+66.0
+—
+none
+(same)
+Flex-π (Yan et al., 2026), action-only
+—
+98.7
+3D pointmaps + DINOv3
+semantic futures
+dropped (fast path)
+Flex-π, full joint
+—
+99.2
+(same)
+joint denoising,
+every chunk (slow path)
+GlanceWAM (ours)
+72.2
+99.0
+none
+async lookahead frame, ∼3 s
+B
+LATENCY MEASUREMENT
+Protocol. All GlanceWAM latencies are measured at B=1 on a single NVIDIA A100 (SXM4
+40 GB, bf16), n=100 timed calls after 15 warmup calls, CUDA-synchronized wall clock, on the
+released LIBERO checkpoint (multi-layer, 99.0% in Table 2). Inputs match the evaluation client:
+two 2562 views (agent + wrist) stitched to 224×448, one observation frame, and a 16-action chunk
+from the 4-step flow-matching head. Since the lookahead proposer runs asynchronously (§4.5), we
+13
+
+
+[PDF page 14]
+Preprint.
+cross-attention
+action sensitivity
+cross-attention
+action sensitivity
+“open the cabinet door”
+“place the mug under the coffee dispenser”
+Figure 9: Where the action head reads the lookahead (extends Figure 6). Two probed con-
+texts, third-person view of the decoded lookahead ˆzla. Cross-attention: value-weighted contri-
+bution of each lookahead token to the action queries’ cross-attention output, i.e. the norm of
+its attention-weighted value after the output projection.
+The value-weighted share in §4.4 is
+∥lookahead part∥/(∥obs part∥+ ∥lookahead part∥) of the attention output. Action sensitivity: ac-
+tion shift when a 2×2-token lookahead patch is overwritten with the observation tokens at the same
+location. Each map is normalized independently.
+report the hold-phase action path: predict action with the current lookahead latent already in
+hand.
+Deployment inference path. The timed path uses the same optimizations as our serving stack:
+the video DiT is truncated after the last feature layer (blocks 1..27 of 30 for layers {5, 12, 19, 26};
+the velocity head is not needed for actions); the VAE encoder, truncated DiT, and action head are
+compiled with CUDA graphs (torch.compile, reduce-overhead); preprocessing runs on GPU;
+and the text embedding, lookahead latent, and attention block mask are cached. This measures
+47.95 ms per chunk (std 0.39 ms), which we quote as 48 ms; serving adds a websocket round trip of
+≈1–2 ms. The unoptimized path (full 30-block forward, per-block compilation) measures 108.3 ms
+(std 1.15 ms).
+Lookahead refresh. A refresh call (generate the lookahead latent, then act on it) measures 478.6 ms
+at the trained 10-step sampler budget on the unoptimized path, i.e. ≈37 ms per Euler step on top of
+the 108.3 ms hold path; at the 1-step budget (§4.5) it is ≈145 ms. In the asynchronous design this
+cost never blocks the control loop: the proposer runs in the background once per Hf (every 3–4
+chunks) while the head keeps acting on the held lookahead, so the per-chunk control cost stays at
+48 ms.
+Same-hardware baselines. Baseline latencies in Figure 8 are measured on the same GPU class
+(A100 40 GB). We re-benchmarked Fast-WAM (6B MoT, 32-action chunk, 10-step action head)
+on our A100: its compiled path (torch.compile reduce-overhead with CUDA graphs) takes
+91.5 ms per chunk, matching the published 91 ms (634 ms in eager mode; Enfold (Zeng et al., 2026)
+reports 493 ms). Neither system generates video in the per-chunk action pass; GlanceWAM is ≈2×
+faster than Fast-WAM (48 vs. 91.5 ms) with higher LIBERO success (99.0% vs. 97.6%) and fewer
+parameters (1.6B vs. 6B).
+C
+ADDITIONAL FIGURES
+Figure 9 extends the attention probe of §4.4, Figure 10 extends the lookahead gallery of Figure 4,
+and Figure 11 shows lookaheads across the sampler budgets of Table 3b: fidelity improves with
+compute, success does not.
+D
+PHYSICAL ROBOT DEPLOYMENT DETAILS AND ROLLOUTS
+Setup.
+We use the IMETA Y1 platform in two configurations. The single-arm setup is one 6-DoF
+Y1 arm with a parallel-jaw gripper, observed by a fixed side camera and a wrist camera. The bi-
+manual setup uses two Y1 arms, observed by a fixed top camera and one wrist camera per arm. All
+cameras record 640×480 RGB, cropped to the workspace and resized to 224×224 for the back-
+bone. Actions are absolute joint positions plus gripper position for each arm (7-D single-arm, 14-D
+bimanual), recorded and executed at 20 Hz. GlanceWAM runs fully asynchronously on a single ma-
+14
+
+
+[PDF page 15]
+Preprint.
+Close the right
+drawer
+Turn on rear-right
+burner
+Press microwave
+start
+Canned food: cabinet
+→ counter
+Mug: coffee m. →
+counter
+Egg: pan → plate
+Corn: plate → pan
+Onion: microwave →
+plate
+Observation
+at t
+Imagined
+lookahead ̂zla
+at t+3s
+Real future
+at t+3s
+Figure 10: Lookahead frames on eight kitchen tasks (extends Figure 4). For eight RoboCasa
+kitchen tasks (articulation, knobs, buttons, pick-and-place): the observation at t, the GlanceWAM
+lookahead, and the environment frame at t+3 s. Lookaheads get the target layout right (closed doors,
+objects on target surfaces) while coarsening texture; they are decoded to RGB only for display. One
+third-person view per panel, wrist view inset.
+Observation t
+K=1
+K=2
+K=10 (default)
+Real t+3s
+Close cabinet doors
+Squash: pan → plate
+Shaker: counter →
+cabinet
+lookahead sampler budget K (Euler steps)
+Figure 11: Generated lookaheads vs. sampler budget K (RoboCasa kitchen demonstration con-
+texts, matched seeds per row; last column: the demonstration frame at t+Hf). Fidelity improves
+from K=1 to K=10 (the one-step lookahead smears the arm and the manipulated object, most
+visibly in the wrist insets), yet success barely changes over K = 1–30 (Table 3b). Layout as in
+Figure 10.
+chine, with lookahead generation hidden behind action execution. The deployment stack is built on
+LeRobot (Cadene et al., 2026), and all three policies execute action chunks with real-time chunking
+(RTC) (Black et al., 2025).
+Tasks and protocol.
+Three single-arm and two bimanual tasks:
+• Stack cups (single-arm): grasp the right cup by the rim and nest it in the left cup without
+toppling either.
+• Pick and place (single-arm): pick up a 3×3×3 cm foam cube and drop it into an open cup.
+15
+
+
+[PDF page 16]
+Preprint.
+• Remove cup cap (single-arm): pull the fitted lid off a closed container and place it on the
+table.
+• Stack cups (bimanual): stack the two cups using both arms without toppling them.
+• Bowl (bimanual): one arm lifts the bowl and the other places a box into it.
+Each task has 50 teleoperated demonstrations, and π0.5, Fast-WAM, and GlanceWAM are fine-tuned
+on the same data. Each policy is evaluated over 50 trials per task (250 in total), with initial object
+poses perturbed within ±8 cm and ±30◦. A trial fails if an object is dropped, a container topples, or
+the task takes longer than 30 s.
+Rollouts and failure analysis.
+Figure 12 shows keyframes from successful GlanceWAM rollouts.
+On tasks with large object moves, the lookahead gives a clear target for the reach: single-arm stack
+cups and remove cup cap reach 94% and 88%, and the bimanual tasks 84% and 72% (vs. 66% and
+64% for π0.5). On pick and place (58%), most failures occur at the final grasp. With the VAE’s
+8× spatial stride and 2× patchification, the cube covers only 1–2 latent tokens, so the lookahead
+guides the arm toward the cube but cannot resolve sub-centimeter finger alignment; π0.5’s robot-
+data pretraining gives it better local precision here.
+16
+
+
+[PDF page 17]
+Preprint.
+Initial
+Grasp
+Final
+Stack cups
+Pick and place
+Remove cup cap
+Stack cups
+(bimanual)
+Bowl
+(bimanual)
+Figure 12: Real-robot rollout keyframes. Initial, grasp, and final frames from successful Glance-
+WAM rollouts. Single-arm rows (stack cups, pick and place, remove cup cap) are side-view record-
+ings cropped to the workspace; bimanual rows (stack cups, bowl) are frames from the policy’s top
+camera.
+17
+
+
+[PDF page 18]
+Preprint.
+E
+REPRODUCIBILITY AND TRAINING DETAILS
+Backbone and latent space.
+GlanceWAM builds on SkyReels-V2-DF (1.3B) (SkyReels Team,
+2025). A raw video sequence V ∈RT ×H×W ×3 is compressed into a continuous latent represen-
+tation Z ∈RT ′×H′×W ′×C by the spatiotemporal causal video VAE (Wan Team, 2025; SkyReels
+Team, 2025) with temporal downsampling ratio pt = 4, spatial downsampling ratio ps = 8, and
+latent dimension C = 16; the latents are then patchified with patch size ph = pw = 2, yield-
+ing N = (H/16) × (W/16) spatial tokens per frame. Language conditioning enters the DiT via
+cross-attention, while per-frame noise timesteps τ modulate intermediate features via adaptive layer
+normalization (adaLN) (Peebles & Xie, 2023).
+Hyperparameters and training configuration.
+All models are trained with PyTorch on 4×
+NVIDIA H200 (141 GB SXM5) GPUs using bfloat16 mixed precision. We optimize the model
+using AdamW (β1 = 0.9, β2 = 0.95, ϵ = 10−8, weight decay 10−8) with gradient norm clipping at
+1.0. The video DiT backbone is trained with a base learning rate of 1.0×10−5, while the action head
+is trained with a learning rate of 1.0 × 10−4, both scheduled via cosine decay with 5000 warmup
+steps down to a minimum learning rate of 5.0 × 10−7. Per-device batch size is 16 (64 total batch
+size). The action head cross-attends to DiT layers {5, 12, 19, 26} with dropout probability p = 0.2.
+The lookahead dropout probability is p = 0.1. Flow timesteps are not sampled uniformly: video
+targets use τ = 5u/(1 + 4u) with u = sigmoid(n), n ∼N(0, 1) (logit-normal with timestep shift
+5) (Esser et al., 2024), and actions use σ = 1 −s + s x with x ∼Beta(1.5, 1) and s = 0.999 (Black
+et al., 2024a). On RoboCasa, the action loss is additionally reweighted by a bell-shaped function of
+σ that peaks at 0.5, vanishes at both ends, and has unit mean; LIBERO uses the unweighted loss.
+Checkpoints are evaluated using exponential moving average (EMA) with decay rate 0.999.
+18
