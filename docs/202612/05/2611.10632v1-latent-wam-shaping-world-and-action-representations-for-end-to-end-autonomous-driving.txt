@@ -1,0 +1,1575 @@
+
+[PDF page 1]
+Latent-WAM++: Shaping World and Action Representations for
+End-to-End Autonomous Driving
+Yichen Zhang1,2∗§, Yupeng Zheng1∗, Linbo Wang1, Pengxuan Yang1, Zebin Xing1,
+Junli Wang1, Shiwei Li2†, Kangwei Liu2†, Fan Ren2,
+Qichao Zhang1‡, Yifeng Pan2†, Ji Tao2, Dongbin Zhao1
+1Institute of Automation, Chinese Academy of Sciences
+2Chongqing Changan Technology Co., Ltd.
+Abstract
+We introduce Latent-WAM++, a representation-
+centered World Action Model (WAM) for end-
+to-end autonomous driving. Existing WAMs are
+primarily trained to predict future states or final
+actions, leaving the intermediate world and action
+representations that connect prediction to plan-
+ning only indirectly constrained. Latent-WAM++
+matches the supervision of each representation
+to its role in planning. World Representation
+Construction combines scene-ego future predic-
+tion, SIGReg-based distribution stabilization, and
+frozen geometric priors to learn a temporally
+predictive, non-degenerate, and geometry-aware
+world representation without an EMA target
+encoder. Trajectory MeanFlow Planner directly
+predicts multimodal trajectory proposals while
+being optimized with an Improved MeanFlow
+velocity-space objective, enabling one-step sam-
+pling. Visual-Action Representation Alignment
+further aligns the resulting pre-output action fea-
+tures with a stop-gradient target derived from cur-
+rent visual semantics. Latent-WAM++ achieves
+state-of-the-art performance on NAVSIM v2 and
+under zero-shot evaluation on HUGSIM, reach-
+ing 90.1 EPDMS on NAVSIM v2 and 47.0 aver-
+age RC and 30.1 average HD-Score on HUGSIM.
+Training the planner end to end costs 190 GPU-
+hours for Latent-WAM++ versus 1,600 for Latent-
+WAM, a reduction of 88.1%.
+1
+Introduction
+Driving World Action Models (WAMs) couple world
+modeling with action generation to enable end-to-end
+driving planning (Li et al. 2025a; Zheng et al. 2025;
+Zhang et al. 2025; Yang et al. 2026; Wang et al. 2026c).
+From a representation perspective, a WAM first en-
+codes the observed scene and its anticipated dynamics
+into a world representation, transforms this represen-
+tation into an action representation, and subsequently
+decodes it into future ego trajectories. The world repre-
+sentation determines what scene information is avail-
+able for planning, whereas the action representation
+governs how that information is translated into fu-
+∗Equal contribution.
+†Project leaders.
+‡Corresponding author.
+§This work was done during an internship at Chongqing
+Changan Technology Co., Ltd.
+60
+65
+70
+75
+80
+85
+90
+Latent-WAM
+Ours
++0.8 EPDMS
+0
+5 10 15 20 25 30 35 40 45 50 55 60 65 70 75 80 85 90 95 100
+Training Epoch
+EPDMS↑
+89.3
+90.1
+0
+Training Cost↓
+(Time × GPUs)
+EPDMS↑
+1600
+190
+88.1% Reduction
+Training Cost↓ vs. EPDMS↑
+Figure 1: NAVSIM v2 performance and the cost of
+training planners end to end under identical hard-
+ware and data-loading settings. Our planner improves
+EPDMS by 0.8 over Latent-WAM (90.1 vs. 89.3) and
+costs 88.1% less to train end to end (190 vs. 1,600
+GPU-hours).
+ture trajectories. Planning performance therefore de-
+pends critically on both representations and, more im-
+portantly, on how effectively they interact. This leads
+to a central question: How should world and action
+representations be jointly shaped to better support
+WAM-based driving planning?
+Early studies primarily supervise predicted future
+states or final actions (Li et al. 2025a), leaving the
+internal representations to emerge as a by-product
+of these output-oriented objectives. More recent ap-
+proaches, such as World4Drive and Latent-WAM,
+strengthen representationlearning through visualfoun-
+dation models and predictive latent world modeling, re-
+spectively (Zheng et al. 2025; Wang et al. 2026c). Nev-
+ertheless, existing conditioning exposes world features
+to the decoder, but does not impose a representation-
+level alignment on its pre-output action representa-
+tions. Such isolated optimization can limit representa-
+tion learning efficiency and lead to suboptimal plan-
+ning performance, as shown in Figure 1. Specifi-
+cally, future latent prediction alone cannot prevent the
+learned feature distribution from collapsing toward a
+low-variance solution when the encoder and predictor
+are jointly optimized (Balestriero and LeCun 2025).
+Moreover, conditioning an action decoder on world
+representations merely makes scene information ac-
+cessible; it does not explicitly align the two represen-
+tation spaces or ensure that the action representation
+preserves the planning-relevant information encoded
+by the world model.
+arXiv:2611.10632v1  [cs.CV]  7 Nov 2026
+
+
+[PDF page 2]
+These limitations are not isolated implemen-
+tation details. Together, they motivate a unified
+representation-learning problem: learning informa-
+tive, non-collapsed world representations while explic-
+itly aligning them with action representations, so that
+future trajectories can fully benefit from knowledge
+acquired through world modeling.
+We address the question through a unified princi-
+ple: match the supervision of each intermediate rep-
+resentation to its role in planning. The world repre-
+sentation should encode scene dynamics, maintain a
+non-degenerate distribution across driving scenes, and
+preserve geometric context. The action representation
+should directly parameterize the trajectories ultimately
+required by the planner. Their correspondence should
+be explicitly encouraged without forcing the two rep-
+resentations to share identical semantics. Guided by
+this principle, we introduce Latent-WAM++, which
+jointly shapes world and action representations through
+three coordinated components. World Representa-
+tion Construction (WoRC) combines Scene-Ego fu-
+ture prediction with SIGReg (Balestriero and LeCun
+2025), using direct distribution regularization in place
+of an EMA-updated target encoder, and incorporates
+frozen geometric priors. Trajectory MeanFlow Plan-
+ner (TrajMF) directly predicts multimodal trajec-
+tory proposals and induces an Improved MeanFlow
+velocity-space objective from these predictions (Geng
+et al. 2025b), yielding trajectory-predictive action fea-
+tures and enabling one-step generation. Visual-Action
+Representation Alignment (VARA) asymmetrically
+aligns these action features with a stop-gradient target
+derived from the current visual representation. Thus,
+WoRC constructs the world representation, TrajMF de-
+fines the action representation, and VARA explicitly
+regularizes the visual-action interface.
+Latent-WAM++ establishes new state-of-the-art re-
+sults with 90.1 EPDMS on NAVSIM v2 (Cao et al.
+2025) and 47.0/30.1 average RC/HD-Score under zero-
+shot evaluation on HUGSIM (Zhou et al. 2026). As
+shown in Figure 1, under the same H20 hardware and
+data-loading pipeline, training our planner end to end
+costs 190 GPU-hours versus 1,600 for Latent-WAM, a
+reduction of 88.1%.
+Our contributions are summarized as follows:
+• We formulate joint representation shaping in
+WAM-based planning as the combination of role-
+matched representation objectives and explicit reg-
+ularization of the visual-action interface.
+• We introduce Latent-WAM++, which constructs
+a
+predictive,
+non-degenerate,
+and
+geometry-
+aware world representation, produces trajectory-
+predictive action features through one-step multi-
+modal generation, and asymmetrically aligns these
+features with visual semantics.
+• Latent-WAM++ achieves state-of-the-art results on
+NAVSIM v2 and zero-shot HUGSIM while reduc-
+ing the cost of training the planner end to end by
+88.1% compared with Latent-WAM (190 versus
+1,600 GPU-hours).
+2
+Related Work
+2.1
+World Models for Autonomous Driving
+Research on driving world models has focused on
+three properties of planning-oriented representations:
+capturing temporal evolution, maintaining stable pre-
+dictive features, and encoding scene geometry. Some
+approaches (Wang et al. 2024; Zhang et al. 2025; Xia
+et al. 2026) model future scene evolution through video
+generation, but pixel-level generation incurs substan-
+tial computational cost. Latent world models (Li et al.
+2025a; Zheng et al. 2025; Wang et al. 2026c) instead
+predict future states in representation space, provid-
+ing temporal supervision without reconstructing future
+images.
+Jointly optimizing the encoder and latent predic-
+tor without an anti-collapse mechanism may produce
+degenerate representations (Balestriero and LeCun
+2025). Drive-JEPA (Wang et al. 2026b) and Latent-
+WAM (Wang et al. 2026c) use an EMA-updated, stop-
+gradient target encoder to prevent representation col-
+lapse. LeWorldModel (Maes et al. 2026) instead ap-
+plies SIGReg to stabilize latent learning without main-
+taining an additional target encoder. Geometry is incor-
+porated through different forms of supervision and rep-
+resentation. Latent-WAM (Wang et al. 2026c) transfers
+geometric priors into visual features through geometry
+distillation, while occupancy-based methods (Zheng
+et al. 2024; Dang et al. 2026) represent the driving
+scene explicitly in structured 3D space. The former
+shapes the learned visual features, whereas the latter
+provides explicit spatial context for planning. Accord-
+ingly, within our latent future-prediction framework,
+WoRC addresses both representation stability and ge-
+ometric structure: SIGReg stabilizes latent learning
+without a target encoder, while occupancy context aug-
+ments geometry-distilled visual features.
+2.2
+Action Decoding for Driving Planning
+Driving planners mainly decode future ego motion
+through query-based trajectory regression, autoregres-
+sive prediction, or generative modeling. Query-based
+planners (Li et al. 2025a; Zheng et al. 2025; Wang
+et al. 2026c) directly decode action queries into future
+trajectories, whereas autoregressive planners (Chen,
+Wang, and Zhang 2025) sequentially predict discrete
+action tokens. Generative planners provide a natural
+mechanism for modeling multiple plausible futures.
+DiffusionDrive (Liao et al. 2025) and GoalFlow (Xing
+et al. 2025) generate multimodal trajectories using
+diffusion and flow-based formulations, respectively.
+MeanFuser (Wang et al. 2026a) further adapts Mean-
+Flow (Geng et al. 2025a) with Gaussian-mixture noise
+for one-step multimodal trajectory generation. Our
+TrajMF follows this one-step generative direction and
+directly parameterizes clean trajectory proposals un-
+der Improved MeanFlow optimization (Geng et al.
+2025b).
+
+
+[PDF page 3]
+Vision 
+Encoder
+Multi-View Images
+Ego Status
+Occupancy
+Extractor
+એ퐬퐢퐠Ȕȇ퐠
+Ego Status 
+Encoder
+ego status token
+Dynamic 
+World Model
+ǘձ֭֩֙֡
+խթ
+એ퐝șȏ
+noise
+એ퐭Ȕ퐚ȌȏȈ
+kv
+q
+Condition
+Decoder
+trajectory token
+detach
+MLP
+એ퐚퐥퐢퐠Ȑ
+Linear
+Transformer
+Decoder
+LayerNorm
+Linear
+Refine
+એ퐭Ȕ퐚Ȍ
+condition token
+ǘձ֭֩
+յ֩
+Embed.
+MLP
+Cross Attn.
+kv
+q
+Cond.
+ǘե֭֡֡
+յ֩
+(b)
+(a)
+(c)
+learnable token
+visual token
+occupancy token
+Figure 2: Overview of Latent-WAM++. (a) WoRC constructs the world representation through scene prediction,
+distribution regularization, and additional geometric context. (b) TrajMF generates multimodal trajectory proposals
+in one step and aggregates them into the final trajectory. (c) VARA uses stop-gradient visual features to encourage
+semantic consistency between the trajectory-predictive action representation and the driving scene.
+3
+Method
+3.1
+Overview
+Figure 2 shows the three components of our method.
+World Representation Construction (WoRC) con-
+structs a temporally predictive and distribution-
+regularized world representation with geometric con-
+text (Section 3.2). The Trajectory MeanFlow Planner
+(TrajMF) retrieves a planning condition and directly
+predicts and aggregates multimodal trajectories in one
+step (Section 3.3). Its world-conditioned pre-output
+features form the action representation, which Visual-
+Action Representation Alignment (VARA) relates to
+current visual semantics (Section 3.4).
+3.2
+World Representation Construction
+Scene encoding.
+We first convert multi-view image
+observations into compact visual tokens that serve as
+the semantic backbone of the world representation.
+Given patch tokens X ∈RT ×V ×S×De, we broadcast
+Nq learnable queries to each view and frame, obtaining
+Qv ∈RT ×V ×Nq×De. A DINOv2 encoder Ev (Oquab
+et al. 2024) and projector Pv produce
+[Fv, b
+X] = Pv(Ev([Qv; X])) ,
+(1)
+where Fv ∈RT ×Nv×D, Nv = V Nq, and b
+X denotes
+projected patch features.
+However, DINOv2 features alone may lack the met-
+ric spatial cues needed for driving scenes. We therefore
+enrich the representation with two frozen geometry-
+aware branches. First, a frozen teacher distills geomet-
+ric knowledge into the visual tokens without adding
+trainable geometry modules. A frozen WorldMirror-
+based teacher Egeo (Liu et al. 2026) provides stop-
+gradient targets for patch-level distillation:
+Lgeo = 1 −cos
+
+LN(Pg( b
+X)), sg(LN(Egeo(I)))
+
+,
+(2)
+where Pg aligns visual patch features with the teacher
+feature space.
+We then add ego and occupancy cues so that the
+planner receives both intent and metric structure at the
+current frame. The ego encoder maps the ego state to
+Fe = Ee(Sego) ∈RT ×1×D.
+(3)
+At tcur, a frozen occupancy extractor returns occupied
+cells Oraw = {(pi, yi)}K
+i=1 with ego-centric position
+pi and semantic class yi. After range normalization, an
+MLP projector maps the cells to occupancy tokens:
+Otcur = Pocc(Oraw) ∈RK×D.
+(4)
+Current visual tokens retrieve relevant occupancy con-
+text through cross-attention,
+F tcur
+occ = Aocc
+ F tcur
+v
+, Otcur, Otcur
+
+,
+(5)
+where F tcur
+occ ∈RNv×D. The planning-time world rep-
+resentation is
+Wtcur = [F tcur
+e
+; F tcur
+v
+; F tcur
+occ ] ∈R(1+2Nv)×D.
+(6)
+Only current-frame features enter the planner: ego to-
+kens encode navigation intent and kinematics, visual
+tokens encode semantics, and occupancy tokens pro-
+vide query-selected metric geometry.
+Temporal latent prediction.
+During training, the
+dynamic world model (DWM) predicts future scene-
+ego latents. We form Zt = [F t
+e; F t
+v] and use a Trans-
+former decoder Ddwm with 3D rotary positional encod-
+ing and a frame-wise teacher-forcing mask. The posi-
+tional encoding covers time, camera view, and query
+identity, while the mask allows bidirectional within-
+frame attention and causal cross-frame attention:
+bZ2:T = Ddwm(Z1:T −1).
+(7)
+The DWM is optimized with latent prediction and ego-
+state supervision:
+Lwm = MSE( bZ2:T , Z2:T ),
+(8)
+
+
+[PDF page 4]
+Lego = Lce
+cmd + MSE(bv, v) + MSE(ba, a),
+(9)
+where Lce
+cmd supervises commands and (v, a) denote
+ego velocity and acceleration. The total objective is
+Ldwm = Lwm + Lego.
+(10)
+Feature distribution stabilization.
+To prevent tem-
+poral prediction from collapsing to low-variance fea-
+tures, we regularize each visual-token identity across
+scenes. Following SIGReg (Balestriero and LeCun
+2025), let fb,t,n = (Fv)b,t,n ∈RD be token n of
+sample b at frame t. For random unit direction rj and
+frequency ωℓ, the empirical characteristic function is
+bφtnj(ωℓ) = 1
+B
+B
+X
+b=1
+exp
+ iωℓr⊤
+j fb,t,n
+
+.
+(11)
+SIGReg matches it to a standard Gaussian:
+Lsigreg =
+B
+TNvJ
+X
+t,n,j,ℓ
+ewℓ
+bφtnj(ωℓ) −e−ω2
+ℓ/2
+2
+,
+(12)
+where J and ewℓdenote the number of random direc-
+tions and integration weight. This target-free regular-
+izer maintains a non-degenerate cross-scene distribu-
+tion of temporally predictive visual tokens.
+3.3
+Trajectory MeanFlow Planner
+The planner first compresses the current world rep-
+resentation into a compact set of action-conditioned
+planning tokens. A planning-condition decoder Dcond
+uses Na learnable action queries Qa ∈RNa×D to
+attend to Wtcur:
+Ctcur = Dcond (Qa, Wtcur, Wtcur) ∈RNa×D. (13)
+Together, Wtcur and Ctcur form the condition c sup-
+plied to Trajectory MeanFlow Planner(TrajMF).
+Algorithm 1 summarizes TrajMF training and one-
+step sampling. TrajMF formulates planning as condi-
+tional flow matching in trajectory space. We convert
+the expert trajectory τ into a normalized relative tra-
+jectory x = R(τ) and sample noise ϵ from a Kp-
+component Gaussian-mixture prior p. The linear flow
+path is
+zt = (1 −t)x + tϵ,
+vt = dzt
+dt = ϵ −x.
+(14)
+Specifically, TrajMF directly predicts the denoised tra-
+jectory, while applying supervision in the induced ve-
+locity space:
+bxθ = Fθ(zt, r, t, c).
+(15)
+We convert it to an induced average velocity
+uθ = zt −bxθ
+t
+,
+t > 0,
+(16)
+and compute its directional derivative by JVP along
+the induced trajectory, with vins = uθ(zt, t, t | c):
+(uθ, ˙uθ) = JVP [uθ(· | c); (zt, r, t); (vins, 0, 1)] .
+(17)
+Algorithm 1 TrajMF training and one-step sampling
+Input: trajectory τ, condition c, network Fθ, refiner
+Drefine, trajectory transform R, and multimodal Gaus-
+sian prior p with Kp components
+1: Training:
+2:
+x ←R(τ)
+3:
+Sample ϵ ∼p
+4:
+Sample (r, t)
+5:
+zt ←(1 −t)x + tϵ
+6:
+vt ←ϵ −x
+7:
+function uθ(z, r, t | c):
+8:
+bxθ ←Fθ(z, r, t, c)
+9:
+return (z −bxθ)/t
+10:
+end function
+11:
+vins ←uθ(zt, t, t | c)
+12:
+(uθ, ˙uθ)
+←
+JVP[uθ(·
+|
+c); (zt, r, t); (vins, 0, 1)]
+13:
+bvθ ←uθ + (t −r) sg( ˙uθ)
+14:
+Minimize Ltrajmf ←∥bvθ −vt∥1
+15: Sampling:
+16:
+Sample {ϵk}Kp
+k=1 from the Kp components of p
+17:
+{bxk
+θ}Kp
+k=1 ←Fθ({ϵk}Kp
+k=1, 0, 1, c)
+18:
+bx ←Drefine({bxk
+θ}Kp
+k=1, c)
+19:
+return bτ ←R−1(bx)
+This avoids explicitly forming the Jacobian. The in-
+stantaneous velocity is
+bvθ = uθ + (t −r) sg( ˙uθ),
+(18)
+where sg(·) blocks gradients through the derivative
+term. The training loss is
+Ltrajmf = ∥bvθ −vt∥1 .
+(19)
+At sampling, no velocity conversion is required. We
+draw one noise sample ϵk from each component of
+p and evaluate Fθ({ϵk}Kp
+k=1, 0, 1, c) once to generate
+Kp multimodal trajectory proposals in a batch. Inside
+Fθ, the conditional Transformer produces a pre-output
+feature hk
+a ∈RD for proposal k, which the output head
+Pout maps to its trajectory:
+bxk
+θ = Pout(hk
+a), Ha = [h1
+a; . . . ; hKp
+a ] ∈RKp×D.
+(20)
+We define Ha as the action representation because
+it directly supports trajectory prediction and therefore
+provides trajectory-related features for subsequent rep-
+resentation alignment. The proposals {bxk
+θ}Kp
+k=1 are then
+conditionally aggregated by Drefine into bx. We train
+Drefine against the expert relative trajectory x using
+Ltraj = ∥bx −x∥1.
+3.4
+Visual-Action Representation Alignment
+World conditioning provides scene context to the
+action decoder but does not directly constrain its
+internal action representation. VARA introduces a
+representation-level objective that encourages the ac-
+tion representation to remain semantically consistent
+with the current visual representation. Specifically, we
+project and average the proposal features:
+za =
+1
+Kp
+Kp
+X
+k=1
+Pa(hk
+a),
+(21)
+
+
+[PDF page 5]
+Method
+NC ↑DAC ↑DDC ↑TLC ↑EP ↑TTC ↑LK ↑HC ↑EC ↑EPDMS ↑
+TransFuser (Chitta et al. 2023)
+96.9
+89.9
+97.8
+99.7
+87.1
+95.4
+92.7
+98.3 87.2
+76.7
+DriveSuprim (Yao et al. 2026)
+97.5
+96.5
+99.4
+99.6
+88.4
+96.6
+95.5
+98.3 77.0
+83.1
+ReCogDrive (Li et al. 2026)
+98.3
+95.2
+99.5
+99.8
+87.1
+97.5
+96.6
+98.3 86.5
+83.6
+DiffusionDrive (Liao et al. 2025)
+98.2
+95.9
+99.4
+99.8
+87.5
+97.3
+96.8
+98.3 87.7
+84.5
+World4Drive (Zheng et al. 2025)
+97.8
+96.3
+99.4
+99.8
+88.3
+97.1
+97.7
+98.0 53.9
+84.8
+DriveVLA-W0 (Li et al. 2025b)
+98.5
+99.1
+98.0
+99.7
+86.4
+98.1
+93.2
+97.9 58.9
+86.1
+Drive-JEPA (Wang et al. 2026b)
+98.4
+98.6
+99.1
+99.8
+88.4
+97.8
+97.6
+97.9 84.8
+87.8
+MeanFuser (Wang et al. 2026a)
+98.3
+97.2
+99.6
+99.8
+87.6
+97.4
+97.3
+98.3 88.2
+89.5
+Latent-WAM (Wang et al. 2026c) 98.1
+97.3
+99.6
+99.8
+87.7
+97.3
+97.6
+98.1 87.3
+89.3
+Latent-WAM++
+98.5
+97.5
+99.7
+99.8
+87.8
+98.3
+97.7
+98.3 89.0
+90.1
+Table 1: Comparison on NAVSIM v2 (Dauner et al. 2024; Cao et al. 2025). Best and second-best results are bold
+and underlined.
+RC ↑
+HD-Score ↑
+Method
+E
+M
+H
+X
+Avg.
+E
+M
+H
+X
+Avg.
+UniAD (Hu et al. 2023)
+58.6
+41.2
+40.4
+26.0
+40.6
+48.7
+29.5
+27.3
+14.3
+28.9
+VAD (Jiang et al. 2023)
+38.7
+27.0
+25.5
+23.0
+27.9
+24.3
+9.9
+10.4
+8.2
+12.3
+LTF (Chitta et al. 2023)
+68.4
+40.7
+36.9
+25.5
+41.4
+52.8
+24.6
+19.8
+8.1
+24.8
+GTRS-Dense† (Li et al. 2025c)
+64.2
+50.0
+20.7
+22.3
+38.0
+55.5
+39.0
+11.7
+14.3
+28.6
+MeanFuser (Wang et al. 2026a)
+76.7
+41.1
+37.9
+28.4
+43.9
+67.1
+24.3
+21.5
+11.0
+28.4
+Latent-WAM (Wang et al. 2026c)
+84.2
+42.5
+30.6
+35.5
+45.9
+72.5
+24.0
+12.2
+18.1
+28.9
+Latent-WAM++
+80.1
+45.1
+38.7
+32.0
+47.0
+68.9
+26.8
+20.5
+13.9
+30.1
+Table 2: Zero-shot closed-loop evaluation on HUGSIM (Zhou et al. 2026) across easy (E), medium (M), hard (H),
+and extreme (X) settings. †: GTRS-Dense is evaluated on 345 scenarios.
+and average the current visual tokens with stop-
+gradient:
+zv = sg
+ 
+1
+Nv
+Nv
+X
+n=1
+F tcur,n
+v
+!
+.
+(22)
+Here, Pa projects the action features into the visual
+feature space, and Nv is the number of current visual
+tokens. The alignment objective is
+Lalign = 1 −cos(za, zv).
+(23)
+This cosine objective encourages semantic consistency
+between the two pooled representations rather than en-
+forcing element-wise equality. Its asymmetric gradi-
+ent design regularizes the action representation while
+blocking alignment gradients through the visual target.
+3.5
+Training and Inference
+We group the training objectives as
+Lworld = λ1 (Lgeo + Ldwm + Lsigreg) ,
+(24)
+Laction = λ2Ltrajmf + λ3Ltraj,
+(25)
+L = Lworld + Laction + λ4Lalign.
+(26)
+We use λ1 = 0.2, λ2 = 20.0, λ3 = 7.0, and λ4 = 2.0.
+At inference, only the modality encoders and TrajMF
+are used. All inputs are derived from camera images
+and ego states, without additional sensor modalities.
+4
+Experiments
+4.1
+Experimental Setup
+Benchmarks.
+NAVSIM (Dauner et al. 2024) is
+a large-scale real-world driving benchmark with
+w/o Stabilizer
+w/ EMA
+w/ SIGReg
+0.0
+0.2
+0.4
+0.6
+0.8
+Mean feature std.
+(a) Cross-scene variation
+−0.4
+−0.2
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Cosine similarity
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Empirical CDF
+(b) Same-token scene similarity
+w/o Stabilizer
+w/ EMA
+w/ SIGReg
+Figure 3: Cross-scene visual-token statistics without
+stabilization, with EMA, and with SIGReg. (a) Mean
+feature standard deviation per token identity; (b) Em-
+pirical CDF of same-token cosine similarities across
+scenes. SIGReg produces the largest standard devia-
+tion and lowest similarity.
+pseudo-closed-loop evaluation, comprising approxi-
+mately 103k training and 12k evaluation scenarios. We
+train on navtrain and evaluate on navtest using
+Extended Predictive Driver Model Score (EPDMS).
+The original PDMS comprises No At-Fault Collisions
+(NC), Drivable Area Compliance (DAC), Time to Col-
+lision (TTC), Ego Progress (EP), and Comfort (C).
+NAVSIM v2 (Cao et al. 2025) extends it with Driving
+Direction Compliance (DDC), Traffic Light Compli-
+
+
+[PDF page 6]
+BEV
+World4Drive
+Latent-WAM
+Ours
+Go Straight
+Brake
+Turn Left
+Turn Right
+Figure 4: NAVSIM v2 trajectory comparison. Yellow and green denote model and human-driver trajectories.
+Latent-WAM++ follows the reference more consistently than World4Drive and Latent-WAM in the displayed
+scenes.
+ID
+DWM
+Stabilizer
+Occ
+Geometry Distill.
+Decoder
+VARA
+EPDMS ↑
+∆EPDMS
+1
+×
+×
+×
+×
+MLP
+×
+88.2
+–
+2
+✓
+×
+×
+×
+MLP
+×
+88.0
+−0.2
+3
+✓
+EMA+86.6M
+×
+×
+MLP
+×
+88.6
++0.4
+4
+✓
+SIGReg
+×
+×
+MLP
+×
+88.8
++0.6
+5
+✓
+SIGReg
+✓
+×
+MLP
+×
+89.1
++0.9
+6
+✓
+SIGReg
+✓
+×
+TrajMF
+×
+89.5
++1.3
+7
+✓
+SIGReg
+✓
+×
+TrajMF
+✓
+89.8
++1.6
+8
+✓
+SIGReg
+✓
+✓
+TrajMF
+✓
+90.1
++1.9
+Table 3: Unified ablation of world-representation learning, action decoding, and geometric supervision. IDs index
+configurations; the EMA subscript reports additional parameters, and Geometry Distill. denotes feature alignment
+to the frozen geometry teacher. ∆EPDMS is measured relative to configuration 1 (88.2).
+K-means Clusters of Pretrained DINOv2 Visual Features (K = 8)
+w/o VARA
+w/ VARA
+Figure 5: Action representations w/o and w/ VARA.
+Colors are K = 8 clusters from frozen DINOv2 CLS
+features.
+ance (TLC), and Lane Keeping (LK), and refines com-
+fort into History Comfort (HC) and Extended Comfort
+(EC).
+We further evaluate the same NAVSIM-trained
+model without fine-tuning in HUGSIM (Zhou et al.
+2026), a photorealistic closed-loop simulator con-
+structed from diverse real-world driving scenarios. We
+report Route Completion (RC) and HD-Score across
+four difficulty levels. HD-Score combines route com-
+pletion with per-frame safety, drivable-area compli-
+ance, collision risk, and comfort.
+Implementation.
+We use DINOv2-Base (Oquab
+et al. 2024) as the visual encoder with three 224 × 448
+camera views and 16 scene queries per view. All latent
+features are projected to a shared dimension of 256.
+A frozen occupancy extractor processes the current
+images and ego state, while a frozen image-based ge-
+ometry teacher provides geometric distillation during
+training. We train the model with Adam for 25 epochs
+
+
+[PDF page 7]
+using a total batch size of 128. The learning rate is
+linearly warmed to 10−4 over the first 10% of steps
+and then cosine-decayed to 10−6. End-to-end train-
+ing of the planner takes approximately 12 hours on 16
+NVIDIA H20 GPUs.
+4.2
+Main Results
+NAVSIM v2.
+As shown in Table 1, Latent-WAM++
+achieves the highest EPDMS of 90.1 among all com-
+pared methods, including those using additional sen-
+sor modalities, and outperforms Latent-WAM by 0.8.
+Except for DAC and EP, our model obtains the best or
+tied-best results on all component metrics, demonstrat-
+ing balanced performance in safety, rule compliance,
+lane keeping, and comfort. Notably, it achieves 89.0
+EC, substantially surpassing prior methods and high-
+lighting its strong capability for comfortable driving.
+Zero-shot HUGSIM.
+Table 2 reports zero-shot
+closed-loop evaluation without HUGSIM fine-tuning.
+Latent-WAM++ achieves weighted averages of 47.0
+RC and 30.1 HD-Score, the highest reported values
+among existing methods, outperforming Latent-WAM
+by 1.1 and 1.2 points, respectively. It also ranks among
+the top two methods in RC across all four difficulty lev-
+els, demonstrating robust route completion from easy
+to extreme scenarios. The improved HD-Score fur-
+ther indicates stronger overall driving quality in safety,
+compliance, and comfort.
+4.3
+Ablation Studies
+Decoder Pred. Loss EPDMS ↑
+Iter. ↓
+MLP
+x
+x
+89.1
+16,160
+iMF
+u
+v
+89.4
+16,160
+TrajMF
+x
+v
+89.5
+8,080
+x:trajectory, u:average velocity, v:instantaneous veloc-
+ity.
+Table 4: Action-decoder ablation under the same train-
+ing recipe with all other modules fixed. iMF and Tra-
+jMF differ only in their network prediction targets: iMF
+predicts u, whereas TrajMF predicts x. Iter. denotes the
+training iteration attaining the reported EPDMS.
+World representation.
+Configurations 1–4 in Ta-
+ble 3 compare stabilization under the same MLP plan-
+ner. Dynamic world model(DWM) alone obtains 88.0
+versus the 88.2 baseline. EMA mitigates collapse and
+reaches 88.6 but adds an 86.6M-parameter target en-
+coder; SIGReg reaches 88.8 without that branch. Occu-
+pancy further raises performance to 89.1. Thus tempo-
+ral prediction benefits from stabilization, with SIGReg
+providing the better distribution statistics and lower
+training parameter count in our setting.
+Action representation.
+With the world representa-
+tion fixed, Table 4 compares action decoders. MLP
+reaches 89.1 EPDMS, while Improved MeanFlow
+(iMF) and TrajMF achieve comparable scores of 89.4
+and 89.5. This result is consistent with Pixel Mean-
+Flow (Lu et al. 2026): in a low-dimensional trajectory
+space, both average-velocity and trajectory prediction
+can be effective. However, TrajMF reaches 89.5 at
+8,080 iterations, whereas iMF requires 16,160 itera-
+tions to reach 89.4, demonstrating comparable perfor-
+mance with fewer optimization steps.
+Adding VARA to TrajMF raises EPDMS from 89.5
+to 89.8; geometry distillation further improves it to
+90.1, indicating that geometric features benefit trajec-
+tory planning. Overall, the ablation results demonstrate
+the effectiveness and complementary gains of all com-
+ponents.
+4.4
+More Analysis
+Stabilizing the visual-token distribution.
+DWM
+predicts future latent features produced by the trainable
+visual encoder. Without an explicit constraint on the
+feature distribution, this self-supervised objective ad-
+mits a low-variance solution: mapping different scenes
+to similar tokens reduces the prediction loss without
+preserving scene-specific information. Figure 3 quan-
+tifies this effect: for each token identity, (a) reports the
+feature standard deviation across scenes, averaged over
+channels, while (b) shows the empirical CDF of same-
+token cosine similarities across scenes. Curves rising
+near one indicate nearly identical features, whereas
+curves rising near zero indicate lower similarity. With-
+out stabilization, the mean feature standard deviation
+is 0.088 and the mean cosine similarity is 0.973.
+EMA partially alleviates this behavior, whereas SI-
+GReg changes these statistics to 0.900 and 0.017, re-
+spectively. Thus, SIGReg avoids the low-variance so-
+lution without an additional target encoder.
+Aligning visual and action representations.
+Fig-
+ure 5 visualizes action representations with and with-
+out VARA. Colors denote K = 8 clusters indepen-
+dently derived from view-specific CLS tokens of a
+frozen DINOv2 (Oquab et al. 2024), which is not
+involved in planner training or VARA supervision.
+VARA yields more coherent neighborhoods under this
+external visual reference. Together with the EPDMS
+improvement from 89.5 to 89.8, these results demon-
+strate the effectiveness of VARA.
+Qualitative analysis of trajectories.
+Figure 4 com-
+pares ours with World4Drive and Latent-WAM. Across
+diverse road conditions, our trajectories (yellow) more
+closely follow human trajectories (green), demonstrat-
+ing better planning.
+5
+Conclusion
+Latent-WAM++ improves the representations that link
+world modeling and action generation. WoRC learns
+predictive, stable, and geometry-aware world features;
+TrajMF predicts multiple possible trajectories with a
+velocity-based objective; and VARA aligns action fea-
+tures with visual semantics. Latent-WAM++ achieves
+state-of-the-art results on NAVSIM v2 and zero-shot
+HUGSIM at a lower end-to-end training cost than
+Latent-WAM. These results show the value of design-
+ing each representation for its role in planning and
+linking them through conditional generation and fea-
+ture alignment.
+
+
+[PDF page 8]
+References
+Balestriero, R.; and LeCun, Y. 2025. Lejepa: Prov-
+able and scalable self-supervised learning without the
+heuristics. arXiv preprint arXiv:2511.08544.
+Cao, W.; Hallgarten, M.; Li, T.; Dauner, D.; Gu, X.;
+Wang, C.; Miron, Y.; Aiello, M.; Li, H.; Gilitschenski,
+I.; Ivanovic, B.; Pavone, M.; Geiger, A.; and Chitta, K.
+2025. Pseudo-Simulation for Autonomous Driving. In
+Proceedings of the 9th Conference on Robot Learn-
+ing, volume 305 of Proceedings of Machine Learning
+Research, 4709–4722.
+Chen, Y.; Wang, Y.; and Zhang, Z. 2025. DrivingGPT:
+Unifying Driving World Modeling and Planning with
+Multi-Modal Autoregressive Transformers.
+In Pro-
+ceedings of the IEEE/CVF International Conference
+on Computer Vision, 26890–26900.
+Chitta, K.; Prakash, A.; Jaeger, B.; Yu, Z.; Renz,
+K.; and Geiger, A. 2023. TransFuser: Imitation with
+Transformer-Based Sensor Fusion for Autonomous
+Driving. IEEE Transactions on Pattern Analysis and
+Machine Intelligence, 45(11): 12878–12895.
+Dang, C.; Liu, H.; Bao, J.; An, P.; Tang, X.; Pan, A.;
+Ma, J.; Sun, B.; and Wang, Y. 2026. SparseWorld: A
+Flexible, Adaptive, and Efficient 4D Occupancy World
+Model Powered by Sparse and Dynamic Queries. In
+Proceedings of the AAAI Conference on Artificial In-
+telligence, volume 40, 3497–3505.
+Dauner, D.; Hallgarten, M.; Li, T.; Weng, X.; Huang,
+Z.; Yang, Z.; Li, H.; Gilitschenski, I.; Ivanovic, B.;
+Pavone, M.; Geiger, A.; and Chitta, K. 2024. NAVSIM:
+Data-Driven Non-Reactive Autonomous Vehicle Sim-
+ulation and Benchmarking.
+In Advances in Neural
+Information Processing Systems, volume 37.
+Geng, Z.; Deng, M.; Bai, X.; Kolter, Z.; and He, K.
+2025a. Mean Flows for One-step Generative Mod-
+eling. In Belgrave, D.; Zhang, C.; Lin, H.; Pascanu,
+R.; Koniusz, P.; Ghassemi, M.; and Chen, N., eds.,
+Advances in Neural Information Processing Systems,
+volume 38, Main Conference, 75460–75482. Curran
+Associates, Inc.
+Geng, Z.; Lu, Y.; Wu, Z.; Shechtman, E.; Kolter,
+J. Z.; and He, K. 2025b.
+Improved Mean Flows:
+On the Challenges of Fastforward Generative Models.
+arXiv:2512.02012.
+Hu, Y.; Yang, J.; Chen, L.; Li, K.; Sima, C.; Zhu, X.;
+Chai, S.; Du, S.; Lin, T.; Wang, W.; Lu, L.; Jia, X.;
+Liu, Q.; Dai, J.; Qiao, Y.; and Li, H. 2023. Planning-
+Oriented Autonomous Driving. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition, 17853–17862.
+Jiang, B.; Chen, S.; Xu, Q.; Liao, B.; Chen, J.; Zhou,
+H.; Zhang, Q.; Liu, W.; Huang, C.; and Wang, X.
+2023. VAD: Vectorized Scene Representation for Ef-
+ficient Autonomous Driving. In Proceedings of the
+IEEE/CVF International Conference on Computer Vi-
+sion, 8340–8350.
+Li, Y.; Fan, L.; He, J.; Wang, Y.; Chen, Y.; Zhang,
+Z.; and Tan, T. 2025a. Enhancing End-to-End Au-
+tonomous Driving with Latent World Model. In In-
+ternational Conference on Learning Representations,
+42942–42959.
+Li, Y.; Shang, S.; Liu, W.; Zhan, B.; Wang, H.; Wang,
+Y.; Chen, Y.; Wang, X.; An, Y.; Tang, C.; Hou, L.;
+Fan, L.; and Zhang, Z. 2025b. DriveVLA-W0: World
+Models Amplify Data Scaling Law in Autonomous
+Driving. arXiv:2510.12796.
+Li, Y.; Xiong, K.; Guo, X.; Li, F.; Yan, S.; Xu, G.;
+Zhou, L.; Chen, L.; Sun, H.; Wang, B.; Ma, K.; Chen,
+G.; Ye, H.; Liu, W.; and Wang, X. 2026. ReCogDrive:
+A Reinforced Cognitive Framework for End-to-End
+Autonomous Driving. In International Conference on
+Learning Representations.
+Li, Z.; Yao, W.; Wang, Z.; Sun, X.; Chen, J.; Chang,
+N.; Shen, M.; Wu, Z.; Lan, S.; and Alvarez, J. M.
+2025c. Generalized Trajectory Scoring for End-to-End
+Multimodal Planning. arXiv:2506.06664.
+Liao, B.; Chen, S.; Yin, H.; Jiang, B.; Wang, C.; Yan,
+S.; Zhang, X.; Li, X.; Zhang, Y.; Zhang, Q.; and Wang,
+X. 2025. DiffusionDrive: Truncated Diffusion Model
+for End-to-End Autonomous Driving. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, 12037–12047.
+Liu, Y.; Min, Z.; Wang, Z.; Wu, J.; Wang, T.; Yuan,
+Y.; Luo, Y.; and Guo, C. 2026. WorldMirror: Univer-
+sal 3D World Reconstruction with Any-Prior Prompt-
+ing. In International Conference on Machine Learn-
+ing, volume 306 of Proceedings of Machine Learning
+Research.
+Lu, Y.; Lu, S.; Sun, Q.; Zhao, H.; Jiang, Z.; Wang,
+X.; Li, T.; Geng, Z.; and He, K. 2026.
+One-Step
+Latent-Free Image Generation with Pixel Mean Flows.
+arXiv:2601.22158.
+Maes, L.; Le Lidec, Q.; Scieur, D.; LeCun, Y.; and
+Balestriero, R. 2026.
+LeWorldModel: Stable End-
+to-End Joint-Embedding Predictive Architecture from
+Pixels. arXiv:2603.19312.
+Oquab, M.; Darcet, T.; Moutakanni, T.; Vo, H. V.;
+Szafraniec, M.; Khalidov, V.; Fernandez, P.; Haziza,
+D.; Massa, F.; El-Nouby, A.; Assran, M.; Ballas, N.;
+Galuba, W.; Howes, R.; Huang, P.-Y.; Li, S.-W.; Misra,
+I.; Rabbat, M.; Sharma, V.; Synnaeve, G.; Xu, H.; Je-
+gou, H.; Mairal, J.; Labatut, P.; Joulin, A.; and Bo-
+janowski, P. 2024. DINOv2: Learning Robust Visual
+Features Without Supervision. Transactions on Ma-
+chine Learning Research.
+Wang, J.; Zheng, Y.; Liu, X.; Xing, Z.; Li, P.; Ma, K.;
+Ye, H.; Chen, G.; Li, G.; Chen, L.; Xia, Z.; and Zhang,
+Q. 2026a.
+MeanFuser: Fast One-Step Multi-Modal
+Trajectory Generation and Adaptive Reconstruction
+via MeanFlow for End-to-End Autonomous Driving.
+arXiv:2602.20060.
+Wang, L.; Yang, Z.; Bai, C.; Zhang, G.; Liu, X.; Zheng,
+X.; Long, X.-X.; Lu, C.-T.; and Lu, C. 2026b. Drive-
+JEPA: Video JEPA Meets Multimodal Trajectory Dis-
+tillation for End-to-End Driving. arXiv:2601.22032.
+Wang, L.; Zheng, Y.; Chen, Q.; Li, S.; Zhang, Y.; Xing,
+Z.; Zhang, Q.; Li, X.; Qian, D.; Yang, P.; Dong, Y.;
+Hao, C.; Ye, X.; Han, J.; Pan, Y.; and Zhao, D. 2026c.
+Latent-WAM: Latent World Action Modeling for End-
+to-End Autonomous Driving. arXiv:2603.24581.
+
+
+[PDF page 9]
+Wang, X.; Zhu, Z.; Huang, G.; Chen, X.; Zhu, J.;
+and Lu, J. 2024. DriveDreamer: Towards Real-World-
+Driven World Models for Autonomous Driving. In
+European Conference on Computer Vision, 55–72.
+Xia, T.; Li, Y.; Zhou, L.; Yao, J.; Xiong, K.; Sun, H.;
+Wang, B.; Ma, K.; Chen, G.; Ye, H.; Liu, W.; and Wang,
+X. 2026. DriveLaW: Unifying Planning and Video
+Generation in a Latent Driving World. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), 39701–39712.
+Xing, Z.; Zhang, X.; Hu, Y.; Jiang, B.; He, T.; Zhang,
+Q.; Long, X.; and Yin, W. 2025. GoalFlow: Goal-
+Driven Flow Matching for Multimodal Trajectories
+Generation in End-to-End Autonomous Driving. In
+Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, 1602–1611.
+Yang, P.; Zheng, Y.; Qian, D.; Xing, Z.; Zhang, Q.;
+Wang, L.; Zhang, Y.; Guo, S.; Xia, Z.; Chen, Q.; Han,
+J.; Xu, L.; Pan, Y.; and Zhao, D. 2026. DreamerAD:
+Efficient Reinforcement Learning via Latent World
+Model for Autonomous Driving. arXiv:2603.24587.
+Yao, W.; Li, Z.; Lan, S.; Wang, Z.; Sun, X.; Alvarez,
+J. M.; and Wu, Z. 2026. DriveSuprim: Towards Pre-
+cise Trajectory Selection for End-to-End Planning. In
+Proceedings of the AAAI Conference on Artificial In-
+telligence, volume 40, 11910–11918.
+Zhang, K.; Tang, Z.; Hu, X.; Pan, X.; Guo, X.; Liu, Y.;
+Huang, J.; Yuan, L.; Zhang, Q.; Long, X.-X.; Cao, X.;
+and Yin, W. 2025. Epona: Autoregressive Diffusion
+World Model for Autonomous Driving. In Proceed-
+ings of the IEEE/CVF International Conference on
+Computer Vision, 27220–27230.
+Zheng, W.; Chen, W.; Huang, Y.; Zhang, B.; Duan, Y.;
+and Lu, J. 2024. OccWorld: Learning a 3D Occupancy
+World Model for Autonomous Driving. In European
+Conference on Computer Vision, 55–72.
+Zheng, Y.; Yang, P.; Xing, Z.; Zhang, Q.; Zheng, Y.;
+Gao, Y.; Li, P.; Zhang, T.; Xia, Z.; Jia, P.; Lang, X.;
+and Zhao, D. 2025. World4Drive: End-to-End Au-
+tonomous Driving via Intention-Aware Physical La-
+tent World Model. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision, 28632–
+28642.
+Zhou, H.; Lin, L.; Wang, J.; Lu, Y.; Bai, D.; Liu, B.;
+Wang, Y.; Geiger, A.; and Liao, Y. 2026. HUGSIM:
+A Real-Time, Photo-Realistic and Closed-Loop Sim-
+ulator for Autonomous Driving. IEEE Transactions
+on Pattern Analysis and Machine Intelligence, 48(4):
+4673–4691.
+
+
+[PDF page 10]
+Supplementary Material
+This supplementary material presents the datasets and evaluation protocols, followed by additional qualitative
+trajectory results on NAVSIM and HUGSIM.
+A
+Datasets and Evaluation Protocols
+A.1
+NAVSIM v2
+Dataset and evaluation protocol.
+NAVSIM (Dauner et al. 2024) is a large-scale autonomous-driving benchmark
+built on OpenScene and nuPlan data. It contains approximately 103 K training scenarios and 12 K evaluation
+scenarios collected from diverse real-world driving conditions. We train our model on the navtrain split and
+evaluate on navtest using the Extended Predictive Driver Model Score (EPDMS) introduced in NAVSIM
+v2 (Cao et al. 2025). Our evaluation uses a reactive, pseudo-closed-loop simulator to estimate how a predicted ego
+trajectory would interact with the recorded scene and traffic participants. For Latent-WAM++, the planner receives
+three RGB camera views and ego status as its online inputs.
+Extended Predictive Driver Model Score.
+NAVSIM v1 evaluates trajectory planning using the Predictive
+Driver Model Score (PDMS), which combines safety, drivable-area compliance, progress, and comfort. NAVSIM
+v2 extends this metric to the Extended Predictive Driver Model Score (EPDMS). Under the official definition,
+every component is filtered against its corresponding human-driver score:
+em = filterm(agent, human) =
+1,
+m(human) = 0,
+m(agent),
+otherwise.
+(S1)
+When all components are available, the score is
+EPDMS = g
+NC · ]
+DAC · ]
+DDC · ]
+TLC · 5( f
+EP + ]
+TTC) + 2( f
+LK + g
+HC + f
+EC)
+16
+.
+(S2)
+Here, NC, DAC, DDC, and TLC denote No At-Fault Collision, Drivable Area Compliance, Driving Direction
+Compliance, and Traffic Light Compliance, respectively. EP and TTC denote Ego Progress and Time to Collision,
+while LK, HC, and EC denote Lane Keeping, History Comfort, and Extended Comfort. Compared with PDMS,
+NAVSIM v2 introduces DDC, TLC, and LK to measure rule and lane compliance, and replaces the original comfort
+term with the more detailed HC and EC metrics. The human-based filter suppresses false-positive penalties when
+the recorded human trajectory incurs the same violation. The multiplicative terms in Eq. (S2) then act as safety
+and rule-compliance gates, whereas the remaining terms measure progress, collision margin, lane keeping, and
+comfort. When extended comfort cannot be computed for a scene, its term and weight are omitted and the remaining
+weights are renormalized. We report all nine component metrics together with the aggregate EPDMS in the main
+paper to provide a complete view of planning performance across all evaluated criteria.
+A.2
+HUGSIM
+Dataset and zero-shot protocol.
+HUGSIM (Zhou et al. 2026) is a photorealistic closed-loop simulator con-
+structed from real-world scenes in KITTI-360, nuScenes, PandaSet, and Waymo. The captured scenes are recon-
+structed as three-dimensional environments in which the planner controls the ego vehicle through RGB observa-
+tions rendered from dynamically updated viewpoints. Consequently, the predicted trajectory affects subsequent
+observations, enabling reactive closed-loop evaluation.
+We use the pre-challenge HUGSIM test set, comprising 80 easy (E), 157 medium (M), 96 hard (H), and 103
+extreme (X) scenarios, for a total of 436. We directly evaluate the checkpoint trained on NAVSIM v2 on HUGSIM
+in a zero-shot manner, without any training or fine-tuning on HUGSIM. As reported in the main paper, this protocol
+yields weighted averages of 47.0 RC and 30.1 HD-Score. We report Route Completion (RC) and the HUGSIM
+Driving Score (HD-Score) for each difficulty level. For an evaluation metric m, the overall average is weighted by
+the number of scenarios in each difficulty subset:
+mavg =
+P
+d∈{E,M,H,X} Nd md
+P
+d∈{E,M,H,X} Nd
+.
+(S3)
+Here, Nd denotes the number of scenarios in difficulty subset d, while md is the corresponding subset-level metric
+value used in the weighted average.
+HUGSIM Driving Score.
+At evaluation timestamp t, HUGSIM first computes
+HD-Scoret = NCt · DACt · 5 TTCt + 2 COMt
+7
+,
+(S4)
+where NC, DAC, TTC, and COM denote No Collision, Drivable Area Compliance, Time to Collision, and Ego
+Comfort, respectively. The final route-level score averages the per-timestamp driving scores and scales them by
+the route completion ratio Rc ∈[0, 1]:
+HD-Score = Rc · 1
+T
+T
+X
+t=1
+HD-Scoret.
+(S5)
+
+
+[PDF page 11]
+Thus, a method must both complete the route and maintain safe, compliant, and comfortable behavior to obtain
+a high HD-Score. Following the official implementation, NC and TTC also account for collisions with static
+background entities, such as buildings, fences, and vegetation, using semantic segmentation.
+A.3
+NAVSIM-Occ
+NAVSIM provides RGB images, LiDAR sweeps, three-dimensional object boxes, and vectorized BEV maps, but it
+does not provide semantic occupancy labels for every frame used by the planning benchmark. Because NAVSIM is
+derived from the OpenScene redistribution of nuPlan, we build NAVSIM-Occ upon the NuPlan-Occ annotations
+introduced by UniSceneV2 (Li et al. 2025). Following the NuPlan-Occ construction and cleaning protocol, we
+clean the available occupancy annotations, align them with the corresponding NAVSIM frame tokens and sensor
+calibration, andsupplement themissing frames. Thisprocedure produces acomplete semantic-occupancyextension
+that is aligned one-to-one with the NAVSIM scenes, rather than an independent driving dataset. NAVSIM-Occ
+contains 103,288 training scenes and 12,146 test scenes. Only the training split is used to optimize the occupancy
+extractor; the test annotations are reserved for occupancy evaluation.
+The resulting occupancy volume covers x, y ∈[−50, 50] m and z ∈[−3, 5] m at a native resolution of 0.25
+m, resulting in a 400 × 400 × 32 voxel grid. Each occupied voxel is associated with one of eight semantic
+classes: vehicle, bicycle, pedestrian, traffic cone, barrier, construction-zone sign, generic object, and background;
+unoccupied voxels are assigned the additional free class. Tab. S1 summarizes the semantic-class distribution
+of the occupied voxels. The training and test splits contain 44,824,161,036 and 5,446,767,582 occupied voxels,
+respectively. The distribution is strongly imbalanced: background accounts for 92.6545% of the training split and
+94.8239% of the test split. Here, background denotes occupied voxels assigned to the non-object background
+category and is therefore distinct from the free class used for unoccupied voxels.
+Training split
+Test split
+Semantic class
+Voxel count
+Share (%)
+Voxel count
+Share (%)
+background
+41,531,592,449
+92.6545
+5,164,837,360
+94.8239
+vehicle
+2,899,332,761
+6.4682
+255,186,420
+4.6851
+pedestrian
+208,170,168
+0.4644
+12,563,558
+0.2307
+generic_object
+143,724,597
+0.3206
+8,735,890
+0.1604
+traffic_cone
+18,276,533
+0.0408
+1,810,800
+0.0332
+barrier
+16,868,356
+0.0376
+2,959,172
+0.0543
+bicycle
+4,991,342
+0.0111
+542,573
+0.0100
+czone_sign
+1,204,830
+0.0027
+131,809
+0.0024
+Total
+44,824,161,036
+100.0000
+5,446,767,582
+100.0000
+Table S1: Semantic-class distribution of occupied NAVSIM-Occ voxels. Percentages are computed within each
+split; free denotes unoccupied space.
+For occupancy-extractor training, we apply majority pooling within each 2 × 2 × 2 voxel block, yielding a
+200 × 200 × 16 grid whose cells have a physical size of 0.5 × 0.5 × 0.5 m for occupancy-extractor supervision.
+Figure S1 visualizes the semantic occupancy annotations projected onto the left, front, and right camera views.
+
+
+[PDF page 12]
+CAM_L0
+CAM_R0
+CAM_F0
+vehicle
+pedestrian
+generic_object
+czone_sign
+traffic_cone
+Figure S1: Projected NAVSIM-Occ semantic occupancy annotations for the left, front, and right camera views;
+colors identify classes.
+
+
+[PDF page 13]
+B
+Additional Qualitative Results
+B.1
+Additional NAVSIM Qualitative Results
+BEV
+World4Drive
+Latent-WAM
+Ours
+Figure S2: Qualitative trajectory comparison among World4Drive (Zheng et al. 2025), Latent-WAM, and our
+method. Yellow curves denote model-planned trajectories, whereas green curves denote human-driver trajectories.
+
+
+[PDF page 14]
+B.2
+Additional HUGSIM Qualitative Results
+We provide additional trajectory-planning visualizations on HUGSIM. The four examples use reconstructed scenes
+and are named by their source datasets.
+(a) nuScenes (Caesar et al. 2020).
+(b) KITTI-360 (Liao et al. 2023).
+Figure S3: HUGSIM trajectory-planning visualizations on nuScenes and KITTI-360. Yellow trajectory points
+denote the trajectories planned by our model.
+
+
+[PDF page 15]
+(a) Waymo (Sun et al. 2020).
+(b) PandaSet (Xiao et al. 2021).
+Figure S4: HUGSIM trajectory-planning visualizations on Waymo and PandaSet. Yellow trajectory points denote
+the trajectories planned by our model.
+
+
+[PDF page 16]
+References for Supplementary Material
+Holger Caesar, Varun Bankiti, Alex H. Lang, Sourabh Vora, Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Giancarlo
+Baldan, and Oscar Beijbom. nuScenes: A multimodal dataset for autonomous driving. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition, pages 11621–11631, June 2020. doi: 10.1109/CVPR42600.2020.
+01164.
+Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner, Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello, Hongyang
+Li, Igor Gilitschenski, Boris Ivanovic, Marco Pavone, Andreas Geiger, and Kashyap Chitta. Pseudo-simulation for autonomous
+driving. In Joseph Lim, Shuran Song, and Hae-Won Park, editors, Proceedings of The 9th Conference on Robot Learning,
+volume 305 of Proceedings of Machine Learning Research, pages 4709–4722. PMLR, 27–30 Sep 2025.
+Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo Weng, Zhiyu Huang, Zetong Yang, Hongyang Li, Igor Gilitschenski,
+Boris Ivanovic, Marco Pavone, Andreas Geiger, and Kashyap Chitta. NAVSIM: Data-driven non-reactive autonomous vehicle
+simulation and benchmarking. In Amir Globerson, Lester Mackey, Danielle Belgrave, Angela Fan, Ulrich Paquet, Jakub M.
+Tomczak, and Cheng Zhang, editors, Advances in Neural Information Processing Systems, volume 37, pages 28706–28719.
+Curran Associates, Inc., 2024. doi: 10.52202/079017-0902.
+Bohan Li, Xin Jin, Hu Zhu, Hongsi Liu, Ruikai Li, Jiazhe Guo, Kaiwen Cai, Chao Ma, Yueming Jin, Hao Zhao, Xiaokang
+Yang, and Wenjun Zeng.
+Scaling up occupancy-centric driving scene generation: Dataset and method.
+arXiv preprint
+arXiv:2510.22973, 2025. doi: 10.48550/arXiv.2510.22973.
+Yiyi Liao, Jun Xie, and Andreas Geiger. KITTI-360: A novel dataset and benchmarks for urban scene understanding in 2d and
+3d. IEEE Transactions on Pattern Analysis and Machine Intelligence, 45(3):3292–3310, March 2023. doi: 10.1109/TPAMI.
+2022.3179507.
+Pei Sun, Henrik Kretzschmar, Xerxes Dotiwalla, Aurelien Chouard, Vijaysai Patnaik, Paul Tsui, James Guo, Yin Zhou,
+Yuning Chai, Benjamin Caine, Vijay Vasudevan, Wei Han, Jiquan Ngiam, Hang Zhao, Aleksei Timofeev, Scott Ettinger,
+Maxim Krivokon, Amy Gao, Aditya Joshi, Yu Zhang, Jonathon Shlens, Zhifeng Chen, and Dragomir Anguelov. Scalability in
+perception for autonomous driving: Waymo Open Dataset. In Proceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition, pages 2446–2454, June 2020. doi: 10.1109/CVPR42600.2020.00252.
+Pengchuan Xiao, Zhenlei Shao, Steven Hao, Zishuo Zhang, Xiaolin Chai, Judy Jiao, Zesong Li, Jian Wu, Kai Sun, Kun Jiang,
+Yunlong Wang, and Diange Yang. PandaSet: Advanced sensor suite dataset for autonomous driving. In 2021 IEEE International
+Intelligent Transportation Systems Conference (ITSC), pages 3095–3101, 2021. doi: 10.1109/ITSC48978.2021.9565009.
+Yupeng Zheng, Pengxuan Yang, Zebin Xing, Qichao Zhang, Yuhang Zheng, Yinfeng Gao, Pengfei Li, Teng Zhang, Zhongpu
+Xia, Peng Jia, XianPeng Lang, and Dongbin Zhao. World4Drive: End-to-end autonomous driving via intention-aware physical
+latent world model. In Proceedings of the IEEE/CVF International Conference on Computer Vision, pages 28632–28642,
+October 2025.
+Hongyu Zhou, Longzhong Lin, Jiabao Wang, Yichong Lu, Dongfeng Bai, Bingbing Liu, Yue Wang, Andreas Geiger, and Yiyi
+Liao. HUGSIM: A real-time, photo-realistic and closed-loop simulator for autonomous driving. IEEE Transactions on Pattern
+Analysis and Machine Intelligence, 48(4):4673–4691, April 2026. doi: 10.1109/TPAMI.2025.3647952.

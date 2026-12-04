@@ -45,17 +45,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-04</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-05</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 55 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 45 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>55</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>45</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-03 19:18:23 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-04 19:29:08 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -66,7 +66,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>2026-12-04 完成 55 篇自动驾驶与具身智能全文精读（优先精读 4 篇 + 核心/审计精读 51 篇），聚焦单步 WAM 与异频双系统实时控制、结构化 3D/物理世界表示、因果安全护栏及多模态雷达/MoE 可靠性审计。</p>
+<p>2026-12-05 共完成 45 篇自动驾驶与具身智能全文核验精读，优先推荐 GeoSplit-NAVSIM（地理隔离揭示 3.4–6.1 PDMS 地点记忆虚高）、CLoSe-WAM（慢环恢复+反事实孪生与快环转向校准将闭环分从 50.1 升至 75.8）、MinSu-WAM（证实 73.8% 3D 体素属背景冗余并以安全双模拟压缩打破重建瓶颈）与 Zero-Tracker（雅可比对偶 Transformer 仅凭 6 台基座零样本适配 27 台未见商业人形机）；其余涵盖 WBench-Long、Agentic Data Curation、ManiGuard、SeeingTouch、SPECWAM、C2R、GR-RL、TTPO、INSYNC、EviPilot 与 SNCBF 等前沿机制与严格评测。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -75,12 +75,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">55 篇</strong>
+    <strong class="dpr-home-dashboard-count">45 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="G0.5: One Autoregressive Stream for Robot Reasoning and Action">G0.5: One Autoregressive Stream for Robot Reasoning and Action</span></li><li><span class="dpr-home-dashboard-paper-title" title="Praxis-1: From Video Pretraining to Robot Control">Praxis-1: From Video Pretraining to Robot Control</span></li><li><span class="dpr-home-dashboard-paper-title" title="EmbodiVerse: Benchmarking General Physical Intelligence for Open-World Embodiments">EmbodiVerse: Benchmarking General Physical Intelligence for Open-World Embodiments</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Don&#x27;t Test Where You Trained: Geographic Overlap Inflates End-to-End Driving Scores">Don&#x27;t Test Where You Trained: Geographic Overlap Inflates End-to-End Driving Scores</span></li><li><span class="dpr-home-dashboard-paper-title" title="CLoSe-WAM: Closed-Loop Self-Correction for World-Action Driving Models">CLoSe-WAM: Closed-Loop Self-Correction for World-Action Driving Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Why Reconstruction Hurts Driving: Minimal Sufficient World-Action Models via Action-Sensitive Bisimulation Flow Matching">Why Reconstruction Hurts Driving: Minimal Sufficient World-Action Models via Action-Sensitive Bisimulation Flow Matching</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>31</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>21</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>15</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>12</strong></span><span class="dpr-home-dashboard-tag">General / Foundation <strong>12</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>12</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>26</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>14</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>13</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>11</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>10</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>7</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">

@@ -1,0 +1,1175 @@
+
+[PDF page 1]
+Two Bits per Weight, One Demo per Task:
+Data-Eﬀicient W2A4 Quantization of VLA Models
+Xuhong Qiu1, Zhuoyu Wu2,†, Qiawei Zheng3, and Wenhui Ou3
+1 School of Computer Science and Engineering, Southeast University, Nanjing, Jiangsu, China
+2 School of Information Technology, Monash University, Subang Jaya, Malaysia
+3 Department of Electronic Computer Engineering, Hong Kong University of Science & Technology, Hong Kong, China
+† Corresponding author: zhuoyu.wu@monash.edu
+Abstract—Vision-language-action (VLA) models carry a multi-
+billion-parameter language backbone onto the robot, where scarce,
+costly on-board memory limits deployment. Quantizing the back-
+bone to 2-bit weights and 4-bit activations (W2A4) attacks
+this footprint but breaks closed-loop control: on LIBERO, the
+strongest W2A4-adapted post-training baseline reaches 36.50%
+mean success versus 97.33% for BF16 OpenVLA-OFT. We show
+that W2A4 VLAs can be recovered cheaply and run eﬀiciently.
+Our method calibrates groupwise clipping, learns low-rank correc-
+tions through 2-bit requantization, and aligns actions with a frozen
+W4A4 teacher; the corrections fold exactly into the W2 codes. Us-
+ing one demonstration per task, 0.12% of the fine-tuning observa-
+tions, and 13.9 hours on a single RTX 3090, W2A4 OpenVLA-OFT
+reaches 74.67% success, rising to 79.00% with two demonstrations
+per task and 86.33% with four in calibration. For deployment, an
+unoptimized W2A4 path with a separate LoRA branch runs 3.7×
+slower than BF16 because of repeated dequantization; folding the
+corrections, our packed runtime, and fused CUDA kernels make
+it 3.3× faster, within 12% of BF16 latency, while cutting peak
+memory from 15.83 to 4.99 GB. Code and model weights will be
+released at github.com/Qiuxu00/TwoBitsOneDemo.
+I. INTRODUCTION
+Vision-language-action (VLA) models such as OpenVLA [1]
+map camera images and language instructions to robot actions.
+Recent work speeds them up through parallel action decod-
+ing [2], layer skipping [3], and pipelining [4], but memory
+remains the harder constraint: BF16 OpenVLA-OFT peaks at
+15.8 GB, while a robot’s on-board memory is limited, shared
+with perception and control, and adds cost to every deployed
+unit. Quantizing the language-backbone projections to 2-bit
+weights and 4-bit input activations (W2A4) stores each pro-
+jection weight in 2 bits instead of 16 and targets 4-bit integer
+datapaths, attacking the footprint at its largest source.
+At such low precision, errors in one language block propagate
+through later blocks and alter the predicted action, which
+in closed-loop execution changes the robot’s next observa-
+tion. W2A4 quantization must therefore preserve both the
+backbone’s intermediate representations and its observation-to-
+action mapping.
+Existing quantization methods address different sources of
+error. GPTQ [7] uses approximate second-order information to
+compensate for weight quantization error, while AWQ [9] uses
+activation statistics to guide weight scaling. OmniQuant [6]
+learns clipping thresholds and equivalent transformations by
+minimizing block reconstruction error. APTQ [10] uses the
+Spatial
+Object
+Goal
+Long
+AVG
+0
+20
+40
+60
+80
+100
+Success rate (%)
+RTN
+QVLA
+OmniQuant
+Ours (320)
+GPTQ*
+Fig. 1.
+LIBERO [5] success rates for RTN, OmniQuant [6], GPTQ* [7],
+QVLA [8], and our method (AVG: four-suite average). Our W2A4 model,
+trained on 320 observations(one demo per task, 0.12% of the whole LIBERO
+dataset), achieves 74.67% average success. QVLA uses mixed-weight precision
+averaging at most 2 bits.
+Hessian trace to estimate layer sensitivity and assign weight bit
+widths in large language models. For VLA policies, QVLA [8]
+and ActQuant [11] use action sensitivity to allocate weight
+precision, and quantization-aware imitation learning fine-tunes
+low-bit policies against full-precision actions at around four
+bits [12], [13]. Fig. 1 shows the diﬀiculty at W2A4: across
+four LIBERO suites [5], BF16 OpenVLA-OFT reaches 97.33%
+mean closed-loop success, whereas GPTQ adapted to A4
+activations (GPTQ*) reaches 36.50%, OmniQuant 19.83%, and
+round-to-nearest 16.83%.
+These results raise a central question: how much closed-loop
+performance can be recovered at W2A4, with how little data,
+and at what runtime cost? Blockwise reconstruction measures
+how closely each quantized block reproduces its reference
+output, but not the combined effect of these errors on the robot’s
+action.
+Our approach therefore uses blockwise reconstruction to
+learn local weight corrections and then refines them jointly
+using continuous action targets from a frozen W4A4 teacher.
+Requantizing the corrected weights during training exposes the
+effect of 2-bit rounding to the recovery objective and allows
+the corrections to be folded into the deployed model. Because
+the teacher supplies the action targets, the demonstrations only
+need to supply observations: from one demonstration per task,
+arXiv:2611.41603v2  [cs.RO]  2 Dec 2026
+
+
+[PDF page 2]
+Trainable
+Frozen
+Forward
+Backward
+Block-wise training
+Same observation
+Input example
+Language instruction
+"Pick up the black bowl between the plate and the ramekin
+and place it on the plate."
+State
+Input encoding
+& projector
+Same observation
+STAGE II
+Block-wise LoRA refinement
+Finished blocks
+Frozen
+teacher
+Quantized
+Block K
++
+U
+LoRA*
+V
+Block K
+MSE
+Quantized
+Block K+1 +
+U
+LoRA*
+V
+Block K+1
+MSE
+Unfinished blocks (U, V)
+Frozen
+teacher
+STAGE III
+Global action refinement
+W2A4 student
+Teacher
+Quantized backbone
+Block 32
+U
+V
+LoRA*
++
+All 32 blocks
+Frozen
+W4A4
+teacher
+Action head
+Action head
+Action MSE
+Gradients pass through the frozen head
+STAGE I
+Group-wise base calibration
+W2A4 student
+W4A4 teacher
+Block 1
+Block 1
+MSE
+Block 2
+Block 2
+MSE
+Block 3
+Block 3
+MSE
+Block 32
+Block 32
+MSE
+...
+Update current-block clipping bounds
+Fig. 2. Three-stage W2A4 training with a frozen W4A4 teacher: groupwise base calibration, blockwise LoRA refinement, and global action refinement. *LoRA
+jointly learns 𝑈, 𝑉, and groupwise scale correction 𝜃within weight requantization in Stages II–III (Fig. 5). Final fusion follows Stage III.
+we take eight observations at uniform intervals from its first to
+its last step, with no random or score-based selection. These
+320 observations are 0.12% of the observations and 2.4% of
+the trajectories used to fine-tune OpenVLA-OFT, and the whole
+pipeline runs on a single RTX 3090.
+The savings must also survive at runtime. Without system
+optimization and with the correction executed as a separate
+LoRA branch, W2A4 inference takes 738.25 ms per eight-
+action prediction, 3.7× BF16, and keeps a 15.61 GB footprint.
+Folding the correction, our packed runtime, and fused CUDA
+kernels make it 3.3× faster, within 12% of BF16 latency, at
+4.99 GB.
+Our contributions are threefold:
+• We introduce a three-stage W2A4 quantization proce-
+dure that combines groupwise clipping, blockwise error
+compensation, and joint refinement under action supervi-
+sion from a frozen W4A4 teacher, trainable on a single
+RTX 3090.
+• We requantize corrected weights during training and fold
+the learned corrections into W2 codes and group metadata
+at export, leaving no separate adapter branch; together with
+a packed runtime and fused CUDA kernels, this makes
+W2A4 inference 3.3× faster than an unoptimized imple-
+mentation with 68.46% less peak memory than BF16.
+• On LIBERO, with one demonstration per task (0.12%
+of the fine-tuning data), W2A4 OpenVLA-OFT reaches
+74.67% closed-loop success versus 36.50% for GPTQ*,
+rising to 79.00% with two demonstrations per task and
+86.33% with four in calibration.
+II. PRELIMINARIES
+A. VLA Policies and Low-Bit Quantization
+A VLA policy maps an observation 𝑜, comprising images,
+an instruction, and robot state, to an action chunk 𝑎= 𝜋(𝑜).
+LIBERO [5] evaluates manipulation across Spatial, Object,
+Goal, and Long suites, covering spatial relationships, objects,
+goals, and long-horizon compositions.
+For a group of values 𝑤, an aﬀine 𝑏-bit quantizer [14] uses
+scale 𝑠> 0 and integer zero-point 𝑧:
+𝑞𝑏(𝑤; 𝑠, 𝑧) = clip
+
+round(𝑤/𝑠) + 𝑧, 0, 2𝑏−1
+
+b𝑤= 𝑠(𝑞𝑏−𝑧)
+(1)
+Weight groups use static parameters; activation parameters are
+computed from each input group. A straight-through estima-
+tor [15] propagates gradients through code rounding.
+B. Reconstruction and Low-Rank Compensation
+Block reconstruction matches quantized and reference block
+outputs on the same inputs [6]. EﬀicientQAT [16] refines
+quantization step sizes end to end after blockwise training.
+LoRA [17] represents a rank-𝑟weight correction as Δ𝑊=
+(𝛼/𝑟)𝑈𝑉. QLoRA [18] trains adapters on frozen quantized
+weights, LoftQ [19] jointly initializes quantized weights and
+adapters, and QA-LoRA [20] uses groupwise quantization to
+integrate adapter updates. LR-QAT [21] applies the correction
+before quantization and folds it into the weights for inference.
+In VLA policies, reconstruction errors can propagate across
+blocks and alter predicted actions. ActQuant [11] uses action
+guidance for sub-four-bit weight-only quantization. We instead
+quantize both weights (W2) and projection inputs (A4), learn
+low-rank corrections and group scales by matching teacher
+block outputs, and jointly refine them using continuous action
+predictions from a frozen W4A4 teacher.
+III. METHODOLOGY
+A. Overview
+Our goal is to recover the action predictions of a quantized
+VLA policy while keeping its language-backbone projections at
+W2A4 precision. For OpenVLA-OFT, we quantize the query,
+key, value, output, gate, up, and down projections of all 32
+
+
+[PDF page 3]
+Effective
+Redundant
+Feature Distribution
+BF16 Teacher
+Activation
+A4 Teacher
+Activation
+A4 Student
+Activation
+...
+...
+...
+...
+1
+8
+16
+24
+32
+Block index
+-8
+-4
+0
+4
+MSE reduction (%)
+-7.66%
++4.59%
+W4A4 vs. BF16
+Equal MSE
+(b)
+(a)
+Fig. 3.
+(a) Precision schematic: the middle A4 student learns from either
+teacher; teacher and student use independent group scales. (b) Last-epoch MSE
+reduction relative to BF16, with each loss measured against its own teacher on
+the same 320 observations (batch size 4).
+(a) Group-wise weight quantization
+Input dimension
+Frozen BF16 weights
+Group g: 64 weights
+w1
+w2
+...
+w64
+Consecutive inputs
+Trainable
+ag, bg
+Group bounds
+lg = min(Wg) σ(ag)
+ug = max(Wg) σ(bg)
+Scale and zero-point
+sg = (ug − lg)/3
+zg = round(−lg/sg)
+W2 codes (STE)
+round(Wg/sg) + zg
+Clamp to [0, 3]
+Dequantize
+Ŵg = sg(qg − zg)
+BF16
+Direct scale gradient
+sg, zg
+(b) Block-output reconstruction
+Teacher input xT
+Student input xS
+W4A4 teacher
+Frozen block i
+W2A4 student block i
+Activation
+A4 → BF16
+BF16 linear + block ops.
+MSE Li
+hT
+hS
+Trainable
+Frozen
+Forward
+Backward
+... ...
+Fig. 4.
+Stage-I groupwise clipping learning and block-output reconstruction
+with a frozen W4A4 teacher.
+language blocks (224 projections), with groups of 64 along the
+input dimension; visual encoders, input interfaces, embeddings,
+normalization layers, and the action head keep their pretrained
+precision. Fig. 2 shows a progression from blockwise recon-
+struction to global action alignment. The student and frozen
+W4A4 teacher receive the same multimodal observation, with
+block inputs generated by their respective prefixes. Stage I
+calibrates only groupwise weight-clipping bounds. Stage II
+freezes the calibrated base and sequentially learns low-rank
+factors and group-scale corrections within weight requantiza-
+tion. Stage III jointly refines these parameters across all 32
+blocks using the teacher’s continuous-action predictions, with
+gradients propagated through the frozen student action head.
+After Stage III, the learned corrections are folded into W2 codes
+and group metadata, with no separate LoRA branch.
+(a) Quantization-aware LoRA learning
+W2 Weights
+Frozen Q, S, Z
+W = S(Q − Z)
+U
+LoRA
+V
+ΔW = (α/r)UV
++
+Scale update
+S′ = S exp(θ)
+Requantize to W2 
+Round((W + ΔW)/S′) + Z
+Ŵ = S′(Q′ − Z)
+Block-loss gradient*
+(b) Fused inference*
+Fused W2 weights
+Q′, S′, Z
+Dequantize
+W2A4 linear
+Input
+activations
+Output
+features
+Dequantize W2
+Merge W + ΔW
+S′
+Clamp [0, 3] → Q′
+Dequantize
+Training: BF16
+Q′
+Trainable
+Frozen
+Forward
+Backward
+Fig. 5.
+Quantization-aware LoRA learning and fusion into W2 weights.
+*Gradient: from the block-output MSE in Fig. 2 (Stage II). *Fused inference:
+effective W2 codes and group parameters exported after Stage III.
+B. Stage I: Groupwise Clipping Calibration
+a. Teacher selection: We use a separately calibrated, frozen
+W4A4 teacher. A4 inputs lie on group-dependent finite grids,
+which motivates supervising the student with a teacher operat-
+ing at the same activation precision. In Fig. 3(a), the student
+learns from either the BF16 or the W4A4 teacher in two
+separate runs. The teacher retains four-bit weights to provide a
+higher-capacity reference for the two-bit student.
+Fig. 3(b) compares the last complete training epoch of
+each block under the two teachers. Writing their recorded
+reconstruction losses as 𝑒16
+𝑘
+and 𝑒4
+𝑘, the plotted reduction is
+100(𝑒16
+𝑘−𝑒4
+𝑘)/𝑒16
+𝑘. Each loss is evaluated against its own teacher.
+The W4A4 loss is lower in blocks 1–2 and 15–32, and higher
+in blocks 3–14; the final block shows a 4.59% reduction.
+Section IV-B evaluates this teacher choice through complete-
+policy success.
+b. Learned bounds: Following OmniQuant’s clipping [6], two
+trainable parameters set the bounds of a frozen weight group
+𝑊𝑔:
+ℓ𝑔= min(𝑊𝑔)𝜎(𝑎𝑔)
+𝑢𝑔= max(𝑊𝑔)𝜎(𝑏𝑔)
+𝑠𝑔= (𝑢𝑔−ℓ𝑔)/3
+𝑧𝑔= round(−ℓ𝑔/𝑠𝑔)
+𝑄𝑔= clip   roundSTE(𝑊𝑔/𝑠𝑔) + 𝑧𝑔, 0, 3
+b
+𝑊𝑔= 𝑠𝑔(𝑄𝑔−𝑧𝑔)
+(2)
+Here 𝜎is the sigmoid function, and 𝑎𝑔
+=
+𝑏𝑔
+= 4 at
+initialization. Fig. 4 expands the calculation and gradient paths.
+We jointly optimize all group bounds in the seven projec-
+tions of the current block. Scale and zero-point are derived
+quantities; gradients pass through code rounding and weight
+reconstruction, while zero-point rounding has zero derivative.
+The resulting W2 codes, group scales, and zero-points initialize
+Stage II.
+
+
+[PDF page 4]
+Student activations use dynamic aﬀine quantization. For a
+64-element input group 𝑥𝑔, we set ℓ𝑥
+𝑔= min(min(𝑥𝑔), 0) and
+𝑢𝑥
+𝑔= max(max(𝑥𝑔), 0), compute 𝑠𝑥
+𝑔= (𝑢𝑥
+𝑔−ℓ𝑥
+𝑔)/15, and clip
+the rounded zero-point and codes to [0, 15]. The scale has a
+10−8 lower bound. These activation parameters are recomputed
+from each input group.
+c. Block objective: Teacher and student receive the same
+observation and propagate features through their own preceding
+blocks. Each local stage trains one block at a time, so the
+student learns from inputs affected by preceding quantization.
+The selected block is retained before advancing to the next.
+Let ℎ𝑇
+𝑘and ℎ𝑆
+𝑘denote teacher and student block outputs. For
+a batch of 𝐵observations, let V𝑖contain the valid sequence
+positions of observation 𝑖, and let 𝑑be the hidden dimension.
+Both local stages minimize
+Lblock = 1
+𝐵
+𝐵
+Õ
+𝑖=1
+1
+|V𝑖|𝑑
+Õ
+𝑡∈V𝑖
+𝑑
+Õ
+𝑗=1
+
+ℎ𝑆
+𝑘,𝑖,𝑡, 𝑗−ℎ𝑇
+𝑘,𝑖,𝑡, 𝑗
+2
+(3)
+Each observation contributes equally after averaging over
+its valid positions and channels, and padded positions are
+excluded. Only the current block’s clipping parameters are
+updated in Stage I; the original weights, teacher, and all other
+blocks remain frozen.
+C. Stage II: Quantization-Aware Low-Rank Compensation
+Stage II starts from the selected Stage-I codes 𝑄, scale 𝑆,
+and zero-point 𝑍. These reference quantities remain fixed. For
+each target weight matrix, we reconstruct the quantized base
+and form a low-rank correction [17]:
+𝑊= 𝑆(𝑄−𝑍)
+Δ𝑊= 𝛼
+𝑟𝑈𝑉
+(4)
+The learnable factors have shapes 𝑈∈R𝑑out×𝑟and 𝑉∈
+R𝑟×𝑑in. As in LR-QAT [21], the correction lies inside requan-
+tization; a groupwise parameter 𝜃adjusts the scale:
+𝑆′ = 𝑆exp(𝜃)
+𝑄′ = clip
+
+roundSTE
+𝑊+ Δ𝑊
+𝑆′
+
++ 𝑍, 0, 3
+
+b
+𝑊= 𝑆′(𝑄′ −𝑍)
+(5)
+The forward operator uses b
+𝑊together with the quantized-
+and-reconstructed A4 input. As shown in Fig. 5, 𝜃influ-
+ences both encoding through division by 𝑆′ and reconstruction
+through multiplication by 𝑆′. This gives the optimizer two
+coupled means of compensation: changing the weight codes
+through 𝑈𝑉and adjusting their group spacing through 𝜃.
+We use 𝑟= 32 and 𝛼= 16. The factor 𝑈is zero-initialized,
+𝑉is uniformly initialized in [−1/√𝑑in, 1/√𝑑in], and 𝜃is zero-
+initialized. Each block jointly trains seven pairs of low-rank
+factors and seven scale-correction tensors using Eq. (3). Its
+selected state is retained for global refinement.
+D. Stage III: Global Action Supervision and Export
+Local reconstruction optimizes intermediate features, while
+execution depends on the action head’s final output. We there-
+fore restore the selected Stage-II states and jointly optimize all
+𝑈,𝑉, 𝜃using the teacher’s continuous actions. For observation
+𝑜𝑖, let 𝑎𝑇
+𝑖and 𝑎𝑆
+𝑖be the teacher and student outputs after the
+oﬀicial action head and suite-specific unnormalization [2]. Each
+contains eight seven-dimensional actions. The objective is
+Laction =
+1
+56𝐵
+𝐵
+Õ
+𝑖=1
+8
+Õ
+𝑢=1
+7
+Õ
+𝑣=1
+
+𝑎𝑆
+𝑖,𝑢,𝑣−𝑎𝑇
+𝑖,𝑢,𝑣
+2
+(6)
+The gripper remains continuous in this loss. The teacher
+supplies the targets; the demonstrations supply observations.
+Gradients traverse the frozen action head, final normalization,
+and all 32 student language blocks. The updated parameters
+are 448 low-rank tensors and 224 group-scale tensors. Frozen
+visual features are cached, and block recomputation reduces
+training memory [22].
+Stage III retains weight requantization in every forward pass.
+After validation selection, we export effective 𝑄′, 𝑆′, 𝑍, which
+incorporate the low-rank correction. The deployed projection
+stores W2 codes and group metadata and reconstructs BF16
+operands for one matrix multiplication, without a separate
+adapter branch (Fig. 5(b)).
+IV. EXPERIMENTS
+A. Experimental Setup
+We evaluate on LIBERO’s Spatial, Object, Goal, and Long
+manipulation suites [5]. OpenVLA-OFT [2] is our main policy,
+with one checkpoint shared across the four suites; StarVLA’s
+Qwen2.5-VL-OFT policy [23], [24] provides an additional ar-
+chitecture. Each suite contains 10 tasks. The main training set is
+sampled deterministically: from the first oﬀicial demonstration
+of each of the 40 tasks, we divide the trajectory uniformly
+from its first to its last step and keep eight equally spaced
+observations (4×10×1×8 = 320), with no random sampling or
+data selection; the 640 and 1280 settings apply the same rule to
+the first two and first four demonstrations per task. Unless noted
+otherwise, training uses batch size four and one block per local
+step, and a separate held-out set of 640 observations is used to
+select the retained states. Our policy evaluations comprise 150
+episodes per suite, or 600 episodes in total, and AVG denotes
+mean success across the four suites. Training and inference run
+on an NVIDIA RTX 3090.
+B. Teacher Choice
+W4A4 supervision improves final policy success while low-
+ering estimated training memory. In Table I and Fig. 7, it deliv-
+ers 74.67% final success versus 68.67% with BF16 supervision,
+with the largest gain on Long (80.00% versus 56.00%). Its
+advantage emerges during global action alignment: BF16 leads
+slightly after the local stages, but W4A4 produces the stronger
+final policy.
+For training memory, combining recorded student memory
+with teacher-storage estimates of 5.6 GB for W4A4 and 14.4 GB
+
+
+[PDF page 5]
+Successful
+Trajectory
+Unsuccessful
+Trajectory
+“pick up the black bowl between the plate and the ramekin and place it on the plate”
+LIBERO Spatial Tasks Example
+Fig. 6. Successful and failed LIBERO-Spatial [5] trajectories from the variant without Stage I, using different initial states. Frames are independently sampled;
+colored boxes highlight interaction regions.
+TABLE I: W2A4 success rates and estimated training memory
+across three training stages (320 observations).
+(a) W4A4 teacher
+Training
+stage
+Success rate (%) ↑
+Estimated
+memory (GB) ↓
+Spatial Object
+Goal
+Long
+AVG
+Base
+42.00
+68.00
+2.00
+12.00
+31.00
+7.93
++LoRA
+59.33
+88.00
+5.33
+20.67
+43.33
+7.60
++Global
+83.33
+80.00
+55.33
+80.00
+74.67
+15.94
+(b) BF16 teacher
+Training
+stage
+Success rate (%) ↑
+Estimated
+memory (GB) ↓
+Spatial Object
+Goal
+Long
+AVG
+Base
+46.67
+69.33
+1.33
+12.00
+32.33
+16.74
++LoRA
+62.67
+92.67
+5.33
+20.00
+45.17
+16.40
++Global
+83.33
+78.00
+57.33
+56.00
+68.67
+24.74
+Estimate: recorded student footprint + teacher storage.
+Student records are converted from GiB to GB before summation.
+Bold: best within each teacher. Stages are cumulative.
+Base
++LoRA
++Global
+0
+20
+40
+60
+80
+100
+Success rate (%)
+(a) Success rate
+74.67
+68.67
+Base
++LoRA
++Global
+0
+10
+20
+30
+Estimated memory (GB)
+(b) Estimated memory
+-52.6%
+-53.7%
+-35.6%
+TrainingStage
+W4A4 AVG
+BF16 AVG
+W4A4 memory
+BF16 memory
+Spatial
+Object
+Goal
+Long
+Peak AVG
+Fig. 7. Teacher comparison with 320 training observations. (a) AVG and per-
+suite success; stars mark peak AVG. (b) Estimated student-plus-teacher footprint
+in unified GB; W4A4 reductions are relative to BF16.
+for BF16 yields reductions of 52.6%, 53.7%, and 35.6% across
+the three stages. In the most memory-demanding global stage,
+the estimate falls from 24.74 to 15.94 GB.
+C. Stage Ablation
+The three stages serve complementary roles: every tested
+removal or merge sacrifices final task success (Table II). Re-
+moving Stage I lowers AVG from 74.67% to 68.83% and Goal
+from 55.33% to 38.00%, showing the value of a calibrated
+quantized starting point. Removing Stage II yields 58.33%,
+while joint clipping and compensation reaches 58.17%; these
+two † variants use a window spanning the current block and
+TABLE II: Ablation of the three training stages
+for W2A4 quantization (320 observations).
+Training stages
+Success rate (%) ↑
+Base
+LoRA
+Global
+Spatial
+Object
+Goal
+Long
+AVG
+√
+√
+√
+83.33
+80.00
+55.33
+80.00
+74.67
+×
+√
+√
+78.67
+86.67
+38.00
+72.00
+68.83
+√
+×
+√
+60.67
+91.33
+32.00
+49.33
+58.33†
+√
+√
+×
+59.33
+88.00
+5.33
+20.67
+43.33
+√*
+√
+74.67
+88.00
+16.00
+54.00
+58.17†
+√/ ×: trained/skipped; LoRA denotes Stage II; *: joint Base-LoRA training; †: slide = 2
+(0 otherwise); Bold: column best. AVG: mean over four suites.
+up to two neighbors, whereas the other configurations train one
+block at a time.
+Global supervision is the decisive step for converting local
+reconstruction into effective control. Without Stage III, AVG
+remains at 43.33%, with only 5.33% on Goal and 20.67%
+on Long. Action-level refinement adds 188 successful episodes
+across the four suites.
+D. Comparison with Existing Methods
+On OpenVLA-OFT [2], Table III shows a substantial recov-
+ery over the evaluated baselines: 74.67% AVG versus 36.50%
+for GPTQ* [7] and 19.83% for OmniQuant [6]. Success reaches
+at least 80% on Spatial, Object, and Long; the Long gain from
+GPTQ*’s 13.33% to 80.00% extends the benefit to multi-step
+manipulation. Together with the stage ablation, this recovery
+supports action-level alignment as a critical complement to
+local quantization objectives.
+Full-model storage compression reaches 3.441×, including
+unquantized modules and metadata; Section IV-F shows that
+packing and buffer reuse preserve this saving during inference.
+On the Qwen-based StarVLA [23], our W2A4 policy reaches
+46.50% AVG, 3.50 points below GPTQ (50.00%), so recovery
+on this architecture remains to be improved. Its 165.17 ms
+prediction time is 15.0–17.8% lower than other W2A4 imple-
+mentations, but remains above the 126.65 ms of BF16.
+E. Scaling Training Data
+Expanding training data improves policy success while keep-
+ing the deployed W2A4 representation fixed. Fig. 8 and Ta-
+ble IV show that doubling observations per stage from 320 to
+640 raises AVG from 74.67% to 79.00% at fixed rank 32 and
+
+
+[PDF page 6]
+TABLE III: Reported success rates and inference costs on OpenVLA-OFT and StarVLA.
+Model
+Method
+Success rate (%) ↑
+Δ AVG
+(pp) ↑
+Inference
+latency (ms) ↓
+Model Size
+(GB) ↓
+Compression
+(×) ↑
+Spatial
+Object
+Goal
+Long
+AVG
+OpenVLA-
+OFT [2]
+Baseline (BF16)
+97.33
+99.33
+98.00
+94.67
+97.33
+0.00
+198.03
+15.452
+1.000
+RTN [7]
+26.00
+28.67
+6.67
+6.00
+16.83
+-80.50
+261.64
+4.389
+3.520
+OmniQuant [6]
+39.33
+37.33
+2.67
+0.00
+19.83
+-77.50
+269.63
+4.896
+3.156
+GPTQ* [7]
+60.67
+65.33
+6.67
+13.33
+36.50
+-60.83
+262.22
+4.592
+3.365
+QVLA [8]
+0.00
+0.00
+0.00
+0.00
+0.00
+-97.33
+259.19
+4.093
+3.775
+AWQ [9]
+0.00
+0.00
+0.00
+0.00
+0.00
+-97.33
+263.24
+4.512
+3.425
+Ours (320)
+83.33
+80.00
+55.33
+80.00
+74.67
+-22.66
+225.37
+4.491
+3.441
+StarVLA [23]
+Baseline (BF16)
+97.40
+98.00
+96.80
+92.00
+96.10
+0.00
+126.65
+8.216
+1.000
+RTN [7]
+0.00
+0.00
+0.00
+0.00
+0.00
+-96.10
+198.24
+3.491
+2.354
+GPTQ* [7]
+55.33
+84.67
+44.00
+16.00
+50.00
+-46.10
+197.09
+3.577
+2.297
+QVLA [8]
+0.00
+0.00
+0.00
+0.00
+0.00
+-96.10
+200.87
+3.366
+2.441
+AWQ [9]
+0.67
+0.00
+3.33
+0.00
+1.00
+-95.10
+194.31
+3.491
+2.354
+Ours (320)
+48.00
+84.00
+34.67
+19.33
+46.50
+-49.60
+165.17
+3.534
+2.325
+Ours (320) is trained on 320 samples. All methods target W2A4, except QVLA (mixed precision). StarVLA BF16 results are from [25]. ΔAVG denotes the change
+from BF16 (pp). Compression is relative to BF16 storage. Bold indicates the best quantized results and Ours AVG. * denotes GPTQ adapted to 4-bit activations.
+(a) Success and training cost
+20
+40
+60
+80
+100
+0h
+10h 20h 30h 40h 50h
+Spatial (%)
+Object (%)
+Goal (%)
+Long (%)
+Training time
+(h, ↓)
+89.33%
+95.33%
+71.33%
+89.33%
+(b)
+TABLE IV: Average success rate and training time
+across data settings.
+Training observations
+AVG (%) ↑
+Training time (h) ↓
+320
+74.67
+13.92
+640
+79.00
+26.78
+1280
+86.33
+40.02
+Fig. 8. Success improves as the training data expands: AVG reaches 74.67%,
+79.00%, and 86.33% for the 320, 640, and 1280 configurations; the 1280
+configuration also uses rank 8 and batch size 1. The training-time axis is
+reversed (0–50 h).
+batch size four. Object gains 10.00 percentage points and Goal
+gains 4.67 points. The expanded 1280 configuration reaches
+86.33%, improving success by 11.7 percentage points over the
+small-data model. It uses 1280/320/320 observations in Stages
+I/II/III, rank eight, and batch size one. Training time grows from
+13.92 to 26.78 and 40.02 hours across the three configurations,
+so a larger training budget yields a stronger policy.
+F. CUDA Implementation and Inference Cost
+Our runtime optimizations pack the W2 weights and reuse
+a shared buffer for reconstructed BF16 weights; our CUDA
+optimizations fuse A4 quantization/dequantization, share inputs
+across query/key/value and gate/up projections, and use CUDA
+graphs [26] to reduce visual-encoder launch overhead. Table V
+isolates their effects on OpenVLA-OFT.
+Without them and with a separate LoRA branch, W2A4 in-
+ference takes 738.25 ms per eight-action prediction, 3.7× BF16,
+and occupies 15.612 GB. Folding the correction and the runtime
+optimizations reduce peak memory to 4.903 GB and latency
+to 418.38 ms; the CUDA optimizations then bring latency to
+225.37 ms, 3.3× faster than the unoptimized path. Relative to
+BF16 (15.832 GB), packed W2A4 cuts peak allocated memory
+by 68.46% to 4.993 GB at an additional 23.80 ms per prediction.
+TABLE V: CUDA inference costs on OpenVLA-OFT.
+Weight
+Runtime
+Optim
+CUDA
+Optim
+LoRA
+Merge
+Latency(ms) VRAM(GB)
+BF16
+×
+×
+×
+201.57
+15.832
+W2A4
+×
+×
+×
+738.25
+15.612
+×
+×
+√
+708.32
+15.465
+√
+×
+√
+418.38
+4.903
+√
+√
+×
+246.61
+5.151
+√
+√
+√
+225.37
+4.993
+RTX 3090; latency per eight-action prediction.
+Table V also shows the cost of a separate low-rank branch.
+Adding a BF16 LoRA branch with synthetic weights increases
+latency from 225.37 to 246.61 ms per prediction and peak mem-
+ory from 4.993 to 5.151 GB; without the system optimizations,
+the branch adds 29.93 ms and 0.147 GB. The current CUDA
+implementation reconstructs BF16 weights for this operation.
+A future native low-bit kernel could use the packed W2 codes
+and group metadata directly.
+V. CONCLUSION
+Our three-stage W2A4 method combines blockwise recon-
+struction with action supervision from a frozen W4A4 teacher.
+With 320 training observations, it achieves 74.67% mean
+closed-loop success on OpenVLA-OFT across four LIBERO
+suites, versus 36.50% for GPTQ* [7]. With 1,280 observations,
+success reaches 86.33% at the same inference precision. In a
+separate benchmark, packed W2A4 inference uses 68.46% less
+peak memory than BF16.
+CONTENT GENERATED BY AI
+Cluade Opus 5.5 was used to polish the introduction and
+methodology for clarity and length. All methods, experiments,
+results, and figures were produced by the authors, who reviewed
+all text and take full responsibility for it.
+
+
+[PDF page 7]
+REFERENCES
+[1] M. J. Kim, K. Pertsch, S. Karamcheti, T. Xiao, A. Balakrishna, S. Nair,
+R. Rafailov, E. P. Foster, P. R. Sanketi, Q. Vuong, T. Kollar, B. Burchfiel,
+R. Tedrake, D. Sadigh, S. Levine, P. Liang, and C. Finn, “OpenVLA: An
+open-source vision-language-action model,” in Proceedings of the 8th
+Conference on Robot Learning, ser. Proceedings of Machine Learning
+Research, vol. 270, 2025, pp. 2679–2713.
+[2] M. J. Kim, C. Finn, and P. Liang, “Fine-tuning vision-language-action
+models: Optimizing speed and success,” in Proceedings of Robotics:
+Science and Systems, 2025.
+[3] Z. Yang, Y. Qi, T. Xie, B. Yu, S. Liu, and M. Li, “DySL-VLA: Eﬀicient
+vision-language-action model inference via dynamic-static layer-skipping
+for robot manipulation,” in Proceedings of the 63rd ACM/IEEE Design
+Automation Conference, 2026, pp. 1–7.
+[4] Y. Dai, H. Gu, T. Wang, Q. Cheng, Y. Zheng, Z. Qiu, L. Gong, W. Lou,
+and X. Zhou, “ActionFlow: A pipelined action acceleration for vision
+language models on edge,” in Proceedings of the 63rd ACM/IEEE Design
+Automation Conference, 2026, pp. 1–7.
+[5] B. Liu, Y. Zhu, C. Gao, Y. Feng, Q. Liu, Y. Zhu, and P. Stone,
+“LIBERO: Benchmarking knowledge transfer for lifelong robot learning,”
+in Advances in Neural Information Processing Systems, vol. 36, 2023, pp.
+44 776–44 791.
+[6] W. Shao, M. Chen, Z. Zhang, P. Xu, L. Zhao, Z. Li, K. Zhang,
+P. Gao, Y. Qiao, and P. Luo, “OmniQuant: Omnidirectionally calibrated
+quantization for large language models,” in International Conference on
+Learning Representations, 2024.
+[7] E. Frantar, S. Ashkboos, T. Hoefler, and D. Alistarh, “GPTQ: Accu-
+rate post-training quantization for generative pre-trained transformers,”
+arXiv:2210.17323, 2022.
+[8] Y. Xu, Y. Yang, Z. Fan, Y. Liu, Y. Li, B. Li, and Z. Zhang, “QVLA: Not
+all channels are equal in vision-language-action model’s quantization,” in
+International Conference on Learning Representations, 2026.
+[9] J. Lin, J. Tang, H. Tang, S. Yang, W.-M. Chen, W.-C. Wang, G. Xiao,
+X. Dang, C. Gan, and S. Han, “AWQ: Activation-aware weight quantiza-
+tion for on-device LLM compression and acceleration,” in Proceedings
+of Machine Learning and Systems, vol. 6, 2024, pp. 87–100.
+[10] Z. Guan, H. Huang, Y. Su, H. Huang, N. Wong, and H. Yu, “APTQ:
+Attention-aware post-training mixed-precision quantization for large lan-
+guage models,” in Proceedings of the 61st ACM/IEEE Design Automation
+Conference, 2024, pp. 1–6.
+[11] A. Akbari, A. Akbari, M. Eskandar, Q. Tan, Y. Chen, J. Luo, B. Pan-
+garibuan, L. Zhang, G. Liu, X. Lin, J. Dy, G. Yuan, S. Ioannidis,
+and Y. Wang, “ActQuant: Sub-4-bit action-guided backbone weight-
+only quantization for vision-language-action models,” arXiv:2605.24011,
+2026, version 4.
+[12] S. Park, H. Kim, W. Jeon, J. Yang, B. Jeon, Y. Oh, and J. Choi,
+“Quantization-aware imitation-learning for resource-eﬀicient robotic con-
+trol,” arXiv preprint arXiv:2412.01034, 2024.
+[13] S. Park, H. Kim, S. Kim, W. Jeon, J. Yang, B. Jeon, Y. Oh, and J. Choi,
+“Saliency-aware quantized imitation learning for eﬀicient robotic control,”
+in 2025 IEEE/CVF International Conference on Computer Vision (ICCV).
+IEEE, 2025, pp. 13 140–13 150.
+[14] B. Jacob, S. Kligys, B. Chen, M. Zhu, M. Tang, A. Howard, H. Adam,
+and D. Kalenichenko, “Quantization and training of neural networks for
+eﬀicient integer-arithmetic-only inference,” in Proceedings of the IEEE
+Conference on Computer Vision and Pattern Recognition, 2018, pp. 2704–
+2713.
+[15] Y. Bengio, N. Léonard, and A. Courville, “Estimating or propagat-
+ing gradients through stochastic neurons for conditional computation,”
+arXiv:1308.3432, 2013.
+[16] M. Chen, W. Shao, P. Xu, J. Wang, P. Gao, K. Zhang, and P. Luo,
+“EﬀicientQAT: Eﬀicient quantization-aware training for large language
+models,” in Proceedings of the 63rd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), 2025, pp. 10 081–
+10 100.
+[17] E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang,
+and W. Chen, “LoRA: Low-rank adaptation of large language models,”
+in International Conference on Learning Representations, 2022.
+[18] T. Dettmers, A. Pagnoni, A. Holtzman, and L. Zettlemoyer, “QLoRA: Ef-
+ficient finetuning of quantized LLMs,” in Advances in Neural Information
+Processing Systems, vol. 36, 2023.
+[19] Y. Li, Y. Yu, C. Liang, P. He, N. Karampatziakis, W. Chen, and T. Zhao,
+“LoftQ: LoRA-fine-tuning-aware quantization for large language models,”
+in International Conference on Learning Representations, 2024.
+[20] Y. Xu, L. Xie, X. Gu, X. Chen, H. Chang, H. Zhang, Z. Chen, X. Zhang,
+and Q. Tian, “QA-LoRA: Quantization-aware low-rank adaptation of large
+language models,” in International Conference on Learning Representa-
+tions, 2024.
+[21] Y. Bondarenko, R. Del Chiaro, and M. Nagel, “Low-rank quantization-
+aware training for LLMs,” arXiv:2406.06385, 2024.
+[22] T. Chen, B. Xu, C. Zhang, and C. Guestrin, “Training deep nets with
+sublinear memory cost,” arXiv:1604.06174, 2016.
+[23] StarVLA Community, “StarVLA: A lego-like codebase for vision-
+language-action model developing,” arXiv:2604.05014, 2026.
+[24] S. Bai, K. Chen, X. Liu, J. Wang, W. Ge, S. Song, K. Dang, P. Wang,
+S. Wang, J. Tang, H. Zhong, Y. Zhu, M. Yang, Z. Li, J. Wan,
+P. Wang, W. Ding, Z. Fu, Y. Xu, J. Ye, X. Zhang, T. Xie, Z. Cheng,
+H. Zhang, Z. Yang, H. Xu, and J. Lin, “Qwen2.5-VL technical report,”
+arXiv:2502.13923, 2025.
+[25] StarVLA
+Community,
+“LIBERO
+training
+and
+evaluation,”
+Oﬀi-
+cial StarVLA repository documentation, 2026, experimental Results,
+StarVLA-OFT (Qwen2.5-VL); commit 99764f5; accessed Nov. 19, 2026.
+[26] A. Gray, “Getting started with CUDA graphs,” NVIDIA Technical Blog,
+Sep. 2019.

@@ -1,0 +1,1992 @@
+
+[PDF page 1]
+Preprint
+INTROSPECTIVE FEATURES FOR FAILURE PREDICTION
+IN VISION-LANGUAGE-ACTION MODELS
+Ziyao Shangguan
+Ann Song
+Tesca Fitzgerald
+Yale University
+ziyao.shangguan@yale.edu
+ABSTRACT
+Existing approaches for failure prediction in VLAs rely on information derived
+from policy inputs, outputs, and latent representations. However, the predictive
+value of relationships among internal signals (such as attention weights, value
+vectors, and hidden states) and their evolution during execution remains underex-
+plored. We hypothesize that these patterns can support early and accurate predic-
+tion of a VLA’s eventual failure. To capture these patterns, we introduce WAIT
+features, a set of hypothesis-driven introspective features organized around four
+categories: World Sensitivity, Attention–Attribution Agreement, Internal Coordi-
+nation, and Temporal Consistency. We then learn temporal patterns over these
+features using episode-level outcome labels. Across three policy families and two
+LIBERO-based task settings, our models predict failures earlier and more accu-
+rately than existing methods and generalize to unseen tasks.
+1
+INTRODUCTION
+Robot policy failures can be costly and difficult to recover from. The scope of this challenge expands
+as robot learning moves toward generalist policies designed to operate across diverse tasks and
+environments. Recent vision-language-action (VLA) models have demonstrated increasingly broad
+capabilities, from simple pick-and-place tasks to performing extended household tasks in previously
+unseen environments (Black et al., 2025; Kim et al., 2025b). Yet neither this breadth of capability
+nor strong benchmark performance ensures reliable execution (Gu et al., 2025; Fei et al., 2026).
+While earlier failure prediction methods have often been developed and evaluated for individual
+tasks (Gokmen et al., 2023; Xu et al., 2025), generalist policies call for predictors that can operate
+across tasks without task-specific retraining (Gu et al., 2025). Predicting eventual failure during
+execution could inform decisions about whether to stop, retry, initiate recovery, or request human
+assistance (Sinha et al., 2024; Farid et al., 2022; Liu et al., 2025; 2024; Karli et al., 2026).
+Existing approaches seek evidence of failure in policy observations, generated actions, and latent
+representations. Observation-based approaches detect departures from the distribution of successful
+executions (Xu et al., 2025; R¨omer et al., 2025). Such departures can provide warning signs, but
+unfamiliar observations don’t necessarily mean eventual failure, particularly for policies designed
+to generalize beyond their training conditions. Other approaches estimate uncertainty in action
+generation (Karli et al., 2026; R¨omer et al., 2025) or learn failure classifiers directly over model
+hidden states (Gu et al., 2025). These methods assign a single failure score from observations,
+actions, or hidden states at each step. However, failure may first appear as a change in how internal
+signals relate to one another and to the observation, before any individual signal becomes unusual.
+The predictive value of explicitly characterizing such relationships among internal model signals,
+and their evolution during execution, remains underexplored.
+In this paper, we introduce WAIT features, a set of hypothesis-driven introspective features
+constructed from policy observations and actions together with internal signals, including attention
+weights, value vectors, hidden states, and gradient-based attribution signals. These features charac-
+terize relationships among these quantities across modalities, layers, heads, and execution steps, and
+are organized around four categories: World Sensitivity, Attention–Attribution Agreement, Internal
+Coordination, and Temporal Consistency. We train GRU predictors to learn temporal patterns over
+sequences of WAIT features using only episode-level outcome labels. Across π0-FAST (Pertsch
+1
+arXiv:2612.06308v1  [cs.RO]  3 Dec 2026
+
+
+[PDF page 2]
+Preprint
+et al., 2025), π0.5 (Black et al., 2025), and OpenVLA-OFT (Kim et al., 2025a), our approach
+predicts failures earlier and more accurately than existing methods and generalizes to tasks unseen
+during predictor training.
+In summary, our contributions are:
+• We formulate four hypotheses about differences in the internal processing patterns of successful
+and failing VLA executions and introduce WAIT features to characterize these patterns.
+• We train GRU predictors to learn temporal patterns over sequences of WAIT features using
+episode-level outcome labels to predict failure from partial rollouts.
+• We conduct comprehensive evaluations across three VLA policy families, two LIBERO-based task
+settings, and both seen and unseen tasks. Using both threshold-independent and threshold-based
+metrics, we show that our approach predicts failures earlier and more accurately than existing
+methods and generalizes to unseen tasks.
+• We analyze which complementary WAIT features are needed for effective failure prediction, iden-
+tifying compact, model-specific sets that capture most of the predictive performance. We also
+compare WAIT features with the raw signals from which they are constructed and show that mod-
+eling relationships among signals improves failure prediction over using the raw signals directly.
+2
+RELATED WORK
+Failure prediction for robot policies. Existing approaches predict robot policy failures through
+out-of-distribution (OOD) detection, uncertainty estimation, or classifiers trained directly on model
+latent representations. OOD detection methods flag observations or embeddings that depart from
+the distribution seen during training or successful execution (Farid et al., 2023; 2022).
+FAIL-Detect (Xu et al., 2025) follows this approach, learning a density-based score from successful
+rollouts alone, and model-based monitors extend it by imagining future states in a learned world
+model and flagging those that appear risky (Liu et al., 2024; 2025). FIPER (R¨omer et al., 2025)
+raises an alarm when an embedding novelty score and the spread of sampled action chunks are jointly
+high, and Sentinel (Agia et al., 2025) similarly monitors generative policies without failure data by
+measuring the temporal consistency of predicted action distributions. INSIGHT (Karli et al., 2026)
+learns which patterns of token-level predictive uncertainty precede failure in autoregressive VLAs.
+Classifier-based methods learn failure directly from labeled rollouts, for example by approximating
+a value function (Gokmen et al., 2023) or, as in SAFE (Gu et al., 2025), by training a multitask
+failure detector on a VLA’s hidden-state features.
+A complementary line of work uses foundation models to recognize and explain failures once they
+occur (Liu et al., 2023b; Duan et al., 2024; Sinha et al., 2024). These approaches draw on ob-
+servations, action outputs, and latent representations as largely separate sources of evidence, each
+summarized by a single score or feature vector at each step. However, the predictive value of rela-
+tionships among internal signals and their evolution during execution remains underexplored.
+Internal signals in large models. We explore failure-predictive signals inspired by interpretability
+research on transformers. Attention analyses show that heads specialize in linguistic and cross-
+modal relations (Clark et al., 2019; Li et al., 2020; Voita et al., 2019), and norm-based analyses show
+that value vectors must be considered alongside attention weights (Kobayashi et al., 2020). Gradient-
+based attribution methods estimate input influence directly (Simonyan et al., 2014; Selvaraju et al.,
+2017; Ancona et al., 2018), and attention weights often disagree with such attribution estimates (Jain
+& Wallace, 2019; Wiegreffe & Pinter, 2019).
+Work on language and vision-language models further shows that internal states anticipate errors.
+Probes on hidden states predict whether a statement is true (Azaria & Mitchell, 2023), the geom-
+etry of internal embeddings indicates hallucination risk (Chen et al., 2024), the ratio of attention
+paid to context versus generated tokens detects contextual hallucinations (Chuang et al., 2024), and
+abnormal attention aggregation precedes hallucination in multimodal models (Huang et al., 2024).
+These methods target single discrete predictions, whereas VLA failures develop gradually through
+closed-loop execution, so whether internal signals predict failures remains largely unexplored.
+2
+
+
+[PDF page 3]
+Preprint
+3
+PROBLEM FORMULATION
+We consider a VLA policy executing a task over a rollout of T policy inference steps. The episode
+length T may vary depending on whether execution terminates early or reaches the maximum al-
+lowed number of steps. As shown in Figure 1, at each step t ∈{1, . . . , T}, the policy receives an
+observation Ot, consisting of the base and wrist camera images, task prompt, and robot state, and
+predicts an action chunk At. Each rollout has an episode-level outcome label y ∈{0, 1}, where
+y = 1 indicates failure and y = 0 indicates success.
+Our goal is to predict the eventual rollout outcome at each step t using only information available
+through that step. Let rt denote the raw internal and attribution signals obtained at step t, as shown
+in Figure 1. We construct a vector of WAIT features
+xt = ϕ
+ (Os, As, rs)t
+s=1
+
+∈RD,
+where d depends on the selected feature set. A recurrent predictor maps the feature sequence through
+step t to a failure score:
+pt = fθ(x≤t) ∈[0, 1].
+Only episode-level outcome labels are available, so the score at every step is supervised by the final
+outcome y.
+For threshold-based prediction, the failure score is converted into a binary prediction using a time-
+varying threshold γt calibrated on the designated calibration data:
+ˆyt = I[pt ≥γt].
+Our objective is to predict eventual failure as early and accurately as possible, including on tasks
+unseen during predictor training.
+4
+APPROACH
+We construct hypothesis-driven relational features from signals obtained at each policy inference
+step and train Gated Recurrent Unit (GRU) predictors to learn temporal patterns over these fea-
+tures. We use raw signals to refer to quantities collected directly from the VLA or derived from its
+computations before relational feature construction; we use features to refer to the relationships we
+construct among these signals.
+Our choice of raw signals is informed by prior work on how neural networks process inputs and how
+those inputs influence their predictions. Studies of attention show how models attend to language
+tokens and image regions (Clark et al., 2019; Li et al., 2020). We collect attention weights to examine
+how attention is distributed across inputs and how it changes during execution. We also collect value
+vectors, which contain the information aggregated using these weights (Kobayashi et al., 2020).
+Following work on gradient-based attribution (Simonyan et al., 2014; Ancona et al., 2018), we
+compute gradients with respect to input embeddings and use them to estimate the contribution of
+each input token to a selected prediction score. We then construct features that compare these signals
+across modalities, layers, heads, and inference steps and evaluate how well their temporal patterns
+predict eventual task failure.
+4.1
+RAW SIGNAL COLLECTION AND DERIVATION
+Collected signals.
+As shown in Figure 1, at each policy inference step t, we record the observa-
+tion Ot, prefix embeddings Et, second- and penultimate-layer attention weights W ℓ
+t and value
+vectors V ℓ
+t , final-layer hidden states Ht, and predicted action chunk At. Prefix embeddings Et
+are the token representations of the observation Ot supplied to the transformer backbone before ac-
+tion prediction. They include images and task prompt embeddings, together with state embeddings
+when the policy includes state in its prefix. Attention weights and value vectors correspond to W
+and V in the attention computation (Vaswani et al., 2017):
+W = softmax
+QK⊤
+√dk
+
+,
+Attention(Q, K, V ) = WV.
+(1)
+We denote the recorded attention weights and value vectors by W ℓ,h
+t
+and V ℓ,h
+t
+, where ℓand h index
+the layer and attention head, respectively.
+3
+
+
+[PDF page 4]
+Preprint
+Figure 1: Overview of WAIT feature construction. At each policy inference step, we collect policy
+inputs, internal signals, and predicted action chunks, derive gradient-based attribution signals, and
+construct four categories of relational features that characterize relationships among signals and their
+changes across steps.
+Derived attribution signals.
+At each policy inference step, we select a scalar attribution target Yt
+from the action prediction. For π0-FAST, Yt is the logit of the first selected action token. For π0.5,
+it is the sum of the predicted action velocities at the first flow-matching step. For OpenVLA-OFT, it
+is the sum of the normalized predicted actions. We compute the embedding gradient Gt of Yt with
+respect to the prefix embeddings Et:
+Gt(j, c) =
+∂Yt
+∂Et(j, c),
+(2)
+where j indexes a token and c indexes an embedding dimension. The gradient follows the com-
+putation through the policy from the prefix embeddings to the attribution target and measures the
+sensitivity of Yt to each embedding component.
+We derive two token-level attribution signals by taking the norm and signed sum of the embedding
+gradient over embedding dimensions, producing the embedding gradient norm GNt and embed-
+ding gradient sum GSt:
+GNt(j) =
+sX
+c
+Gt(j, c)2,
+GSt(j) =
+X
+c
+Gt(j, c).
+(3)
+We use |GSt(j)| when comparing token attribution values. We also derive a Grad-CAM-style
+attribution GCt by combining each token’s gradient with its embedding and retaining the signed
+result (Selvaraju et al., 2017):
+GCt(j) =
+X
+c
+Gt(j, c)Et(j, c).
+(4)
+Each of GNt, GSt, and GCt assigns an attribution value to every image, task, or state token. To-
+gether with the collected internal signals, these attribution signals constitute rt described in Sec-
+tion 3.
+4.2
+RELATIONAL FEATURE CONSTRUCTION
+Prior work examines relationships between neural network signals and inputs, including compar-
+isons between attention weights and gradient-based attribution (Jain & Wallace, 2019) and analyses
+4
+
+
+[PDF page 5]
+Preprint
+of how input changes affect attribution scores (Ghorbani et al., 2018). Other studies examine struc-
+tural relationships within networks, including similarities among attention heads (Clark et al., 2019)
+and the distinct information captured across layers (Tenney et al., 2019). These works motivate our
+analysis of relationships among VLA signals across modalities, layers, heads, and inference steps.
+This subsection defines the feature construction mapping ϕ from Section 3. Many WAIT features
+compare two raw signals ra
+i and rb
+j using a comparison measure d:
+d
+ ra
+i , rb
+j
+
+.
+(5)
+For comparisons within the same inference step, i = j = t, and the two arguments may represent
+different signal types, the same signal from different layers, or the same signal from different atten-
+tion heads. For comparisons across consecutive inference steps, i = t and j = t −1. We use cosine
+similarity, top-k intersection-over-union (IoU), Spearman correlation, and Wasserstein distance as
+comparison measures.
+Other features characterize changes in observations and prefix embeddings, the distribution of atten-
+tion and attribution across modalities, the coherence of latent representations, and the consistency
+of consecutive action chunks.
+Hypotheses.
+We select signals and construct features according to four hypotheses about differ-
+ences between successful and failing executions. (1) World Sensitivity hypothesizes that they differ
+in how changes in attention, attribution, and latent representations relate to changes in visual obser-
+vations and robot state (Table 1). (2) Attention–Attribution Agreement hypothesizes that they differ
+in the correspondence between attention weights and attribution values and in the agreement among
+attribution measures (Table 3). (3) Internal Coordination hypothesizes that they differ in how atten-
+tion and attribution are distributed across modalities, how value representations align across modal-
+ities and layers, and how attention patterns agree across heads and layers (Table 4). (4) Temporal
+Consistency hypothesizes that they differ in the consistency of attention and attribution across in-
+ference steps and in the agreement between consecutive action predictions over overlapping future
+control steps (Table 2).
+Notation.
+Feature names use indices for signal type s, modality m, and comparison measure d.
+The variant sets are:
+M = {base, wrist, task, state},
+O = {base, wrist, state},
+I = {base, wrist},
+B = {GC, GN, GS},
+A = B ∪{W},
+S = A ∪{V, H},
+P = {{u, v} : u, v ∈A, u̸ = v},
+D = {cos, IoU, Spearman, EMD}.
+Here, EMD denotes Wasserstein distance. The notation rs
+t,m denotes signal s for modality m at
+step t. The quantity zt,m denotes the channel-averaged image for a camera modality or the propri-
+oceptive state for the state modality, and Et,m denotes the corresponding modality-specific prefix
+embeddings. The set Rt contains the ten base-camera patches with the largest change between steps
+t −1 and t.
+The action chunk At has length C, e denotes the number of actions executed between consecutive
+policy calls, and ∆Ot denotes the base camera image change. The value bs
+t,m is modality m’s share
+of the total attention or attribution for signal s at step t, while cs
+t,m is its centered log-ratio and cs
+t
+collects these log-ratios across modalities. The indices ℓs and ℓd denote the second and penulti-
+mate transformer layers, respectively. The quantity ut,ℓ,h,m is attention head h’s query-averaged
+attention distribution over modality m at layer ℓ, and Enorm denotes normalized entropy. Supported
+combinations depend on the VLA model; a dash indicates that a feature has no additional variant.
+4.3
+MODEL ARCHITECTURE AND TRAINING
+For each policy family and selected WAIT feature set, we train a separate predictor. Let xi,t ∈Rd
+denote the vector of selected features for episode i at policy inference step t, where d depends on
+the feature set, and let
+Xi = (xi,1, . . . , xi,Ti)
+5
+
+
+[PDF page 6]
+Preprint
+Table 1: World sensitivity features.
+Variants
+Feature
+Description
+Formula
+s
+m
+obs change {m}
+How much the
+observation changed
+mean |zt,m −zt−1,m|
+—
+O
+prefix emb cos {m}
+How similar prefix
+embeddings are
+across steps
+cos(pt,m, pt−1,m)
+—
+O
+sensitivity cos {s, m}
+How similar a signal
+is across steps
+cos(xs
+t,m, xs
+t−1,m)
+S
+M
+top changed region cos
+{s, m}
+Signal similarity
+where the image
+changed most
+cos(xs
+t,m[Rt], xs
+t−1,m[Rt])
+S
+{base}
+Table 2: Temporal consistency features.
+Variants
+Feature
+Description
+Formula
+s
+m
+d
+replan raw
+Difference between
+overlapping action
+predictions
+rt = RMS(At−1[e : C] −At[0 : C −e])
+— — —
+replan relative
+Plan change relative
+to image change
+log
+rt
+∆Ot+ϵ
+— — —
+temporal {d, s, m}
+Signal comparison
+across steps
+d(xs
+t,m, xs
+t−1,m)
+A M D
+denote the corresponding feature sequence. Each feature is constructed using only observations,
+predicted actions, and internal signals available through step t. We retain at most the first 60 policy
+inference steps of each episode. The raw-signal analysis in Section 6 uses the same predictor ar-
+chitecture and training procedure, replacing the WAIT feature vector with a selected vector of raw
+signals.
+Recurrent predictor.
+We standardize each input dimension using statistics computed from the
+training episodes and apply the same transformation to the corresponding test episodes. A single-
+layer, unidirectional gated recurrent unit (GRU) with 32 hidden units processes the standardized
+feature vectors exi,t:
+hi,t = GRUθ(Dropout(exi,t), hi,t−1) ,
+pi,t = σ
+ w⊤hi,t + b
+
+.
+(6)
+The failure score pi,t predicts the eventual episode outcome using information available through step
+t.
+Training objective.
+Each valid prefix is supervised by the episode-level outcome yi. We minimize
+class-weighted binary cross-entropy over all valid steps in a batch B:
+L = −
+1
+P
+i∈B Ti
+X
+i∈B
+Ti
+X
+t=1
+[ωyi log pi,t + (1 −yi) log(1 −pi,t)] ,
+(7)
+where ω = Nsuccess/Nfailure is computed from the training episodes.
+5
+EVALUATION
+In the following sections, we introduce the baselines (§5.1), describe the experimental setup (§5.2),
+and present the main evaluation results (§5.3). We evaluate failure prediction across three VLA
+policies, two LIBERO-based task settings, and tasks seen and unseen during predictor training.
+Prediction timeliness is analyzed separately in Section 6.
+6
+
+
+[PDF page 7]
+Preprint
+Table 3: Attention–attribution agreement features.
+Variants
+Feature
+Description
+Formula
+Pair
+m
+d
+agreement {d, u, v, m}
+Comparison between
+two signals
+d(xu
+t,m, xv
+t,m)
+{u, v} ∈P M D
+Table 4: Internal coordination features.
+Variants
+Feature
+Description
+Formula
+s
+m
+d / ℓ
+attribution magnitude
+{s, m}
+How much a
+modality receives in
+absolute terms
+as
+t,m = P
+i∈m |xs
+t,i|
+B
+M
+—
+attribution share
+{s, m}
+What fraction of the
+total a modality
+receives
+bs
+t,m =
+as
+t,m
+P
+m′ as
+t,m′
+B
+M
+—
+relative budget {s, m}
+How much a
+modality receives
+relative to others
+cs
+t,m = log bs
+t,m −meanm′ log bs
+t,m′
+A
+M
+—
+budget change {s}
+How much the split
+across modalities
+changed
+∥cs
+t −cs
+t−1∥2
+A
+—
+—
+image text balance {s}
+How much images
+receive relative to text
+log
+bs
+t,base+bs
+t,wrist
+bs
+t,task
+A
+—
+—
+cross layer {d, m}
+Comparison between
+two layers
+d(xW,ℓs
+t,m , xW,ℓd
+t,m )
+{W} M
+D
+head agreement {m}
+How similarly
+attention heads
+distribute attention
+meanh<h′ cos(ut,h,m, ut,h′,m)
+{W} M
+—
+head concentration
+{m, ℓ}
+How much attention
+falls on a few tokens
+1 −meanh Enorm(uℓ
+t,h,m)
+{W}
+I
+{ℓs, ℓd}
+5.1
+BASELINES
+We compare our approach with four failure predictors that differ in their supervision and policy
+inputs. FAIL-Detect (Xu et al., 2025) fits a density model to successful executions and uses its
+logpZO score to identify observations that are unlikely under that model. We use logpZO, the
+most consistent variant in the original work. FIPER (R¨omer et al., 2025) is also trained without
+failure data and raises an alarm when both an observation-novelty score and an action-uncertainty
+score exceed their calibrated thresholds. INSIGHT (Karli et al., 2026) uses the policy’s token-level
+predictive uncertainty and episode-level outcome labels to learn which uncertainty patterns precede
+failure. SAFE (Gu et al., 2025) is trained on successful and failed rollouts and predicts failure
+directly from the VLA’s internal representations.
+Table 8 in Appendix B.1 summarizes the original evaluation setup of each method. Detailed archi-
+tectures, inputs, training configurations, and any departures from the original methods are provided
+in Appendix B.
+5.2
+EXPERIMENT SETUP
+Policies, task settings, and baseline coverage.
+We evaluate our approach and the applicable
+baselines on rollouts from three VLA policies: π0-FAST (Pertsch et al., 2025), π0.5 (Black et al.,
+2025), and OpenVLA-OFT (Kim et al., 2025a). We use two LIBERO-based task settings: LIBERO-
+10 (Liu et al., 2023a) and LIBERO-Plus (Fei et al., 2026). We exclude the language variations from
+LIBERO-Plus because we identified corrupted task instructions in those variations.
+7
+
+
+[PDF page 8]
+Preprint
+Our approach, FAIL-Detect, and SAFE are evaluated on all three policies. FIPER requires repeated
+action-chunk samples at a fixed observation, expressed in end-effector coordinates; this requirement
+is satisfied only by π0.5 in our evaluation. INSIGHT requires predictive distributions over discrete
+action tokens and is therefore evaluated only on π0-FAST. Methods evaluated on the same policy
+use the same test rollouts.
+Data splits and training protocols.
+We evaluate both new rollouts from tasks represented during
+predictor training and rollouts from unseen tasks. Under the episode-random protocol, complete
+episodes are randomly partitioned, allowing the same task identities to appear in the development
+and test data. Under the task-disjoint protocol, task identities are partitioned so that test tasks are
+absent from predictor training, feature selection, model selection, and threshold calibration. Each
+LIBERO-Plus variation is grouped with its corresponding original task.
+We use 40 repeated splits for each protocol, with shared test partitions across methods. All steps
+from an episode remain in the same partition. We reserve 20% of episodes for testing under the
+episode-random protocol and two of the ten task identities under the task-disjoint protocol. Our
+models use the remaining 80% of the data for training, preprocessing, feature selection, and cali-
+bration. Each baseline retains its original data allocation and validation procedure, using either an
+80:20 development:test split or a 60:20:20 training:validation:test split.
+Threshold calibration.
+For evaluations under the baselines’ original procedures, we retain their
+reported calibration methods: time-varying conformal thresholds for FAIL-Detect, FIPER, and
+SAFE, and a fixed threshold of 0.5 for INSIGHT. We additionally evaluate all five methods un-
+der a common calibration procedure. At each inference step, we select separate thresholds that
+maximize accuracy, failure-class F1, and balanced accuracy on the designated calibration data. We
+also calibrate thresholds on successful episodes to target an episode-level false-positive rate of 10%.
+This operating point measures failure detection while limiting false alarms on successful episodes.
+Evaluation metrics.
+Our primary threshold-independent metric is per-step AUROC. At each in-
+ference step t, we compute AUROC from the continuous failure scores of test episodes that remain
+active at that step. We compute AUROC separately for each task and macro-average across tasks,
+then average the results over the 40 splits.
+For threshold-based evaluation, we report accuracy, failure-class F1, and balanced accuracy. Fail-
+ure is the positive class throughout. Per-step metrics include only episodes with an observation at
+the corresponding step. INSIGHT’s step-level results are additionally evaluated under its reported
+protocol. We plot performance against policy inference step and average the results over the 40
+splits.
+5.3
+EXPERIMENT RESULTS
+We first evaluate a six-feature predictor constructed from the WAIT features with the highest
+training-set AUROC for each policy family. This predictor is used for the main baseline compari-
+son. The analyses in Section 6 subsequently examine individual feature categories, complementary
+feature selection, and the effect of feature-set size. Across both episode-random and task-disjoint
+evaluation, our predictor achieves the strongest per-step AUROC among the applicable baselines for
+most of the rollout. We compare with SAFE, FAIL-Detect, FIPER, and INSIGHT wherever each
+method is applicable.
+Task-disjoint evaluation exposes generalization gaps.
+As shown in Figure 2, SAFE and FAIL-
+Detect perform strongly on held-out episodes from tasks represented during predictor training, but
+their AUROC decreases when test tasks are excluded from predictor training. FAIL-Detect falls
+to approximately chance performance or below for all three VLA policies. SAFE degrades more
+moderately but still shows a substantial reduction, particularly for π0-FAST. INSIGHT and FIPER
+are more stable in the settings where they apply, while our approach maintains the strongest AUROC
+across most of the rollout under task-disjoint evaluation. These results show that failure patterns
+learned from familiar tasks do not necessarily transfer to unseen task identities. Accuracy, failure-
+class F1, and balanced accuracy are reported in Appendix C.
+8
+
+
+[PDF page 9]
+Preprint
+Figure 2: Per-step failure-prediction AUROC under episode-random (top) and task-disjoint (bottom)
+evaluation across three VLA policies. Our approach retains strong performance when evaluated on
+tasks unseen during predictor training.
+6
+ANALYSIS
+6.1
+COMPACT FEATURE SET ANALYSIS
+We ask which compact set of complementary features supports effective failure prediction for each
+VLA model. We use a fixed budget of six features to match the six-feature predictor in our main
+experiments, which selects the individually strongest features by training-set AUROC. This allows
+us to compare selection based on individual predictive performance with selection that accounts for
+interactions and complementary information among features. We use the task-disjoint 8:2 setting
+with 40 folds and the same GRU architecture as in our main experiments.
+Candidate pool.
+We pool the features from all four categories. After merging equivalent fea-
+tures and removing redundant variants, the candidate pools contain 238 features for π0.5, 243 for
+π0-FAST, and 185 for OpenVLA-OFT.
+Starter features.
+From the candidate pool, we greedily select 30 starter features using the per-step
+training-set AUROC curves of single-feature GRUs per model. For fold k, we define the coverage
+score
+Fk(S) = meant
+
+max
+f∈S AUROC(k)
+f (t)
+
+,
+where S is the current feature set and AUROC(k)
+f (t) is the training-set AUROC of feature f at
+step t in fold k. Starting from an empty set, at each round we add the feature that produces the
+largest increase in coverage, averaged across the 40 folds, until 30 features have been selected. This
+objective favors features that are predictive at different parts of the rollout, producing a starter pool
+with complementary temporal coverage.
+Forward selection.
+Starting from an empty set, we construct an ordered sequence f1, . . . , f6 using
+the 30 starter features. At step k, for every starter feature c that has not been selected, we train a
+GRU on
+{f1, . . . , fk−1, c}
+in each of the 40 folds. We add the candidate with the highest mean training-set AUROC across
+folds and rollout steps, then repeat this process until six features have been selected. Retraining the
+9
+
+
+[PDF page 10]
+Preprint
+GRU for every candidate at each step measures how much that candidate contributes when combined
+with the current set. The procedure therefore selects features that provide complementary predictive
+information, instead of selecting features only by their individual performance.
+Which compact features are selected?
+Table 6 in lists the six features selected for each VLA
+model.
+These model-specific sets show which signals provide complementary failure evidence
+within each architecture. Figure 3 reports task-disjoint test AUROC as the set grows from one
+to six features. Most gains occur within the first few selected features. Our feature ablation anal-
+ysis in Appendix A.5 further shows that adding more signals yields diminishing returns and can
+slightly reduce performance. We use the compact six-feature sets for the below analysis, matching
+the feature budget of the original six-feature predictor.
+Figure 3: Failure-prediction performance as the forward-selected set grows from one to six features.
+Both lines show the mean AUROC across 40 folds.
+6.2
+FIRST-DETECTION TIME ANALYSIS
+We evaluate how early the predictor identifies eventual failures. Following FIPER (R¨omer et al.,
+2025), we define normalized first-detection time as
+DT(τ) = min{t : ˆyt = 1}
+T
+,
+where T is the episode length. As in FIPER, we compute this metric over correctly detected failure
+episodes; lower values indicate earlier detection. We calibrate thresholds on successful episodes
+to target episode-level false-positive rates (FPRs) of 5%, 10%, and 20%, and report the mean and
+standard deviation over 40 task-disjoint folds. Table 5 shows that our predictor identifies failures
+early across all three VLA models. At the 10% FPR threshold, the first alarm occurs after 13.1%,
+13.0%, and 13.6% of the rollout for π0.5, π0-FAST, and OpenVLA-OFT, respectively, earlier than
+every applicable baseline at its original operating point. Even at the stricter 5% FPR threshold,
+our predictor is earliest for both π models and remains close to the earliest baseline for OpenVLA-
+OFT. Prediction quality also remains strong across the rollout: Figure 2 shows higher AUROC,
+while Appendix C shows the strongest or near-strongest accuracy, F1, and balanced accuracy on
+both episode-random and task-disjoint splits. For each appendix metric, thresholds are optimized
+separately on non-test data for our method and every baseline. At our 10% FPR threshold, successful
+episodes are above threshold for only 3.8%, 3.4%, and 9.6% of their steps, respectively. Together,
+these results show that our predictor provides earlier and more accurate failure prediction across
+VLA architectures, including on tasks unseen during predictor training, while limiting false alarms.
+Table 5: Normalized first-detection time in correctly detected failure episodes. Our thresholds target
+episode-level false-positive rates (FPRs) of 5%, 10%, and 20%; baselines use their original operating
+points. Lower is earlier. Values are mean ± standard deviation over 40 task-disjoint folds.
+VLA model
+Ours 5% FPR
+Ours 10% FPR
+Ours 20% FPR
+SAFE
+FAIL-Detect
+INSIGHT
+FIPER
+π0.5
+0.169 ± 0.043
+0.131 ± 0.038
+0.089 ± 0.032
+0.214 ± 0.142
+0.383 ± 0.176
+—
+0.476 ± 0.104
+π0-FAST
+0.131 ± 0.050
+0.130 ± 0.045
+0.118 ± 0.048
+0.164 ± 0.149
+0.276 ± 0.172
+0.291 ± 0.142
+—
+OpenVLA-OFT
+0.178 ± 0.042
+0.136 ± 0.035
+0.106 ± 0.029
+0.169 ± 0.145
+0.232 ± 0.100
+—
+—
+10
+
+
+[PDF page 11]
+Preprint
+6.3
+RELATIONAL FEATURES VERSUS RAW SIGNALS
+We compare the compact feature set with a compact set of its underlying raw signals. To con-
+struct the raw signal candidate pool, we collect the unique internal signals used by the 30 starter
+features described in Section 6.1. We then apply the same forward selection procedure to select six
+raw signals. The raw signal and feature predictors use the same GRU architecture, training pro-
+cedure, and data splits. Figure 4 shows that the compact feature set consistently outperforms the
+compact raw-signal set. The gap is largest for the two π models and smaller but generally positive
+for OpenVLA-OFT. Since both predictors are optimized from the same underlying signals and GRU
+architecture, the improvement comes from explicitly constructing relationships among the signals,
+rather than from access to the raw signals alone.
+Figure 4: Per-step task-disjoint test AUROC for compact raw signal and relational feature sets. With
+the same GRU architecture, training procedure, and six-input budget, relational features provide
+stronger failure prediction across all three VLA models.
+7
+CONCLUSION
+We introduced WAIT features, a set of hypothesis-driven introspective features that characterize
+World Sensitivity, Attention–Attribution Agreement, Internal Coordination, and Temporal Consis-
+tency for failure prediction during VLA execution. Using episode-level outcome labels, we train
+GRU predictors to learn temporal patterns over these features to predict eventual failure from partial
+rollouts. Across three VLA policy families and two LIBERO-based settings, our approach predicts
+failures earlier and more accurately than existing methods, including on tasks unseen during pre-
+dictor training. First-detection analysis at controlled false-positive rates further demonstrates early
+prediction while limiting false alarms. Our analysis identifies compact, model-specific sets of com-
+plementary features that capture most of the predictive performance and shows that relational WAIT
+features outperform the raw signals from which they are constructed. These results show that rela-
+tionships among VLA signals provide useful evidence for early failure prediction that transfers to
+unseen tasks.
+REFERENCES
+Christopher Agia, Rohan Sinha, Jingyun Yang, Ziang Cao, Rika Antonova, Marco Pavone, and
+Jeannette Bohg. Unpacking failure modes of generative policies: Runtime monitoring of consis-
+tency and progress. In Pulkit Agrawal, Oliver Kroemer, and Wolfram Burgard (eds.), Proceed-
+ings of The 8th Conference on Robot Learning, volume 270 of Proceedings of Machine Learn-
+ing Research, pp. 689–723. PMLR, 06–09 Nov 2025. URL https://proceedings.mlr.
+press/v270/agia25a.html.
+Marco Ancona, Enea Ceolini, Cengiz ¨Oztireli, and Markus Gross.
+Towards better understand-
+ing of gradient-based attribution methods for deep neural networks. In International Confer-
+ence on Learning Representations, 2018. URL https://openreview.net/forum?id=
+Sy21R9JAW.
+Amos Azaria and Tom Mitchell. The internal state of an LLM knows when it’s lying. In Houda
+Bouamor, Juan Pino, and Kalika Bali (eds.), Findings of the Association for Computational Lin-
+guistics: EMNLP 2023, pp. 967–976, Singapore, December 2023. Association for Computational
+11
+
+
+[PDF page 12]
+Preprint
+Linguistics.
+doi: 10.18653/v1/2023.findings-emnlp.68.
+URL https://aclanthology.
+org/2023.findings-emnlp.68/.
+Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail,
+Michael Robert Equi, Chelsea Finn, Niccolo Fusai, Manuel Y. Galliker, Dibya Ghosh, Lachy
+Groom, Karol Hausman, brian ichter, Szymon Jakubczak, Tim Jones, Liyiming Ke, Devin
+LeBlanc, Sergey Levine, Adrian Li-Bell, Mohith Mothukuri, Suraj Nair, Karl Pertsch, Allen Z.
+Ren, Lucy Xiaoyang Shi, Laura Smith, Jost Tobias Springenberg, Kyle Stachowicz, James Tan-
+ner, Quan Vuong, Homer Walke, Anna Walling, Haohuan Wang, Lili Yu, and Ury Zhilinsky.
+π0.5: a vision-language-action model with open-world generalization. In Joseph Lim, Shuran
+Song, and Hae-Won Park (eds.), Proceedings of The 9th Conference on Robot Learning, volume
+305 of Proceedings of Machine Learning Research, pp. 17–40. PMLR, 27–30 Sep 2025. URL
+https://proceedings.mlr.press/v305/black25a.html.
+Chao Chen, Kai Liu, Ze Chen, Yi Gu, Yue Wu, Mingyuan Tao, Zhihang Fu, and Jieping Ye. Inside:
+Llms’ internal states retain the power of hallucination detection, 2024. URL https://arxiv.
+org/abs/2402.03744.
+Yung-Sung Chuang, Linlu Qiu, Cheng-Yu Hsieh, Ranjay Krishna, Yoon Kim, and James Glass.
+Lookback lens: Detecting and mitigating contextual hallucinations in large language models using
+only attention maps. In Proceedings of the 2024 Conference on Empirical Methods in Natural
+Language Processing, pp. 1419–1436. Association for Computational Linguistics, 2024. URL
+https://aclanthology.org/2024.emnlp-main.84/.
+Kevin Clark, Urvashi Khandelwal, Omer Levy, and Christopher D. Manning. What does BERT look
+at? an analysis of BERT’s attention. In Tal Linzen, Grzegorz Chrupała, Yonatan Belinkov, and
+Dieuwke Hupkes (eds.), Proceedings of the 2019 ACL Workshop BlackboxNLP: Analyzing and
+Interpreting Neural Networks for NLP, pp. 276–286, Florence, Italy, August 2019. Association for
+Computational Linguistics. doi: 10.18653/v1/W19-4828. URL https://aclanthology.
+org/W19-4828/.
+Jiafei Duan, Wilbert Pumacay, Nishanth Kumar, Yi Ru Wang, Shulin Tian, Wentao Yuan, Ranjay
+Krishna, Dieter Fox, Ajay Mandlekar, and Yijie Guo. Aha: A vision-language-model for detecting
+and reasoning over failures in robotic manipulation, 2024. URL https://arxiv.org/abs/
+2410.00371.
+Alec Farid, David Snyder, Allen Z. Ren, and Anirudha Majumdar. Failure Prediction with Statistical
+Guarantees for Vision-Based Robot Control. In Proceedings of Robotics: Science and Systems,
+New York City, NY, USA, June 2022. doi: 10.15607/RSS.2022.XVIII.042.
+Alec Farid, Sushant Veer, Divyanshu Pachisia, and Anirudha Majumdar. Task-driven detection of
+distribution shifts with statistical guarantees for robot learning, 2023. URL https://arxiv.
+org/abs/2106.13703.
+Senyu Fei, Siyin Wang, Junhao Shi, Zihao Dai, Jikun Cai, Pengfang Qian, Li Ji, Xinzhe He, Shiduo
+Zhang, Zhaoye Fei, Jinlan Fu, Jingjing Gong, and Xipeng Qiu. Libero-plus: A progressive robust-
+ness benchmark for visual-language-action models. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pp. 38574–38583, June 2026.
+Amirata Ghorbani, Abubakar Abid, and James Zou. Interpretation of neural networks is fragile,
+2018. URL https://arxiv.org/abs/1710.10547.
+Cem Gokmen, Daniel Ho, and Mohi Khansari. Asking for help: Failure prediction in behavioral
+cloning through value approximation. In 2023 IEEE International Conference on Robotics and
+Automation (ICRA), pp. 5821–5828, 2023. doi: 10.1109/ICRA48891.2023.10161004.
+Qiao Gu, Yuanliang Ju, Shengxiang Sun, Igor Gilitschenski, Haruki Nishimura, Masha Itk-
+ina, and Florian Shkurti.
+Safe:
+Multitask failure detection for vision-language-action
+models.
+In D. Belgrave, C. Zhang, H. Lin, R. Pascanu, P. Koniusz, M. Ghassemi,
+and N. Chen (eds.), Advances in Neural Information Processing Systems, volume 38,
+Main Conference, pp. 40041–40076. Curran Associates, Inc., 2025.
+doi:
+10.52202/
+085713-1337.
+URL https://proceedings.neurips.cc/paper_files/paper/
+2025/file/392d0d05e2f514063e6ce6f8b370834c-Paper-Conference.pdf.
+12
+
+
+[PDF page 13]
+Preprint
+Qidong Huang, Xiaoyi Dong, Pan Zhang, Bin Wang, Conghui He, Jiaqi Wang, Dahua Lin, Weiming
+Zhang, and Nenghai Yu. Opera: Alleviating hallucination in multi-modal large language models
+via over-trust penalty and retrospection-allocation. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pp. 13418–13427, June 2024.
+Sarthak Jain and Byron C. Wallace. Attention is not Explanation. In Jill Burstein, Christy Doran,
+and Thamar Solorio (eds.), Proceedings of the 2019 Conference of the North American Chap-
+ter of the Association for Computational Linguistics: Human Language Technologies, Volume 1
+(Long and Short Papers), pp. 3543–3556, Minneapolis, Minnesota, June 2019. Association for
+Computational Linguistics. doi: 10.18653/v1/N19-1357. URL https://aclanthology.
+org/N19-1357/.
+Ulas Berk Karli, Ziyao Shangguan, and Tesca Fitzgerald. Insight: Inference-time sequence intro-
+spection for generating help triggers in vision-language-action models. International Conference
+on Robotics and Automation, 2026.
+Moo Jin Kim, Chelsea Finn, and Percy Liang. Fine-Tuning Vision-Language-Action Models: Opti-
+mizing Speed and Success. In Proceedings of Robotics: Science and Systems, LosAngeles, CA,
+USA, June 2025a. doi: 10.15607/RSS.2025.XXI.017.
+Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti, Ted Xiao, Ashwin Balakrishna, Suraj Nair,
+Rafael Rafailov, Ethan P Foster, Pannag R Sanketi, Quan Vuong, Thomas Kollar, Benjamin
+Burchfiel, Russ Tedrake, Dorsa Sadigh, Sergey Levine, Percy Liang, and Chelsea Finn. Open-
+vla: An open-source vision-language-action model.
+In Pulkit Agrawal, Oliver Kroemer, and
+Wolfram Burgard (eds.), Proceedings of The 8th Conference on Robot Learning, volume 270 of
+Proceedings of Machine Learning Research, pp. 2679–2713. PMLR, 06–09 Nov 2025b. URL
+https://proceedings.mlr.press/v270/kim25c.html.
+Goro Kobayashi, Tatsuki Kuribayashi, Sho Yokoi, and Kentaro Inui. Attention is not only a weight:
+Analyzing transformers with vector norms.
+In Bonnie Webber, Trevor Cohn, Yulan He, and
+Yang Liu (eds.), Proceedings of the 2020 Conference on Empirical Methods in Natural Language
+Processing (EMNLP), pp. 7057–7075, Online, November 2020. Association for Computational
+Linguistics. doi: 10.18653/v1/2020.emnlp-main.574. URL https://aclanthology.org/
+2020.emnlp-main.574/.
+Liunian Harold Li, Mark Yatskar, Da Yin, Cho-Jui Hsieh, and Kai-Wei Chang. What does BERT
+with vision look at?
+In Dan Jurafsky, Joyce Chai, Natalie Schluter, and Joel Tetreault (eds.),
+Proceedings of the 58th Annual Meeting of the Association for Computational Linguistics, pp.
+5265–5275, Online, July 2020. Association for Computational Linguistics. doi: 10.18653/v1/
+2020.acl-main.469. URL https://aclanthology.org/2020.acl-main.469/.
+Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter Stone.
+Libero: Benchmarking knowledge transfer for lifelong robot learning. In A. Oh, T. Naumann,
+A. Globerson, K. Saenko, M. Hardt, and S. Levine (eds.), Advances in Neural Information
+Processing Systems, volume 36, pp. 44776–44791. Curran Associates, Inc., 2023a.
+doi:
+10.52202/075280-1939.
+URL https://proceedings.neurips.cc/paper_files/
+paper/2023/file/8c3c666820ea055a77726d66fc7d447f-Paper-Datasets_
+and_Benchmarks.pdf.
+Huihan Liu, Shivin Dass, Roberto Mart´ın-Mart´ın, and Yuke Zhu. Model-based runtime monitoring
+with interactive imitation learning.
+In 2024 IEEE International Conference on Robotics and
+Automation (ICRA), pp. 4154–4161, 2024. doi: 10.1109/ICRA57147.2024.10611038.
+Huihan Liu, Yu Zhang, Vaarij Betala, Evan Zhang, James Liu, Crystal Ding, and Yuke Zhu. Multi-
+task interactive robot fleet learning with visual world models. In Pulkit Agrawal, Oliver Kroemer,
+and Wolfram Burgard (eds.), Proceedings of The 8th Conference on Robot Learning, volume 270
+of Proceedings of Machine Learning Research, pp. 4286–4313. PMLR, 06–09 Nov 2025. URL
+https://proceedings.mlr.press/v270/liu25g.html.
+Zeyi Liu, Arpit Bahety, and Shuran Song.
+Reflect: Summarizing robot experiences for failure
+explanation and correction, 2023b. URL https://arxiv.org/abs/2306.15724.
+13
+
+
+[PDF page 14]
+Preprint
+Karl Pertsch, Kyle Stachowicz, Brian Ichter, Danny Driess, Suraj Nair, Quan Vuong, Oier Mees,
+Chelsea Finn, and Sergey Levine. FAST: Efficient Action Tokenization for Vision-Language-
+Action Models. In Proceedings of Robotics: Science and Systems, LosAngeles, CA, USA, June
+2025. doi: 10.15607/RSS.2025.XXI.012.
+Ralf R¨omer, Adrian Kobras, Luca Worbis, and Angela Schoellig. Failure prediction at runtime
+for generative robot policies.
+In D. Belgrave, C. Zhang, H. Lin, R. Pascanu, P. Koniusz,
+M. Ghassemi, and N. Chen (eds.), Advances in Neural Information Processing Systems, vol-
+ume 38, Main Conference, pp. 7631–7670. Curran Associates, Inc., 2025.
+doi: 10.52202/
+085713-0260.
+URL https://proceedings.neurips.cc/paper_files/paper/
+2025/file/0b7cb3b8cc44e652761245537027db44-Paper-Conference.pdf.
+Ramprasaath R. Selvaraju, Michael Cogswell, Abhishek Das, Ramakrishna Vedantam, Devi Parikh,
+and Dhruv Batra. Grad-cam: Visual explanations from deep networks via gradient-based local-
+ization. In Proceedings of the IEEE International Conference on Computer Vision (ICCV), Oct
+2017.
+Karen Simonyan, Andrea Vedaldi, and Andrew Zisserman. Deep inside convolutional networks:
+Visualising image classification models and saliency maps. In Workshop at International Confer-
+ence on Learning Representations, 2014.
+Rohan Sinha, Amine Elhafsi, Christopher Agia, Matt Foutter, Edward Schmerling, and Marco
+Pavone.
+Real-Time Anomaly Detection and Reactive Planning with Large Language Mod-
+els.
+In Proceedings of Robotics: Science and Systems, Delft, Netherlands, July 2024.
+doi:
+10.15607/RSS.2024.XX.114.
+Ian Tenney, Dipanjan Das, and Ellie Pavlick.
+BERT rediscovers the classical NLP pipeline.
+In Anna Korhonen, David Traum, and Llu´ıs M`arquez (eds.), Proceedings of the 57th Annual
+Meeting of the Association for Computational Linguistics, pp. 4593–4601, Florence, Italy, July
+2019. Association for Computational Linguistics. doi: 10.18653/v1/P19-1452. URL https:
+//aclanthology.org/P19-1452/.
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N Gomez,
+Ł ukasz Kaiser, and Illia Polosukhin.
+Attention is all you need.
+In I. Guyon, U. Von
+Luxburg, S. Bengio, H. Wallach, R. Fergus, S. Vishwanathan, and R. Garnett (eds.), Ad-
+vances in Neural Information Processing Systems, volume 30. Curran Associates, Inc.,
+2017.
+URL https://proceedings.neurips.cc/paper_files/paper/2017/
+file/3f5ee243547dee91fbd053c1c4a845aa-Paper.pdf.
+Elena Voita, David Talbot, Fedor Moiseev, Rico Sennrich, and Ivan Titov. Analyzing multi-head
+self-attention: Specialized heads do the heavy lifting, the rest can be pruned. In Proceedings
+of the 57th Annual Meeting of the Association for Computational Linguistics. Association for
+Computational Linguistics, 2019. URL https://aclanthology.org/P19-1580/.
+Sarah Wiegreffe and Yuval Pinter. Attention is not not explanation, 2019. URL https://arxiv.
+org/abs/1908.04626.
+Chen Xu, Tony Khuong Nguyen, Emma Dixon, Christopher Rodriguez, Patrick Miller, Robert Lee,
+Paarth Shah, Rares Andrei Ambrus, Haruki Nishimura, and Masha Itkina. Can We Detect Fail-
+ures Without Failure Data? Uncertainty-Aware Runtime Failure Detection for Imitation Learning
+Policies. In Proceedings of Robotics: Science and Systems, LosAngeles, CA, USA, June 2025.
+doi: 10.15607/RSS.2025.XXI.073.
+14
+
+
+[PDF page 15]
+APPENDIX CONTENTS
+A Additional Analysis
+16
+A.1
+Compact Feature Sets . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+A.2
+Failure Signals and Predictive Uncertainty . . . . . . . . . . . . . . . . . . . . . .
+16
+A.3
+Effect of Richer Raw Inputs
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+A.4
+Contribution of Internal Signals
+. . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+A.5
+Feature Ablation Analysis
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+B
+Baseline Implementation
+19
+B.1
+Comparison of baseline methods . . . . . . . . . . . . . . . . . . . . . . . . . . .
+19
+B.2
+Which baselines apply to which policies . . . . . . . . . . . . . . . . . . . . . . .
+19
+B.3
+FAIL-Detect (logpZO)
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20
+B.4
+SAFE . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20
+B.5
+FIPER . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+B.6
+INSIGHT . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+B.7
+Threshold calibration . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+22
+C Baselines Comparison
+23
+D Ablation Survivor Features
+26
+E
+Ablation Survivor Performance
+27
+Back to Table of Contents
+15
+Back to the First Page
+
+
+[PDF page 16]
+A
+ADDITIONAL ANALYSIS
+A.1
+COMPACT FEATURE SETS
+Table 6: Compact feature sets selected for each VLA model. Features are listed in forward-selection
+order using the notation from Tables 1–4.
+k π0.5
+π0-FAST
+OpenVLA-OFT
+1
+attribution magnitude{GN,task}
+replan raw
+attribution magnitude{GN,base}
+2
+replan raw
+temporal{cos,W,task,ℓd}
+sensitivity cos{GN,base}
+3
+obs change{state}
+sensitivity cos{V,base,ℓd}
+relative budget{W,base,ℓd}
+4
+cross layer{cos,base}
+sensitivity cos{H,wrist}
+sensitivity cos{V,wrist,ℓs}
+5
+agreement{cos,W,GN,base,ℓs}
+sensitivity cos{V,wrist,ℓs}
+relative budget{W,task,ℓs}
+6
+agreement{cos,W,GN,wrist,ℓd}
+attribution magnitude{GS,state}
+attribution share{GS,base}
+A.2
+FAILURE SIGNALS AND PREDICTIVE UNCERTAINTY
+We use INSIGHT’s learned help-trigger predictor as an operational proxy for policy uncertainty.
+An episode is considered flagged when INSIGHT raises a trigger in the majority of the 40 folds in
+which its task is held out. Table 7 identifies 154 low-uncertainty failures and 121 high-uncertainty
+successes.
+Table 7: Episode subsets defined using INSIGHT’s uncertainty triggers.
+Episode outcome
+Majority flagged
+Not flagged
+Failure (569)
+415
+154 (low-uncertainty failures)
+Success (2,067)
+121 (high-uncertainty successes)
+1,946
+Figure 5 evaluates the compact feature set predictor from Section 6.1 on these subsets. Its perfor-
+mance on low-uncertainty failures is reduced during the early rollout but approaches its performance
+on all failures at later steps, showing that failure evidence remains when INSIGHT’s uncertainty
+signal is absent. High-uncertainty successes are more difficult than the full test set, although the
+compact feature set predictor remains stronger than INSIGHT. These results show that uncertainty
+and our relational features capture overlapping but distinct failure evidence.
+Figure 5: Task-disjoint test AUROC on low-uncertainty failures and high-uncertainty successes. IN-
+SIGHT triggers define the uncertainty subsets. The compact feature set predictor retains predictive
+power on both subsets, with reduced performance on these harder cases.
+A.3
+EFFECT OF RICHER RAW INPUTS
+We compare SAFE with the compact raw signal set predictor described in Section 6.3. SAFE uses a
+policy hidden state, whereas the compact raw signal set predictor selects six inputs from a broader
+Back to Table of Contents
+16
+Back to the First Page
+
+
+[PDF page 17]
+pool containing attention weights, value vectors, hidden states, gradient-based attribution signals,
+and action outputs. Figure 6 shows a modest improvement for π0.5 but similar performance for π0-
+FAST and OpenVLA-OFT. Thus, expanding the available raw inputs alone provides limited gains
+and does not account for the improvement from our relational feature construction.
+Figure 6: Per-step task-disjoint test AUROC for SAFE and the compact raw signal set predic-
+tor. Broader raw inputs provide a modest gain for π0.5 and similar performance for π0-FAST and
+OpenVLA-OFT.
+A.4
+CONTRIBUTION OF INTERNAL SIGNALS
+We evaluate how much predictive performance remains when features derived from attention, hid-
+den states, and embedding gradients are removed. The resulting predictor retains only observation-
+change and action-consistency features and uses the same GRU architecture and task-disjoint eval-
+uation as the compact feature-set predictor.
+Figure 7 shows that removing the internal signal features causes the largest performance reduction at
+the beginning of the rollout across all three VLA models. The gap persists through the early rollout
+for π0.5 and OpenVLA-OFT, while the observation- and action-only predictor recovers much of the
+performance at later steps. These results show that internal-signal relationships provide particularly
+useful evidence for early failure prediction.
+Figure 7: Per-step task-disjoint test AUROC for the compact feature set and a predictor restricted
+to observation-change and action-consistency features. Internal-signal features provide the largest
+gains early in the rollout.
+A.5
+FEATURE ABLATION ANALYSIS
+To identify which features carry complementary failure evidence, we perform a backward-
+elimination ablation separately for each VLA model and each feature category. All experiments
+use the task-disjoint 8:2 setting with 40 folds, and each fold runs its own elimination chain inde-
+pendently and based on only training-set performance. Each chain starts from the 15 features of the
+category with the highest training-set AUROC. At each step we train a GRU on the current feature
+Back to Table of Contents
+17
+Back to the First Page
+
+
+[PDF page 18]
+1
+3
+5
+10
+15
+Number of signals
+0.60
+0.65
+0.70
+0.75
+0.80
+0.85
+0.90
+Test AUROC
+(a) World sensitivity
+1
+3
+5
+10
+15
+Number of signals
+(b) Temporal consistency
+1
+3
+5
+10
+15
+Number of signals
+(c) Attention–attribution agreement
+1
+3
+5
+10
+15
+Number of signals
+(d) Internal coordination
+π0.5
+π0-FAST
+OpenVLA-OFT
+All-signal GRU
+Figure 8: # of features vs failure prediction performance (AUROC) within each feature category
+set and then measure how much each remaining feature contributes. We replace one feature at a time
+with an uninformative filler, either its training-set mean or zero, whichever hurts performance less,
+and re-score the trained model on the training data without retraining. The feature whose removal
+degrades performance the least is dropped, and we repeat until one feature remains. This gives,
+for every fold, an ordered elimination path from 15 features to 1, and a GRU trained at every set
+size (3 models × 4 categories × 40 folds × 15 sizes = 7,200 GRUs). Through this ablation, we
+find that (i) each category’s surviving features are complementary rather than redundant, except in
+Attention–attribution agreement, (ii) the specific surviving signals differ across VLA architectures
+while the high-level relationships are shared, and (iii) failure-prediction performance saturates after
+a handful of features.
+Which features provide complementary failure evidence within each category? Complementar-
+ity comes from features that measure different aspects of failure. In world sensitivity, obs change m
+features are paired with features describing how the model’s internal state changes. In temporal
+consistency, the action-side replan raw features is consistently paired with attention-consistency
+features. Internal coordination combines distinct properties of the model’s internals, including allo-
+cation, head organization, and cross-layer consistency. Attention-attribution Agreement is different:
+its surviving features are mostly variants of the same attention and embedding gradient relationship
+and therefore provide less complementary information. This suggests that useful combinations arise
+from different sources of failure evidence rather than multiple measurements of the same relation-
+ship. See Appendix D for a list of top 10 feature survivors counts across 40 folds.
+How do complementary features differ across VLA architectures? The high-level relationships
+are shared, but the specific signals that realize them depend on the VLA architecture. The π models
+rely more heavily on state-related signals, with state accounting for 39% of survivor slots in π0-
+FAST and 24% in π0.5. OpenVLA-OFT instead relies more on camera channels and gradient-based
+signals. Temporal consistency provides the clearest common structure: replan raw survives in ev-
+ery fold for all three models, while the complementary attention signal differs by architecture. Only
+a small set of patterns, including replanning behavior, attention weights and embedding gradient
+norm agreement, and head structure, are shared across all three models.
+How does failure-prediction performance scale with the number of features? As shown in
+Fig. 8, performance improves quickly with the first few complementary signals and then saturates.
+Mean task-disjoint test AUROC increases from 0.715 with one signal to 0.746 with three, 0.762
+with five, and 0.769 with ten, before slightly decreasing to 0.766 with fifteen. The marginal gain
+therefore shrinks from +0.031 for 1 to 3 signals to +0.016 for 3 to 5 and +0.007 for 5 to 10. In
+11 of 12 model-category chains, performance is already within 0.01 of its peak using at most eight
+signals. Small backward-eliminated sets also outperform the all-signal GRU in most cases.
+Back to Table of Contents
+18
+Back to the First Page
+
+
+[PDF page 19]
+B
+BASELINE IMPLEMENTATION
+All baselines consume signals recorded during the same policy rollouts used to evaluate our pro-
+posed models, so the comparison isolates the failure predictor rather than the data. Within a policy
+family, every method sees identical episode partitions.
+B.1
+COMPARISON OF BASELINE METHODS
+Table 8: Comparison of prior failure-prediction methods. Failure data: whether failed rollouts are
+required for training. Test scope: Seen-task ID/OOD denotes the same task identity under in- and
+out-of-distribution conditions; Unseen tasks denotes evaluation on task identities not observed dur-
+ing predictor training; cross-domain transfer denotes INSIGHT’s real-world →LIBERO evaluation
+using a different policy checkpoint. Calibration method and threshold: how binary decisions are
+obtained at test time. Prediction target: episode failure (ever triggered) means a rollout is counted
+as failed once any timestep raises an alarm, whereas step-level evaluates the current timestep predic-
+tion. Evaluated policies: the policy families considered in the original study.
+Method
+Failure
+data
+Test
+scope
+Calibration
+method
+Threshold
+Prediction
+target
+Evaluated
+policies
+FAIL-Detect
+No
+Seen-task
+ID/OOD
+Functional CP
+Time-varying
+Episode failure
+(ever triggered)
+Diffusion /
+flow policies
+FIPER
+No
+Seen-task
+ID/OOD
+Functional CP
+Time-varying
+Episode failure
+(ever triggered)
+Diffusion /
+flow policies
+INSIGHT
+Yes
+Seen-task OOD +
+cross-domain transfer
+–
+0.5
+Step-level
+π0-FAST
+SAFE
+Yes
+Seen / unseen
+tasks
+Functional CP
+Time-varying
+Episode failure
+(ever triggered)
+OpenVLA, π0,
+π0-FAST
+B.2
+WHICH BASELINES APPLY TO WHICH POLICIES
+Two baselines require a signal that only one policy family exposes, so they cannot be evaluated
+universally. Table 9 summarizes coverage and the feature each method uses.
+Table 9: Policy coverage and feature source for each baseline. FAIL-Detect and SAFE apply to all
+three policies. FIPER requires sampled Cartesian action chunks and INSIGHT requires an autore-
+gressive token distribution, each of which only one policy family provides.
+π0-FAST
+π0.5
+OpenVLA-OFT
+FAIL-Detect (logpZO)
+pooled prefix image
+tokens + state
+pooled prefix image
+tokens + state
+pooled prefix image
+tokens + raw state
+SAFE
+last aligned prefix
+token
+action-expert suffix
+hidden state
+first action-head
+input position
+FIPER
+–
+RND embedding +
+XYZ action-chunk entropy
+–
+INSIGHT
+per-token entropy, NLL,
+Dirichlet aleatoric/epistemic
+–
+–
+FIPER scores uncertainty over a batch of sampled Cartesian action chunks. This requires a policy
+that can be sampled repeatedly at a fixed observation and whose action chunks are expressed in
+end-effector space; of our three policies only π0.5 records both.
+INSIGHT scores the token-level predictive distribution of an autoregressive action decoder. π0-
+FAST exposes discrete action tokens autoregressively and therefore exposes the required per-token
+Back to Table of Contents
+19
+Back to the First Page
+
+
+[PDF page 20]
+distribution; π0.5 and OpenVLA-OFT use continuous action heads, for which the entropy, log-
+probability and Dirichlet quantities INSIGHT relies on are undefined.
+B.3
+FAIL-DETECT (LOGPZO)
+Method.
+FAIL-Detect (Xu et al., 2025) frames failure detection as out-of-distribution detection:
+failures are unlikely under the distribution of successful execution, so a density model fit to successes
+alone suffices, with no failure data. We use its logpZO score, the best-performing variant in the
+original work. A flow-matching network fθ is trained to transport an observation O to standard
+Gaussian noise, and a single forward Euler step from t = 0 estimates the latent noise O maps to:
+Os = O + s (Z −O),
+Z ∼N(0, I), s ∼U[0, 1],
+L(θ) = E
+
+
+fθ(Os, s) −(Z −O)
+
+
+2
+2, (8)
+ZO = O + fθ(O, 0),
+logpZO(O) = ∥ZO∥2
+2.
+(9)
+A large ∥ZO∥2
+2 means the observation does not map into the high-density region of the noise prior
+and is therefore unlikely under the learned distribution of success.
+Observation representation.
+The original method scores the policy’s own conditioning vector.
+We mean-pool the policy’s final prefix hidden states over each active camera’s image-token span
+and concatenates the proprioceptive state, stacked over the current and previous policy call. This
+yields 4112 dimensions for π0-FAST and π0.5 and 8208 for OpenVLA-OFT. For OpenVLA-OFT
+we concatenate the unnormalized recorded state, since its recorder exposes both raw and normalized
+state and the raw field is the one this mode is defined against.
+Training.
+The score network is a time-conditioned residual MLP (width 512, depth 4, sinusoidal
+time embedding of dimension 128; 6.6M parameters), trained with Adam at a constant learning rate
+10−4, batch size 128, for 500 epochs, matching the original simulation configuration. It is fit on the
+successful episodes of the training split only. Input features are standardized per dimension using
+statistics computed on the training split alone.
+B.4
+SAFE
+Method.
+SAFE (Gu et al., 2025) is a supervised multitask failure detector operating on a VLA’s in-
+ternal representations. At each policy step it reduces the policy’s hidden state to a fixed-dimensional
+vector and maps the resulting sequence to a scalar failure score with a lightweight recurrent head.
+Training uses trajectory-level success and failure labels across many tasks, so no annotation of the
+failure timestep is required. We evaluate the LSTM variant as our primary baseline.
+Architecture and training.
+A single-layer LSTM with hidden dimension 256 and a linear failure
+head, run over the full step history, producing one failure probability per policy call. Training
+minimizes class-balanced binary cross-entropy at every timestep, with failure as the positive class,
+using Adam for 1000 epochs at batch size 512 to match the original implementation.
+Policy-specific features.
+SAFE’s feature is the internal representation immediately preceding the
+policy’s first action prediction, which is architecture-specific. Our capture points for each policy are
+listed in Table 10.
+Table 10: Policy-specific internal representations used as inputs to SAFE.
+Policy
+SAFE feature
+Dim.
+π0-FAST
+Final aligned VLM-prefix hidden state preceding the first action
+token
+2048
+π0.5
+Action expert’s final hidden state, pooled over the denoising steps
+and the action horizon
+1024
+OpenVLA-OFT
+Final prefix hidden state at the position immediately preceding the
+first action-head prediction, validated against the recorded token
+spans at every call
+4096
+Back to Table of Contents
+20
+Back to the First Page
+
+
+[PDF page 21]
+B.5
+FIPER
+Method.
+FIPER (R¨omer et al., 2025) predicts failure from two independent signals and raises an
+alarm only when both fire. The first is observation novelty, measured by random network distillation
+(RND) in the policy’s observation-embedding space: a predictor network is trained to match a fixed
+random target on successful rollouts, and its residual error grows on observations unlike those seen
+in training. The second is action uncertainty, measured by the entropy of a batch of action chunks
+sampled at the current observation. Both scores are aggregated over short causal sliding windows
+and compared against time-varying thresholds, and the two warnings are combined with a logical
+conjunction.
+Observation channel.
+Target and
+predictor
+multilayer
+perceptrons with
+hidden
+widths
+(1024, 2048, 4096) and a 128-dimensional output; the predictor adds two further layers of widths
+(2048, 1024). The score is the unsquared Euclidean distance between predictor and target embed-
+dings. Training uses AdamW (learning rate 10−4, weight decay 10−5, ε = 10−8), cosine learning-
+rate decay, batch size 256, for 250 epochs, with a 10% inner holdout of the training episodes used
+for monitoring.
+Action channel.
+At each policy call we sample a batch of action chunks and retain their Cartesian
+end-effector positions. Treating each step of the prediction horizon separately, each dimension d
+is partitioned into Nd = ⌈(maxj aj,d −minj aj,d)/(αRd)⌉bins, where Rd is the range of that
+dimension over the calibration set and α = 0.03 is the cell-size factor. A histogram over the resulting
+product cells gives occupancy probabilities pc, and the action-chunk entropy score is the sum over
+the horizon of −P
+c pc log2 pc.
+Aggregation and alarm.
+Both channels are summed over causal sliding windows of 25 policy
+calls (observation) and 50 (action). Each channel receives its own conformal threshold curve, cali-
+brated independently on successful episodes as described in Section B.7, and a failure is predicted
+only when both channels exceed their thresholds at the same policy call.
+B.6
+INSIGHT
+Method.
+INSIGHT (Karli et al., 2026) predicts when a policy should request help from token-
+level uncertainty signals available at inference time. For each generated action token it extracts four
+quantities: the entropy of the predictive distribution, the negative log-probability of the selected
+token, and Dirichlet-based estimates of aleatoric and epistemic uncertainty. A compact transformer
+models the sequence of per-token features within a policy call and emits a step-level probability that
+help is needed.
+Architecture and training.
+The four-dimensional per-token features are projected to a hidden
+dimension of 64 and encoded by a two-layer transformer (4 attention heads, feedforward dimension
+2048, dropout 0.1) with sinusoidal positional encoding and masked attention pooling over valid
+tokens, followed by a small MLP head producing one logit per policy call. We use INSIGHT’s
+episode-level (weak) supervision setting, in which step logits are pooled into an episode logit with a
+temperature-scaled log-sum-exp,
+ℓepisode =
+1
+λ log
+X
+t
+exp
+ λ ℓt
+
+,
+λ = 6,
+(10)
+a smooth approximation to the maximum that implements the multiple-instance assumption that a
+failed episode contains at least one step needing help. The model is trained end to end with binary
+cross-entropy against episode outcomes using Adam at learning rate 10−4 for 30 epochs.
+Thresholding.
+INSIGHT’s original evaluation reports its transformer as a plain binary classifier
+and specifies no threshold-selection procedure. We therefore report it at a fixed threshold of 0.5 on
+the step probability, flagging an episode if any step reaches it. For cross-method comparison at a
+shared operating point we also report INSIGHT under the conformal threshold of Section B.7; we
+note that in the original work conformal prediction appears as a competing baseline rather than as a
+calibration of the transformer, so those numbers are our addition and not a reproduction.
+Back to Table of Contents
+21
+Back to the First Page
+
+
+[PDF page 22]
+B.7
+THRESHOLD CALIBRATION
+FAIL-Detect, FIPER and SAFE all calibrate time-varying thresholds with the conformal prediction
+framework. Given per-timestep scores from successful calibration episodes, the set is split into two
+groups: the first gives a pointwise mean trajectory µt and a modulation function σt, taken as the
+pointwise maximum absolute residual after trimming the most extreme episodes; the second gives a
+scalar band width h = Quantile1−α
+ maxt(st −µt)/σt
+
+. The threshold is ηt = µt + h σt, and an
+episode is flagged if its score crosses ηt at any policy call. Scores are oriented so that larger values
+indicate failure, and calibration uses successful episodes only.
+For the cumulative scoring protocol the band is recalibrated on cumulative calibration scores. IN-
+SIGHT is additionally reported at its fixed 0.5 threshold as described above.
+Under the task-disjoint protocol the calibration and test episodes come from disjoint task identities,
+so the exchangeability assumption underlying the conformal guarantee does not hold. We report the
+achieved false-positive rate alongside every threshold-based result so this gap is visible.
+Back to Table of Contents
+22
+Back to the First Page
+
+
+[PDF page 23]
+C
+BASELINES COMPARISON
+0
+20
+40
+59
+0.2
+0.4
+0.6
+0.8
+1.0
+Accuracy
+(a) π0.5, episode-random
+0
+20
+40
+59
+(b) π0-FAST, episode-random
+0
+20
+40
+59
+(c) OpenVLA-OFT, episode-random
+0
+20
+40
+59
+Step
+0.2
+0.4
+0.6
+0.8
+1.0
+Accuracy
+(d) π0.5, task-disjoint
+0
+20
+40
+59
+Step
+(e) π0-FAST, task-disjoint
+0
+20
+40
+59
+Step
+(f) OpenVLA-OFT, task-disjoint
+Random guess
+SAFE-LSTM
+FAIL-Detect (LogP(z|o))
+FIPER
+Insight
+Ours
+Figure 9: Per-step accuracy is shown for episode-random (top) and task-disjoint (bottom) splits
+across three VLA families. Most baselines decline when evaluated on unseen tasks, whereas our
+method retains strong performance across the rollout.
+Back to Table of Contents
+23
+Back to the First Page
+
+
+[PDF page 24]
+0
+20
+40
+59
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+F1 score
+(a) π0.5, episode-random
+0
+20
+40
+59
+(b) π0-FAST, episode-random
+0
+20
+40
+59
+(c) OpenVLA-OFT, episode-random
+0
+20
+40
+59
+Step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+F1 score
+(d) π0.5, task-disjoint
+0
+20
+40
+59
+Step
+(e) π0-FAST, task-disjoint
+0
+20
+40
+59
+Step
+(f) OpenVLA-OFT, task-disjoint
+Random guess
+SAFE-LSTM
+FAIL-Detect (LogP(z|o))
+FIPER
+Insight
+Ours
+Figure 10: Per-step F1 is shown for episode-random (top) and task-disjoint (bottom) splits across
+three VLA families. Most baselines decline when evaluated on unseen tasks, whereas our method
+retains strong performance across the rollout.
+Back to Table of Contents
+24
+Back to the First Page
+
+
+[PDF page 25]
+0
+20
+40
+59
+0.4
+0.6
+0.8
+1.0
+Balanced accuracy
+(a) π0.5, episode-random
+0
+20
+40
+59
+(b) π0-FAST, episode-random
+0
+20
+40
+59
+(c) OpenVLA-OFT, episode-random
+0
+20
+40
+59
+Step
+0.4
+0.6
+0.8
+1.0
+Balanced accuracy
+(d) π0.5, task-disjoint
+0
+20
+40
+59
+Step
+(e) π0-FAST, task-disjoint
+0
+20
+40
+59
+Step
+(f) OpenVLA-OFT, task-disjoint
+Random guess
+SAFE-LSTM
+FAIL-Detect (LogP(z|o))
+FIPER
+Insight
+Ours
+Figure 11: Per-step balanced accuracy is shown for episode-random (top) and task-disjoint (bottom)
+splits across three VLA families. Most baselines decline when evaluated on unseen tasks, whereas
+our method retains strong performance across the rollout.
+Back to Table of Contents
+25
+Back to the First Page
+
+
+[PDF page 26]
+D
+ABLATION SURVIVOR FEATURES
+0.00
+0.25
+0.50
+0.75
+1.00
+Fraction of folds where signal survives
+sens attn rn base
+sens attn ras task
+prefix emb change base
+sens v wrist
+top change region v
+sens attn rw wrist clean
+sens attn rn task
+sens attn rw state clean
+prefix emb change wrist
+scene change state
+(a) World sensitivity
+Scene / prefix change
+Attention sensitivity
+Top-change region
+Perturbation sensitivity
+0.00
+0.25
+0.50
+0.75
+1.00
+Fraction of folds where signal survives
+temporal iou gc base
+temporal cos rw base clean
+temporal emd rn base
+temporal spearman gc base
+temporal spearman ras task
+temporal emd rw wrist
+temporal emd gc wrist
+temporal spearman rn state
+temporal cos rw wrist clean
+replan raw
+(b) Temporal consistency
+Replanning
+Cosine
+Spearman
+EMD
+IoU
+0.00
+0.25
+0.50
+0.75
+1.00
+Fraction of folds where signal survives
+agree emd rw ras base
+agree cos rw gc base
+agree cos rw gc task
+agree iou rw gc wrist
+agree spearman rw rn wrist
+agree emd rw rn wrist
+agree cos rw rn task
+agree cos rw rn state clean
+agree cos gc rn task
+agree cos rw rn wrist clean
+(c) Attention–attribution agreement
+Cosine
+EMD
+Spearman
+IoU
+0.00 0.25 0.50 0.75 1.00
+Fraction of folds where signal survives
+cross layer cos rw wrist clean
+dbudget rw
+clr gc wrist
+head agree task
+cross layer spearman rw base
+clr gc base
+head org C deep wrist
+clr rw wrist
+clr rw task
+cross layer cos rw base clean
+(d) Internal coordination
+Cross-layer
+Cross-region log-ratio
+Head organisation
+Head agreement
+Depth budget
+π0.5
+Figure 12: π0.5: Complementary signals capture distinct aspects of failure.
+0.00
+0.25
+0.50
+0.75
+1.00
+Fraction of folds where signal survives
+sens v wrist
+top change region rn
+sens v base
+sens attn gc task
+sens h state
+sens attn rw task clean
+prefix emb change wrist
+prefix emb change base
+scene change state
+sens attn rw state clean
+(a) World sensitivity
+Attention sensitivity
+Scene / prefix change
+Perturbation sensitivity
+Top-change region
+0.00
+0.25
+0.50
+0.75
+1.00
+Fraction of folds where signal survives
+temporal spearman rw state
+temporal emd rw base
+temporal iou gc base
+temporal emd rw wrist
+temporal iou rw state
+temporal emd rw state
+temporal iou rw base
+temporal cos rw task clean
+temporal cos rw state
+replan raw
+(b) Temporal consistency
+Replanning
+Cosine
+IoU
+EMD
+Spearman
+0.00
+0.25
+0.50
+0.75
+1.00
+Fraction of folds where signal survives
+agree spearman rw rn wrist
+agree cos rw rn wrist clean
+agree emd rw ras wrist
+agree spearman rw rn task
+agree iou rw rn wrist
+agree cos rw rn task
+agree cos rw ras wrist
+agree cos rw rn base
+agree cos rw rn state
+agree spearman rw rn state
+(c) Attention–attribution agreement
+Spearman
+Cosine
+IoU
+EMD
+0.00 0.25 0.50 0.75 1.00
+Fraction of folds where signal survives
+clr rw wrist
+clr ras wrist
+clr gc state
+clr rw task
+head org C shallow wrist
+cross layer cos rw wrist clean
+head org C deep base
+clr rw state
+head agree state
+head org C deep wrist
+(d) Internal coordination
+Head organisation
+Head agreement
+Cross-region log-ratio
+Cross-layer
+π0-FAST
+Figure 13: π0-FAST: Complementary signals capture distinct aspects of failure.
+0.00
+0.25
+0.50
+0.75
+1.00
+Fraction of folds where signal survives
+sens h wrist
+prefix emb change wrist
+sens v wrist
+top change region rw
+sens attn rw base
+top change region h
+sens attn rn base
+sens attn rn wrist
+scene change state
+prefix emb change state
+(a) World sensitivity
+Scene / prefix change
+Attention sensitivity
+Top-change region
+Perturbation sensitivity
+0.00
+0.25
+0.50
+0.75
+1.00
+Fraction of folds where signal survives
+temporal iou rw wrist
+temporal emd rw base
+temporal iou gc base
+replan vs obschange
+temporal spearman ras base
+temporal iou gc wrist
+temporal iou ras base
+temporal spearman rn wrist
+temporal spearman rn base
+replan raw
+(b) Temporal consistency
+Replanning
+Spearman
+IoU
+EMD
+0.00
+0.25
+0.50
+0.75
+1.00
+Fraction of folds where signal survives
+agree cos gc rn wrist
+agree cos rw gc wrist clean
+agree cos rw gc base
+agree spearman rw gc task
+agree emd rw rn task
+agree cos rw rn base clean
+agree cos rw rn task clean
+agree iou gc rn base
+agree emd rw rn base
+agree cos rw rn wrist
+(c) Attention–attribution agreement
+Cosine
+EMD
+IoU
+Spearman
+0.00 0.25 0.50 0.75 1.00
+Fraction of folds where signal survives
+cross layer cos rw base clean
+clr rn wrist
+clr rn base
+cross layer cos rw task
+head agree base
+dbudget rw
+head org C shallow wrist
+cross layer cos rw wrist clean
+head agree task
+img text rw
+(d) Internal coordination
+Image–text
+Head agreement
+Cross-layer
+Head organisation
+Depth budget
+Cross-region log-ratio
+OpenVLA-OFT
+Figure 14: OpenVLA-OFT: Complementary signals capture distinct aspects of failure.
+Back to Table of Contents
+26
+Back to the First Page
+
+
+[PDF page 27]
+E
+ABLATION SURVIVOR PERFORMANCE
+1
+3
+5
+10
+15
+Number of signals
+0.60
+0.65
+0.70
+0.75
+0.80
+0.85
+0.90
+Test AUROC
+(a) World sensitivity
+1
+3
+5
+10
+15
+Number of signals
+(b) Temporal consistency
+1
+3
+5
+10
+15
+Number of signals
+(c) Attention–attribution agreement
+1
+3
+5
+10
+15
+Number of signals
+(d) Internal coordination
+π0.5
+π0-FAST
+OpenVLA-OFT
+All-signal GRU
+Figure 15: Prediction performance saturates with a small number of signals.
+Back to Table of Contents
+27
+Back to the First Page
