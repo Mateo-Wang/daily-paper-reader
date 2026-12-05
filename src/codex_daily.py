@@ -802,18 +802,26 @@ def research_candidates(root, client, state, now, seen, local, discovery_file=No
     return profile, digest, verified, audit
 
 
+LAST_GATE_REPORT: dict = {"rejected": [], "warnings": []}
+
+
 def assign_daily_tiers(papers: list[dict], profile: dict) -> list[dict]:
+    """统一入库闸门 + 优先精读分层。被拒记录写入 LAST_GATE_REPORT 供发布脚本落盘审计。"""
+    from daily_scoring import gate_daily_papers, score_distribution_warnings
+
     policy = profile.get("selection_policy", {})
     max_priority = max(0, int(policy.get("priority_reading_daily_max", 4)))
     total_floor = float(policy.get("priority_reading_min_score", 7.5))
     quality_floor = float(policy.get("priority_reading_min_quality", 7.0))
     inspiration_floor = float(policy.get("priority_reading_min_inspiration", 7.0))
-    intake_floor = float(policy.get("intake_min_score", 6.0))
-    eligible = [paper for paper in papers if paper.get("recommendation") in ("strong", "worth_reading")
-                and float(paper.get("llm_score", 0)) >= intake_floor]
-    eligible.sort(key=lambda paper: (float(paper.get("llm_score", 0)),
-                                     float(paper.get("score_components", {}).get("research_quality", 0)),
-                                     float(paper.get("score_components", {}).get("method_inspiration", 0))), reverse=True)
+    warnings = score_distribution_warnings(papers, profile)
+    eligible, rejected = gate_daily_papers(papers, profile)
+    LAST_GATE_REPORT["rejected"] = rejected
+    LAST_GATE_REPORT["warnings"] = warnings
+    for message in warnings:
+        print(f"[GATE] {message}", flush=True)
+    if rejected:
+        print(f"[GATE] 入选 {len(eligible)} 篇，拒绝 {len(rejected)} 篇", flush=True)
     priority = [paper for paper in eligible
                 if float(paper.get("llm_score", 0)) >= total_floor
                 and float(paper.get("score_components", {}).get("research_quality", 0)) >= quality_floor
