@@ -45,17 +45,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-05</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-10</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 45 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 7 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>45</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>7</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-04 19:29:08 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-09 18:42:09 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -66,7 +66,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>2026-12-05 共完成 45 篇自动驾驶与具身智能全文核验精读，优先推荐 GeoSplit-NAVSIM（地理隔离揭示 3.4–6.1 PDMS 地点记忆虚高）、CLoSe-WAM（慢环恢复+反事实孪生与快环转向校准将闭环分从 50.1 升至 75.8）、MinSu-WAM（证实 73.8% 3D 体素属背景冗余并以安全双模拟压缩打破重建瓶颈）与 Zero-Tracker（雅可比对偶 Transformer 仅凭 6 台基座零样本适配 27 台未见商业人形机）；其余涵盖 WBench-Long、Agentic Data Curation、ManiGuard、SeeingTouch、SPECWAM、C2R、GR-RL、TTPO、INSYNC、EviPilot 与 SNCBF 等前沿机制与严格评测。</p>
+<p>今日共从 498 篇未读 arXiv 候选经 daily_triage.py 初筛 250 篇，下载并全文核验 16 篇候选，经每日质量闸门严格筛选后收录 7 篇（4 篇自动驾驶、3 篇具身机器人，其中 3 篇优先精读，9 篇因总分低于 8.0 被拒）。自动驾驶方向聚焦 VLA 实时推理与世界动作模型表征：GlanceDrive 通过差分视觉更新与单次并行决策在实时 AlpaSim 中保住闭环表现，DriveMoT 以训练期即插即用视觉专家实现零延迟规划提升并验证千小时无标注视频扩展，Wander 证明在策略重查询世界模型专家可大幅突破离线蒸馏上限，OverDrive 则从编译与流式保鲜调度层面加速异构 VLM 驾驶程序。具身智能方向涵盖长时记忆、云边协同与后训练：Forget-Me-Not 在真机 Unitree G1 上跑通分钟级深度视觉记忆，LeapBot-CE 以百倍压缩规划 token 与成对年龄监督打通异步云边 WAM，ADAPT 通过动作级演示锚定偏好树与似然过滤纠偏桥显著提升 pi0/pi0.5 后训练表现。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -75,12 +75,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">45 篇</strong>
+    <strong class="dpr-home-dashboard-count">7 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Don&#x27;t Test Where You Trained: Geographic Overlap Inflates End-to-End Driving Scores">Don&#x27;t Test Where You Trained: Geographic Overlap Inflates End-to-End Driving Scores</span></li><li><span class="dpr-home-dashboard-paper-title" title="CLoSe-WAM: Closed-Loop Self-Correction for World-Action Driving Models">CLoSe-WAM: Closed-Loop Self-Correction for World-Action Driving Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Why Reconstruction Hurts Driving: Minimal Sufficient World-Action Models via Action-Sensitive Bisimulation Flow Matching">Why Reconstruction Hurts Driving: Minimal Sufficient World-Action Models via Action-Sensitive Bisimulation Flow Matching</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Glance to Update, One Pass to Decide: Real-Time Vision-Language-Action Models for Autonomous Driving">Glance to Update, One Pass to Decide: Real-Time Vision-Language-Action Models for Autonomous Driving</span></li><li><span class="dpr-home-dashboard-paper-title" title="DriveMoT: A Mixture of Transformers with Plug-in Visual Experts for Driving World Action Modeling">DriveMoT: A Mixture of Transformers with Plug-in Visual Experts for Driving World Action Modeling</span></li><li><span class="dpr-home-dashboard-paper-title" title="Forget-Me-Not: Long-horizon Visual Memory for Humanoid Control with Large-Scale Reinforcement Learning">Forget-Me-Not: Long-horizon Visual Memory for Humanoid Control with Large-Scale Reinforcement Learning</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>26</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>14</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>13</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>11</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>10</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>7</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>4</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>3</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>3</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>3</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>3</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">

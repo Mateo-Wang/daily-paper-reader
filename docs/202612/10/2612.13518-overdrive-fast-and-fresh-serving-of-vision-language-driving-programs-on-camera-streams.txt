@@ -1,0 +1,1936 @@
+
+--- PAGE 1 ---
+OverDrive: Fast and Fresh Serving of Vision-Language Driving Programs on
+Camera Streams
+Jianxin Zhao1
+Mohammad Khoshkdahan1
+Jiawen Meng1
+Lei Wan1
+Jon Crowcroft2
+Alexey Vinel1
+1Karlsruhe Institute of Technology
+2University of Cambridge
+Abstract
+Vision-language models are becoming the reasoning core of
+autonomous driving, e.g., in trajectory planning programs.
+However, serving these VLM programs efficiently on a ve-
+hicle in real time is challenging. Unlike a traditional batch-
+oriented model serving scenario, a driving program handles
+a continuous stream of camera frames, each potentially af-
+fecting the vehicle’s immediate actions. This adds strict la-
+tency requirements and makes frame dropping or batching
+strategies inadequate. Though there is already work on opti-
+mizing specific VLM models, the heterogeneity of different
+driving programs means hand-written optimizations for one
+program are not applicable across all. Moreover, optimizing
+the inference latency of VLM involves many interacting tech-
+niques and configurations, making it challenging to find good
+optimizations without careful analysis and search. Thus we
+present the OverDrive system. It describes each driving pro-
+gram in a common language and derives from it which work
+every frame must do. Offline, OverDrive uses this structure
+to search for a faster implementation that stays faithful to
+the original. Online, it produces a schedule that keeps the
+vehicle’s trajectory fresh. OverDrive achieves single-frame
+speedups of 1.5–1.9× on four driving programs, and 1.20×
+over expert optimization on another. Compared to a standard
+autotuner, OverDrive finds an optimized program that runs
+1.41× faster. It also raises the fraction of time the vehicle
+holds a fresh enough trajectory from at most 3% to 49–63%.
+1
+Introduction
+Vision-language models (VLMs) have become the reasoning
+core of embodied systems. Trained on internet-scale images
+and text, they bring knowledge that no task-specific dataset
+covers, and vision-language-action (VLA) models turn that
+knowledge into control. Robot policies such as RT-2, Open-
+VLA map camera images and a language instruction directly
+to actions [2,14]. Autonomous driving follows the same path.
+DriveVLM, DriveLM and Waymo’s EMMA plan with large
+VLMs [12, 31, 34]. Reasoning in language helps with the
+rare situations where hand-built pipelines fail, and it lets the
+vehicle explain what it does.
+Trajectory planning is one of the core tasks in autonomous
+driving which can be based on VLAs. On a vehicle, camera
+frames arrive every few tens to hundreds of milliseconds.
+The vehicle follows the newest trajectory it holds1 while the
+model processes later frames. In Fig. 1(a), a car cuts in ahead.
+When the model processes every frame, the first trajectory
+that reacts to the cut-in reaches the vehicle 1.28 s after the
+frame that showed it. Three challenges arise when serving a
+driving program on a continuous camera stream.
+Challenge 1: heterogeneous programs. A driving program
+contains different components: it prepares sensor inputs, en-
+codes images or video, prefills and decodes, runs an action
+head and carries memory across frames, etc. The bottlenecks
+differ for each program. FlashDrive, for example, combines
+streaming KV reuse, speculative decoding etc. into an ex-
+pert optimization recipe for Alpamayo [18]. Other driving
+programs expose different opportunities.
+Challenge 2: batching vs. freshness. Traditional serving
+engines such as vLLM and SGLang [15,42] are designed to
+maximize throughput by forming large batches, but single-
+batch serving on a vehicle prioritizes results’ freshness and
+low latency, rather than throughput or GPU utilization. When
+a program still cannot finish every frame within the period,
+serving has two options: queue frames or drop them, as illus-
+trated in Fig. 1(b). At 5 Hz, the 213 ms inference time call
+exceeds the 200 ms period: queuing delays the cut-in trajec-
+tory by 1.28 s, while dropping frames leaves gaps in its history
+and can change later trajectories by up to 6.4 m.
+Challenge 3: large and complex optimization space. There
+are many possible ways to optimize the inference of a driv-
+ing program, from quantization and KV reuse to memory
+management, etc. Each may have multiple parameter settings.
+Together, they form a large optimization space. Moreover,
+1We call what a driving program publishes for a frame its trajectory. It
+may include text produced before the waypoints; where we mean only the
+waypoints, we say trajectory points.
+1
+arXiv:2612.13518v1  [cs.LG]  8 Dec 2026
+
+
+--- PAGE 2 ---
+cut-in car
+predicted
+trajectory
+Trajectory from this frame: Keep distance
+to the cut-in vehicle since it merges into
+our lane ahead.
+Trajectory the car holds if every frame is
+processed, 1.2 s old: Adjust speed and keep
+safe distance due to lead vehicle ahead.
+9 s
+9.5 s
+10 s
+process every frame,
+150 ms < T (illustr.)
+process every frame,
+213 ms > T
+process newest
+frame only, 213 ms
+cut-in first visible
+camera frames, one every T = 200 ms
+×
+cut-in trajectory arrives 1.28 s later
+× dropped frame leaves a history gap
+Frames queue while the GPU stays busy
+0
+5
+10
+15
+0
+1
+2
+age (s)
+every frame
+newest only
+< T (illus.)
+age budget (500 ms)
+9.3
+9.5
+9.7
+stream time (s)
+0.0
+0.5
+age (s)
+R
+I
+Newest only at the cut-in
+(a) Front camera, frame at 9.2 s
+(b) Processing around the cut-in
+(c) Trajectory age
+Figure 1: Alpamayo on FlashDrive during a cut-in at 5 Hz. (a) At the cut-in, the current frame yields a new trajectory while the
+vehicle still follows an older one. (b) Hatched blocks process the cut-in frame. Crosses mark drops. (c) On the newest-only trace,
+the cut-in trajectory is already R = 430 ms old at publication. The next trajectory arrives I = 248 ms later.
+some optimizations interact with others in non-trivial ways.
+To address these challenges, we propose the OverDrive
+system. It takes a driving program as input, along with its
+declared dependencies and effects described in a common
+language. As output, it searches for an optimized implemen-
+tation of the program and a suitable online frame schedule
+that respects the program’s fidelity requirements.
+We evaluate the effectiveness of OverDrive on five open
+driving programs of very different shapes: SimLingo [30] and
+MindDrive [9] drive in closed loop in CARLA; Impromptu [6]
+and Nvidia’s Alpamayo [25] predict trajectories from camera
+images; and SafeAuto [41] answers questions about driving
+videos. OverDrive achieves single-frame speedups of 1.5–
+1.9× on four programs. On Alpamayo, it finds optimizations
+that yield a 1.20× speedup over FlashDrive’s expert imple-
+mentation. When a model is still too slow for its camera
+frequency, processing every frame leaves the vehicle with a
+trajectory young enough to act on at most 3% of the time.
+OverDrive raises this to 49–63%, keeping average trajectory
+change within ∼2cm. As a comparison, the frame-dropping
+approach reaches at most 40% freshness and moves trajecto-
+ries by a large 12–58 cm. The search is also efficient. Under
+the same query cap and fidelity budget, the implementation
+OverDrive finds for SafeAuto is 1.41× faster per request than
+the best one found by SMAC, a standard autotuner.
+This paper makes three contributions. (1) A common lan-
+guage for expressing driving programs. It makes structurally
+different programs analyzable by one set of general rules.
+From a single description, we can derive which work a pro-
+gram can remove, reuse or skip and which history updates
+a frame must keep (§3). (2) The OverDrive system, which
+turns the language into speed and freshness. Offline, its search
+finds faster implementations in large optimization spaces (§4).
+Online, its runtime keeps the vehicle’s trajectory fresh (§5).
+(3) A comprehensive evaluation of OverDrive on five state-
+of-the-art VLM-based open driving programs from academia
+and industry.
+2
+Motivation
+2.1
+Heterogeneous programs
+As explained, we study five programs.Structurally they share
+a vision encoder and a language model, but little else. Sim-
+Lingo optionally writes a description before action queries
+produce waypoints; MindDrive runs six-camera perception
+with a temporal memory that later frames read, and then two
+language experts; Impromptu decodes about 140 tokens that
+spell six trajectory points; SafeAuto encodes three videos
+and answers three related questions; Alpamayo prefills a four-
+camera, four-frame window into a streaming KV cache that
+later frames read, reasons in text and samples a trajectory
+with a diffusion action head. Where time goes differs just as
+much: MindDrive spends 145 ms of 370 ms on CPU prepara-
+tion; SafeAuto’s prefill and decode dominate; Impromptu is
+decode-bound; FlashDrive reports a 4.7× speedup over the
+original Alpamayo [18] mostly by caching. These programs
+have distinct patterns and no universal optimization solution.
+2.2
+Freshness matters
+Old trajectories cost driving quality. We ran MindDrive in
+closed loop on six Bench2Drive routes in CARLA. The model
+processed every 50 ms frame in order.The controller instead
+followed the trajectory from earlier than the current frame.
+With trajectories age changing from 0 to 500 ms old, the mean
+driving score fell from 79 to 60 and total collisions rose from
+two to five (Fig. 2).
+Thus we need to quantify and pay attention to how fresh
+the vehicle’s trajectory is. Let trajectory j come from a frame
+taken at sj and reach the vehicle at p j. It arrives Rj = pj −sj
+old, and the next trajectory follows after Ij = pj+1 −pj; the
+last one is held until the run ends. If the vehicle accepts
+trajectories up to an age B, trajectory j counts until it turns
+B old or a newer trajectory replaces it. Age-budget coverage
+is the share of a run, of duration D including startup, during
+2
+
+
+--- PAGE 3 ---
+0
+200
+500
+1000
+0
+25
+50
+75
+100
+Driving score
+79
+71
+60
+51
+(a) mean (line), routes (marks)
+0
+200 500 1000
+0
+2
+4
+6
+8
+Collisions
+2
+3
+5
+7
+(b) total over six routes
+Age of the trajectory the car follows (ms)
+Figure 2: MindDrive on six Bench2Drive routes. (a) Driving
+scores by route (marks) and their mean (line). (b) Collisions.
+1
+2
+4
+8
+Frames per batch
+0
+50
+100
+Coverage (%)
+1.5 s between frames
+1
+2
+4
+8
+Frames per batch
+0.5 s between frames
+3 s age budget
+4 s age budget
+Figure 3: Impromptu age-budget coverage as batch size in-
+creases. Each point represents one 33-frame stream.
+which the vehicle holds a trajectory no older than B [37]:
+CB = 1
+D ∑
+j
+min{Ij,max(0,B−Rj)}.
+(1)
+In Fig. 1(c), the vehicle holds the cut-in trajectory for Ij =
+248 ms, but it arrives R j = 430 ms old, so only 70 ms of it
+counts toward coverage at a 500 ms age budget.
+Batching can affect coverage. Assuming a batch of two
+frames, the first frame must wait for the second, while the ve-
+hicle keeps driving on its previous trajectory plan. We use the
+Impromptu program as an example, which takes about 1.2 s
+to process a single frame (Fig. 3). With 1.5 s between frames,
+single-frame processing keeps up, but batching introduces
+significant delays. Even a 2-frame batch reduces the 3-second-
+budget coverage from 97.2% to 43.7%. At one frame every
+500 ms, batching makes sense to drain the growing queue,
+but a large batch size still hurts age-budget coverage. Chang-
+ing the age budget from 3 seconds to 4 seconds improves
+coverage for batching, but the trend remains.
+2.3
+Large optimization space
+Each program admits many optimizations. An optimization
+exposes one or more factors, such as weight precision or KV
+reuse; each factor has a few settings, such as FP16, NF4 or
+FP4; and a configuration picks one setting for every factor.
+SafeAuto’s twelve factors alone give 304,128 configurations
+(Table 1). Because its precision tools accept any set of layers,
+Factor
+Settings
+Reuse visual features across questions
+on / off
+Reuse KV across questions
+on / off
+Weight precision
+FP16 / NF4 / FP4
+Final layers kept at full precision
+0–32
+Precompute quantization scales
+on / off
+Fold RMS weights
+on / off
+Normalization operator
+4 variants
+Install TileOPs kernels
+on / off
+Decode execution
+native / static / graph
+Valid-length decoding
+on / off
+Weight prefetch
+on / off
+Prefetch mode
+serial / overlap
+Base configurations
+304,128
+Per-layer precision assignments
+332 ≈1.9×1015
+Full declaration
+5.69×1018
+Table 1: SafeAuto’s optimization factors and the size of its
+space.
+KV
+on
+KV
+off
+0
+5
+10
+15
+20
+25
+NF4 saving (%)
+18.5%
+8.1%
+(a) Tools interact
+FP4
+2.18×
+FP16
+1.59×
+0
+500
+1000
+1500
+latency (ms)
+49/299
+deviate
+0/299
+deviate
+(b) Fastest fails
+0
+50
+100
+150
+200
+queries
+77 ran
+88 rejected
+32 timed out
+(c) Random search
+Figure 4: SafeAuto’s optimization space. (a) NF4 latency sav-
+ings with and without KV reuse. (b) Latency and deviations
+on 299 unseen clips. (c) Outcomes of 200 random queries
+over the full space.
+each of the 32 layers can also take its own precision, and the
+space grows to 5.69×1018 configurations.
+Another problem in search is that factors interact. In
+Fig. 4(a), NF4 weights save 18.5% when KV reuse across
+questions has already removed most prefill, but only 8.1%
+without it. The reason is that, NF4 speeds up decoding, which
+reads every weight per token, but slows prefill, which must
+de-quantize the weights before each matrix multiply. Quality
+interacts too (Fig. 4(b)): the fastest configuration, FP4 with
+all reuse, passes the development checks and is 2.18× faster
+than the original program, but changes answers on 49 of 299
+unseen driving clips; FP16 with the same reuse is 1.59× faster
+and changes none.
+A search that treats the program as a black box learns all
+this only by running it, and most of those runs are wasted. Of
+200 random queries over SafeAuto’s space (Fig. 4(c)), the
+tools rejected 88 configurations as invalid, 32 timed out and 3
+hit infrastructure failures; only 77 produced a measurement.
+3
+
+
+--- PAGE 4 ---
+3
+OverDrive Design
+Given a driving program (or the original), OverDrive chooses
+both an implementation θ and a serving plan for the camera
+stream (Fig. 5). The user states two requirements: a fidelity
+budget α, the largest fraction of inputs on which the imple-
+mentation’s output may differ from the original, and the age
+budget B of §2.2. The camera stream supplies the input period
+T. The fidelity budget constrains the choice of θ; the period
+and the age budget constrain when to publish a new trajectory.
+To connect a driving program to OverDrive, a developer
+writes an adapter that declares what each stage reads, what
+it produces and which state it changes (§3.1). The scope an-
+alyzer applies shared rules to these declarations. It reports
+which work can be removed, computed once or reused, and
+which history updates later frames need (§3.2). The tool cata-
+log is a collection of reusable rewrites, such as NF4 weights
+or KV reuse. These tools and a coding Agent turn the legal
+rewrites into candidate implementations (§3.3). The evalua-
+tor runs a candidate on given inputs, times it and compares it
+with a reference, usually the original (§3.4). This section thus
+supplies the legal candidates and the evidence about them. §4
+uses them to search for an optimized implementation, and §5
+decides on which frames it publishes a trajectory.
+3.1
+A language for frame programs
+Figure 6(a) shows the syntax of our proposed frame-program
+language. A program is a sequence of stages. Stages pass
+values to one another, such as pixels and features; each
+value has at most one producing stage. A stage declares what
+it reads, what it outputs and whether it runs on the CPU or
+the GPU. Some data outlives the stage that writes it. We call
+such data a state, such as a random generator, a KV cache or
+cross-frame memory. States make skipping a stage risky: a
+skipped stage can leave a state that a later stage reads.
+Each value, state, and stage also lives in a scope, which
+says how often it changes or runs. Scopes nest from the whole
+deployment through stream, frame, request and question down
+to a single token. In general, a stage recomputes the same
+result when its scope is narrower than the scopes of everything
+it reads; §3.2 finds such stages. A value marked snapshot is
+built once and then only read.
+Removing or sharing a stage is safe only if nothing outside
+the program notices. A stage therefore lists its outside effects,
+such as writing a file; marking the list complete asserts that it
+has no others. observe lists the values the outside world sees,
+such as predicted trajectory; these must match the original.
+Finally, a factor is one optimization choice a tool offers,
+such as the weight precision. It lists the options to choose
+from and the stages they change. It also states what must hold
+for the change to be legal. A constraint rules out combinations
+of factors, such as scale reuse without 4-bit weights. As an
+example, Fig. 6(b) declares SafeAuto using this language.
+Why declare, not trace?
+A tracer such as TorchDynamo [1]
+can indeed see the tensor graph of one call, but the rules need
+what outlives a call, such as random state and caches, and a
+guarantee that a stage has no unlisted effects. A trace cannot
+give such information. A declaration states these facts directly
+and can be checked against the code by differential execution.
+3.2
+Deriving decisions
+From a description, OverDrive decides how often each stage
+must run: never, once per scope, only when an output is due,
+or on every frame. One set of rules, shared by all programs,
+derives these decisions. Figure 7 writes them as inference
+rules: when the premises above the line hold, the decision
+below it follows.
+3.2.1
+Rules
+The rules rest on three derived properties: purity, stability,
+and future-read states. Firstly, a stage is pure if it declares a
+complete, empty list of effects and writes no state. Secondly,
+a value is stable in scope σ if nothing it depends on changes
+within σ: it is an input that lives at σ or outside it (S-IN), a
+snapshot built at σ or outside it (S-SNAP), or the output of a
+pure stage whose inputs are stable (S-PURE). States are never
+stable. Thirdly, Fut is the set of states that later frames read.
+We call the contents of the states in Fut the program’s history,
+and write Ht for those contents after frame t. Based on these
+properties, the rules give each stage one of five decisions:
+• (1) Keep what the future reads: A stage that writes a
+state later frames read must run on every frame (KEEP),
+and so must every stage that feeds it (KEEP-UP).
+• (2) Delete unused work: A pure stage whose outputs
+nobody reads or observes can be removed (DELETE).
+• (3) Reuse, or compute once: A pure stage whose inputs
+are stable in an enclosing scope runs once per that scope
+(REUSE). Later calls read the same inputs and can return
+the cached result. Reuse at the deployment scope moves
+the work to initialization.
+• (4) Run only when needed: A stage that is not kept may
+be skipped on frames whose output nobody needs (OPT),
+even if it writes state, as long as that state is scratch reset
+for every target (OPT-SCRATCH).
+• (5) Reject: A stage that writes state or has effects gets no
+generic reuse (BLOCK); the analyzer records the write
+and its source location for the Agent or the adapter.
+As an example, in Fig. 6(b), SafeAuto’s three questions
+read the same pixel snapshot and weights. The pure vision
+stage can therefore run once for the request (REUSE). But
+prepare writes the Python random state that the next request
+reads. KEEP retains that stage, and BLOCK rules out caching
+its result across requests.
+4
+
+
+--- PAGE 5 ---
+§3 Description and rules
+§4 Search
+§5 Stream runtime
+existing program, inputs and consumer
+Original
+driving
+program
+Frame program
+declared by the adapter
+§3.1
+Scope analyzer
+§3.1–3.2
+§3.3
+Coding Agent
+Tool catalog
+Evaluator
+§3.4
+Qualifier
+§4.4
+Planner
+§5.3
+Structure-guided search
+§4.1–4.3
+checks on
+unseen inputs
+frozen shortlist
+fidelity budget α
+period T, age budget B
+first divergence
+next
+configuration
+cost, pass/fail
+possible
+interactions
+offline
+online, every frame
+Camera
+frames
+Prepare (CPU)
+§5.1
+Update history U
+§5.1
+Version Ht
+§5.1
+Trajectory G
+§5.2
+Vehicle
+controller
+trajectory
+plan: when to run G
+kept stages
+Figure 5: OverDrive architecture. The qualifier admits implementations offline and the planner chooses a serving plan for the
+selected θ. The runtime executes that plan on incoming frames.
+(a) Syntax
+P ::= scope∗value∗state∗stage∗
+observe v∗factor∗constraint∗
+scope ::= scope σ in σ′
+value ::= value v @σ [snapshot]
+state ::= state h @σ [alias h′] [readers s∗] [reset]
+stage ::= stage s @σ reads x∗out v∗writes h∗
+effects e∗[complete] on r∗src ℓ
+factor ::= factor f ∈{c+} on s∗needs d∗contract κ
+constraint ::= when f ∈C require g ∈C′
+x ::= v | h
+r ::= cpu | gpu
+κ ::= exact | numeric
+σ ::= deployment ⊐stream ⊐frame
+⊐request ⊐question ⊐token
+(b) SafeAuto
+state python_rng @stream readers prepare
+value weights @deployment
+value pixels @request snapshot
+stage prepare @request reads video python_rng
+out pixels writes python_rng complete on cpu
+stage vision @question reads pixels weights
+out features complete on gpu
+stage scales @token reads quant_metadata
+out expanded_scales complete on gpu
+observe answer
+factor scales ∈{0,1} on scales decode
+needs reuse(scales) contract exact
+when scales ∈{1} require precision ∈{nf4,fp4}
+Figure 6: Frame-program syntax (a) and a SafeAuto declaration (b). Here v, h, s and f denote values, states, stages and factors.
+3.2.2
+Guarantees
+Of the five decisions above, Run only when needed is the risky
+one: it lets the runtime skip optional stages, and so generate a
+trajectory only on some frames. The skipped frames must still
+leave the history exactly as full processing would. Otherwise
+every later trajectory is computed from a wrong past, and the
+error shows up only frames later.
+Theorem 1 (History invariance) Let K be the stages with
+Keep(s), let every other stage satisfy Optional(s), and let no
+stage in K read a state that a stage outside K writes. For any
+input sequence and any set Γ of frames on which the optional
+stages run, running the stages of K on every frame in input
+order produces the same sequence of states in Fut as running
+every stage on every frame, and the outputs at frames in Γ are
+the same in both runs.
+Informally, split the stages into those that keep the history
+and those that only produce a trajectory. If the first group runs
+on every frame and uses nothing the second group writes, the
+second group can run on any subset of frames without chang-
+ing the history or the trajectories. For example, in Alpamayo,
+prepare, vision, ingest and commit keep the history, and
+generate only produces the trajectory. By Theorem 1, the
+runtime can run generate on every second frame and still
+get the full-history trajectory. Appendix A gives the proof.
+3.3
+Producing candidates
+A candidate is the original program with some rewrites ap-
+plied. OverDrive produces candidates in two ways: tools
+apply reusable rewrites wherever the rules allow, and a coding
+Agent edits the program source.
+A tool is written once and serves every program. The cata-
+log covers various tools, including: computing invariant work
+once, slicing outputs, visual and prefix-KV reuse, template
+prefill, quantization, compilation, CUDA Graph capture, spec-
+ulation, parallel preparation, and switching inference engines.
+5
+
+
+--- PAGE 6 ---
+Pure(s) ≜complete(s)∧effects(s) = /0∧writes(s) = /0
+Fut ≜{¯h | readers(h)̸ = /0, scope(h) ⊒stream}
+v /∈dom(prod)
+scope(v) ⊒σ
+Stable(v,σ)
+S-IN
+snapshot(v)
+scope(v) ⊒σ
+scope(prod(v)) ⊒σ
+Stable(v,σ)
+S-SNAP
+scope(v) ⊒σ
+Pure(p)
+∀x ∈reads(p). Stable(x,σ)
+Stable(v,σ)
+S-PURE
+p = prod(v)
+writes(s)∩Fut̸ = /0
+Keep(s)
+KEEP
+Keep(s)
+v ∈reads(s)
+Keep(prod(v))
+KEEP-UP
+Pure(s)
+∀v ∈out(s). uses(v) = /0∧v /∈Obs
+Delete(s)
+DELETE
+Pure(s)
+σ ⊐scope(s)
+∀x ∈reads(s). Stable(x,σ)
+Reuse(s,σ)
+REUSE
+¬Pure(s)
+¬Reuse(s,σ) BLOCK
+Pure(s)
+¬Keep(s)
+Optional(s)
+OPT
+complete(s)
+effects(s) = /0
+¬Keep(s)
+∀h ∈writes(s). ¯h /∈Fut ∧reset(¯h)∧scope(¯h) ⊒scope(s)
+Optional(s)
+OPT-SCRATCH
+Figure 7: Rules for deriving stage decisions. ¯h resolves state aliases. prod(v) and uses(v) name a value’s producer and consumers.
+Obs contains the observed outputs. REUSE selects the outermost eligible scope.
+Tools that change arithmetic such as quantization may change
+outputs and must also meet the fidelity budget.
+Some tasks are beyond the capabilities of the tools, and
+that’s why coding agents are needed. Agents can do program-
+specific source changes. Moreover, it works at a finer grain
+than the tool rules. If a stage mixes deterministic steps with a
+random one, the rules must treat the whole stage as random
+and refuse to cache it, while the Agent can cache the determin-
+istic steps and reruns only the random one. The Agent only
+proposes rewrites; it cannot edit the evaluator, read unseen
+inputs, or approve its own candidate.
+The two paths run separately, and the evaluator checks both.
+The search applies each combination of tool settings to the
+original program and hands the fastest ones to the qualifier
+(§4). The Agent improves program step by step: each faster
+edit that passes the checks becomes the base of its next edit.
+Guided by the stage profile, the Agent finds SafeAuto’s cross-
+question prefix KV reuse on its own (1390 ms per request,
+against 1795 ms for the same Agent without the profile), the
+same reuse boundary as the hand-written tool.
+3.4
+Checking candidates against the original
+A description can omit a side effect, and an Agent’s source
+edit lies outside what the rules see. The evaluator in OverDrive
+therefore runs every candidate next to the original program
+and compares the two runs.
+In Fig. 8, we intentionally inject a cache step into the code
+of SafeAuto in its video preparation step. Since this step
+contains a random step, the cache changes the program’s be-
+havior. The evaluator runs this candidate and the original on
+the same requests and compares their outputs and state (or
+observables) after each request. In this case, their outputs
+match, but the state differs, so the candidate fails. The evalua-
+tor then reports the first divergence: the first request and the
+Failing candidate
+if path not in self.cache:
+    self.cache[path] = self.original(
+        path, **kwargs)
+return self.cache[path]
+Plain feedback
+1871 ms/request
+Output/state mismatch. Remove the cache.
+def setup(context):
+    pass
+OverDrive feedback
+1801 ms/request
+Request 0: rng_after differs in the Python RNG.
+self.prefix = Compose(transform.transforms[:-1])
+self.flip = transform.transforms[-1]
+On a cache miss
+prepared = self.original(
+    video_path, self.prefix, **options)
+self.cache[key] = prepared
+Every call
+return self.flip(prepared)
+Figure 8: Two Agent repairs for SafeAuto’s processor cache.
+first value on which the two runs differ. With this report, the
+Agent keeps the cache and moves only the random step out
+of it. Such change leads to a faster 1801 ms implementation.
+Without the first divergence report, the Agent only knows that
+the two runs mismatch, and might remove the entire cache
+mechanism, leading to a slower 1871 ms implementation.
+4
+Structure-Guided Search
+The rules of Section 3 specify which rewrites are legal, but
+not which configuration is fastest. The possible configurations
+are just too many to try. This section uses SafeAuto to show
+how OverDrive searches candidates effectively.
+6
+
+
+--- PAGE 7 ---
+(a) Factors, the stages they touch, and groups
+vision
+prefill
+scales
+decode
+visual
+reuse
+prefix
+KV reuse
+weight
+precision
+scale
+precomp.
+graph
+replay
+group 1
+group 2
+group 3
+(b) Checking group 1 against group 3
+t0: neither
+ta: visual reuse
+tb: graph replay
+tab: both
+compare tab with ta + tb −t0
+within 3%: keep the groups
+off by more than 3%: merge them
+visual reuse
+precision, scales, graph
+visual reuse, precision, scales, graph
+Figure 9: Factor grouping (a) and the four-measurement test
+for merging groups (b).
+4.1
+Branch Cutting
+Two steps shrink the space without running anything. Ap-
+plicability removes configurations a tool cannot build. For
+example, scale precomputation needs quantized weights, and
+two normalization installers exclude each other. This leaves
+158,400 of SafeAuto’s 304,128 base configurations. Equiv-
+alence merges configurations that build the same program.
+For example, the number of full-precision layers is irrelevant
+without quantization, and a prefetch mode is irrelevant when
+prefetch is off. This leaves 63,840 distinct programs, 21%
+of the base configurations. Both steps follow from the tool
+descriptions and cost no GPU time.
+4.2
+Factor grouping
+If two optimization factors are independent, their effects on
+latency can be estimated separately and then summed to pre-
+dict the combined effect, thus greatly reducing the number of
+measurements needed. This leads to the idea of grouping.
+OverDrive groups factors that touch a common stage (e.g.
+they all affect the prefill stage) or share a constraint (e.g. scale
+precomputation requires quantized weights). A factor can
+belong to several groups (Fig. 9(a)). Ideally, if each factor
+is an independent group, the search space can be very small.
+Because factors in different groups change different stages,
+their effects on latency roughly add up. However, this sum
+is an approximation. The search still verifies whether two
+groups’ effects really add up. Given two factors, each from
+a group, the search considers four measurements: neither
+changed (t0), each changed alone (ta, tb) and both changed
+(tab). If tab differs from ta+tb−t0 by more than a set threshold
+(3% in this example), the two groups interact, and the search
+merges them as a single group (Fig. 9(b)).
+However, the factor of tuning each layer’s precision can
+break the grouping strategy. Think of a 32-layer transformer.
+Each layer’s precision also changes its neighbors’ latency.
+Each factor thus touches its neighbors’ stages. If we keep
+following the group-merge procedure described above, we
+will end up with all 32 factors into a single group with m32
+combinations, where m is the number of settings per factor. To
+this end, OverDrive searches this type of group with a separate
+layer-wise search. Specifically, it tries one layer at a time,
+varying its precision, and records each layer’s effect. It then
+uses these records to predict the effect of changing several
+layers together and measures the predicted best. It reverts the
+responsible layers when the program output changes.
+4.3
+Reusing measurements
+Sometimes we need to re-search when the age budget changes.
+Age budget affects when frames queue and when trajectories
+become available. In this case, OverDrive can reuse many
+of its previous measurements to avoid starting from scratch.
+Specifically, it uses the preparation, history-update, and tra-
+jectory times measured at the old period to simulate each plan
+at the new one. OverDrive first tests the plan predicted to give
+the highest coverage. It then uses the stage times observed in
+that run to update its predictions for the remaining plans and
+choose which to test next. Thus a new age budget requires
+only re-scoring based on the guide of past measurements.
+4.4
+Qualifying candidates
+The search picks candidates on development inputs, so the
+picked candidate can still deviate on new inputs. The quali-
+fier therefore tests the search’s fastest candidates on inputs
+the search never saw. The evaluator checks each shortlisted
+candidate on new inputs, and the qualifier admits a candidate
+if it deviates from the original on at most a fraction α of them.
+It delivers the fastest admitted candidate.
+For SafeAuto (§7.4), the fastest shortlisted program takes
+1,136 ms per request and deviates from the original on 2 of
+107 unseen driving clips. The qualifier admits it at α = 2.5%
+and rejects it at α = 1%. Of course, running every shortlisted
+candidate on the whole population can cost too much. The
+evaluator runs each candidate on a sample drawn uniformly
+without replacement, and the qualifier admits a candidate only
+if an exact upper confidence bound on its deviation fraction,
+computed from the hypergeometric distribution and corrected
+for the number of shortlisted candidates, is within α.
+5
+Stream Runtime
+Frames keep arriving while the program runs, and the runtime
+must serve them on time while keeping the model’s history
+correct. Given a qualified implementation found by the search,
+a planner chooses a serving plan, given input period and
+age budget. The runtime executes a split that the rules of
+7
+
+
+--- PAGE 8 ---
+Frames
+CPU prep
+GPU
+History
+x1
+U
+H1
+x2
+U
+H2
+G(H2)
+lease
+x3
+U
+H3
+x4
+U
+H4
+G(H4)
+lease
+⋯
+R
+I
+Figure 10: A stream that updates history (U) on every frame
+and generates a trajectory (G) on every second frame. Dia-
+monds mark publication.
+§3.2 derive from the description: stages marked KEEP run on
+every frame, and stages marked OPTIONAL run only when
+a trajectory is wanted. We denote by U the history update
+and by G the OPTIONAL stages. This section shows how the
+runtime schedules the two parts, following Fig. 10.
+5.1
+Frame history update
+For each frame xt, the runtime executes the stages marked
+KEEP, advancing the program’s history from Ht−1 to Ht =
+U(Ht−1,xt). Theorem 1 guarantees that Ht is the same
+whether or not the OPTIONAL stages run on this frame. We
+call a history Ht, tagged with the time of xt, a version; it tells
+the OPTIONAL stages which frame’s history they read. In
+Fig. 10, CPU workers prepare the camera inputs ahead of
+GPU, and each U produces the next version.
+5.2
+Trajectory publishing
+The update keeps every version of the history correct; pub-
+lishing turns some of these versions into trajectories. Once
+Ht is ready, the plan decides whether this frame also runs
+G to compute a trajectory yt = G(Ht,xt,ξt), where ξt is the
+randomness drawn for it (orange blocks in Fig. 10). With the
+same history, input, arithmetic and random draws, yt equals
+the trajectory that full processing computes.
+While G reads Ht, it holds a lease on this version, and the
+next U starts only after the lease is released. The history can
+therefore be updated in place; Alpamayo’s KV cache, for
+example, is never copied per frame.
+The runtime publishes yt at time pj together with the ver-
+sion’s source time sj. These two times give the age Rj and
+the interval Ij of §2.2, and hence coverage (Equation 1).
+5.3
+Choosing the plan
+A serving policy decides which frames produce a trajectory.
+For example, the policy Every-m produces a trajectory on
+every m-th input; here we call m the cadence. Ingestion-first
+policy produces one whenever no prepared frame is waiting.
+Both keep every history update. We also compare against
+latest-ready, which processes only the newest prepared frame
+and drops older waiting ones (Fig. 1); for a program with
+history, these drops leave gaps in it, so it serves only as a
+baseline. A plan fixes a policy and its parameter, such as every-
+2. Just as the search of §4 picks the fastest implementation
+among configurations, the planner picks the plan with the
+highest coverage among policies and their parameters.
+A plan is feasible only if the inference keeps up with the
+inputs. Let A be the inference time of one history update and
+E the extra inference time of one trajectory. Every m inputs
+bring mT of time and need mA+E of inference work, so in-
+ference keeps up only if A+E/m < T; otherwise the backlog
+grows without bound [24]. Producing fewer trajectories saves
+only E, never A. If A < T, a large enough cadence always
+keeps up; the smallest is mmin = ⌊E/(T −A)⌋+1. If A ≥T,
+the update alone exceeds the period: no policy keeps up, and
+only a faster implementation from §4 helps.
+Next, among the plans that keep up, the planner chooses
+as follows. It first discards plans that change the results: each
+plan’s published trajectories and final history must match a
+replay of the same inputs. Among the rest, it chooses the
+plan with the highest coverage at the requested age budget
+(Equation 1). It measures each plan’s coverage in two real-
+time replays and keeps the lower one, so that a plan near
+capacity that kept up by luck in one replay is not chosen. If
+none keeps up, it reports the period and the saturated resource.
+6
+Implementation
+OverDrive is a Python layer that drives inference engines
+such as vLLM, as well as programs implemented directly in
+PyTorch.2 Figure 11 shows how it deploys Impromptu on
+vLLM with two commands and one backend.
+optimize is the offline stage. It reads the program, which
+consists of its description and the entry code of its released de-
+ployment (impromptu.py). The user also names the backend
+and supplies development inputs, unseen inputs, the input pe-
+riod T, the age budget B and the fidelity budget α. The output
+is a delivery, a JSON file (impromptu.delivery.json) that
+serve reads. The file includes the implementation θ, the serv-
+ing plan and the identity under which both were measured.
+The backend is written once per engine (lines 1–6). Its tools
+take a setting of θ and return the engine argument or request
+rewrite that realizes it. Its operations are the calls the backend
+accepts from OverDrive’s runtime. For example, vLLM and
+SGLang offer run. For programs with persistent history, a
+backend can also expose ingest and generate, so a frame
+can update history without computing a trajectory.
+serve is the online stage. Its inputs are the JSON delivery
+file and camera stream; its outputs are the published trajecto-
+ries. It starts the backend with θ and runs the plan in Over-
+Drive’s own process (lines 8–14). The plan takes frames from
+2We used AI coding agents (Claude Code and Codex) to write parts of
+OverDrive’s code and to run experiments; the authors designed the system
+and checked every reported result against its raw measurements.
+8
+
+
+--- PAGE 9 ---
+$ overdrive optimize impromptu.py --backend vllm \
+--dev dev/ --unseen unseen/ --period 500 \
+--age-budget 1000 --alpha 0.025
+$ overdrive serve impromptu.delivery.json --stream cam0
+1 class VLLM(od.Backend):
+# request-level
+2
+ops = {'run'}
+3
+settings = {'precision': ('bf16', 'fp8'),
+4
+'template': (0, 1), 'spec': (0, 4, 16)}
+5
+def engine_args(self, program, theta): ...
+6
+def rewrite(self, request, program, theta): ...
+7
+8 for frame in plan.take(queue):
+# serve
+9
+if 'ingest' in backend.ops:
+10
+lease = executor.ingest(frame)
+11
+y = executor.release(lease,
+12
+generate=plan.wants(frame, queue))
+13
+else:
+14
+y = backend.run(program.request(frame))
+Figure 11: Deploying Impromptu on vLLM with OverDrive.
+the queue. On a backend that offers ingest, after each ingest,
+it decides whether to also compute a trajectory.
+OverDrive’s core takes 1,894 lines of Python, and the glue
+code size is small. A backend is written once per engine (60–
+216 lines), and the entry code that reads a program’s inputs
+and parses its outputs, is once per program (39–235 lines).
+7
+Evaluation
+In the evaluation section, we aim to answer five questions: Q1:
+Can OverDrive beat expert implementations and inference
+engines? (§7.1) Q2: Does one set of rules generalize across
+programs? (§7.2) Q3: Does OverDrive keep trajectories fresh
+under load without changing them? (§7.3) Q4: Does Over-
+Drive find faster programs with less search? (§7.4) Q5: What
+overhead does OverDrive add? (§7.5)
+Baselines and comparisons. For single-frame latency
+(Q1), we compare with the original programs as released by
+their authors, FlashDrive’s expert implementation of Alpa-
+mayo [18], and vLLM and TensorRT-LLM on Impromptu.
+To test the program rules (Q2), we vary one declared fact
+at a time and examine the resulting decisions. For serving
+(Q3), we compare the selected plan with two serve plans: pro-
+cessing every frame, and dropping stale frames. For search
+(Q4), we use greedy search, random search, SMAC3 [22] and
+OverDrive, starting from the original SafeAuto program and
+its full configuration space.
+Workloads and data. All 5 programs run on a RTX
+4090. SimLingo uses CARLA routes and MindDrive uses
+Bench2Drive dataset on CARLA [8]. Impromptu uses
+nuScenes front-camera images, SafeAuto uses BDD-X videos,
+and Alpamayo uses NVIDIA PhysicalAI-Autonomous-
+Vehicles clips. Each program’s inputs are split in two: the
+search sees only a development set, and the qualifier checks
+the frozen shortlist on a held-out set the search never saw.
+SimLingo
+direct
+SimLingo
+descr.
+MindDrive Impromptu SafeAuto
+Alpamayo
+FlashDrive
+0
+0.5
+1.0
+Time / baseline
+121
+437
+400
+1409
+1824
+317
+68
+263
+270
+753
+1057
+264
+50
+250
+195
+617
+n/a
+45/89
+201
+4.3× vs. original (model call)
+Labels: ms per input
+Baseline
+OverDrive single frame
+OverDrive stream
+Figure 12: OverDrive improves every original program on a
+single frame, including FlashDrive’s expert implementation,
+which is itself 4.3× faster than the original Alpamayo. On a
+live camera stream, OverDrive serves each frame even faster.
+Baseline
+Engine OverDrive Speedup
+vLLM (tuned n-gram)
+849 ms
+499 ms
+1.70×
+TensorRT-LLM
+1,268 ms
+521 ms
+2.44×
+Table 2: Paired latency from a prepared input to the parsed
+trajectory on 171 Impromptu images. TensorRT-LLM 1.2.1
+uses its official multimodal PyTorch backend.
+Metrics. Single-frame latency is the time to process one
+frame end-to-end. Stream time per frame is the time to serve
+a whole camera stream divided by its number of input frames.
+Age-budget coverage is the fraction of time the vehicle’s
+latest trajectory meets its age budget. Q5 measures offline
+optimization time and the per-frame dispatch overhead added
+to the same implementation running serially.
+7.1
+Q1: Can OverDrive beat expert implemen-
+tations and inference engines?
+We time each program in two settings. In the single-frame
+setting, one input is inferred at a time. In the stream setting,
+inputs arrive continuously, and we report the average elapsed
+time per input. SimLingo runs in two modes: direct, which
+outputs waypoints, and description, which first writes a
+scene description before waypoints.
+Across the four original programs, OverDrive cuts single-
+frame time by 1.5–1.9× (Fig. 12). On Alpamayo, it is 1.20×
+faster than FlashDrive, an expert implementation that is itself
+4.3× faster than the original Alpamayo. On streams, Over-
+Drive serves each frame 1.6–2.4× faster than the baseline.
+SafeAuto answers three questions about a recorded clip per re-
+quest and has no frame stream, so we time it only per request.
+§7.2 breaks down where each major gain comes from.
+Impromptu’s released deployment already runs on vLLM,
+so we also compare OverDrive with two tuned engines on it:
+vLLM with tuned n-gram speculation, and TensorRT-LLM
+9
+
+
+--- PAGE 10 ---
+Changed declared fact
+Rewrite lost
+SafeAuto pixels scoped per
+question
+reuse of vision across
+questions
+SafeAuto vision effects
+incomplete
+reuse of vision; set < 40
+SafeAuto quant_metadata
+varies per token
+computing scales once
+SafeAuto prefix matched by text
+guarded prefix KV reuse
+SimLingo full logits observed
+deleting the unused head
+Alpamayo generate writes an
+alias of the history
+generate optional (now
+kept)
+Alpamayo sampling RNG not
+reset per target
+generate optional
+Alpamayo commit reads
+generate scratch
+generate optional
+Scope or alias cycle
+description rejected
+Table 3: Rewrites lost after changing one fact at a time.
+through NVIDIA’s official multimodal path with its defaults.
+All deployments load the same weights and process 171 im-
+ages from five scenes one at a time. The same OverDrive
+configuration is 1.70× as fast as tuned vLLM and 2.44× as
+fast as TensorRT-LLM (Table 2). Impromptu declares that
+every trajectory response starts with the same 63 tokens, a
+program fact no engine sees. OverDrive moves this prefix into
+prefill and decodes the remainder with FP8 and n-gram spec-
+ulation. OverDrive was faster than TensorRT-LLM on every
+image in both runs. For both deployments, every trajectory
+stayed within 0.5 m of the original model’s on all 171 images.
+7.2
+Q2: Does one set of rules generalize across
+programs?
+Rules follow facts. To test whether the rewrites the analyzer
+allows really come from the description (instead of analyzing
+source code or hardcoding rewrite instructions), we change
+one declared fact at a time and rerun the analyzer. Each change
+removes exactly the rewrite whose premise it breaks (Ta-
+ble 3). For example, once Alpamayo’s history commit reads
+generate’s scratch, the analyzer no longer lets a frame skip
+generate, because the premise of Theorem 1 no longer holds.
+A malformed description, such as a scope cycle or an alias
+cycle, is also rejected before analysis.
+Each program gains in a different place. The same rules
+reach different decisions for each program: the history rules
+apply only to MindDrive and Alpamayo, which carry model
+memory across frames, while SafeAuto carries its preprocess-
+ing random state across requests. The gains differ accordingly
+(Fig. 13). MindDrive gains from computing token setup once
+and preparing cameras in parallel, then from precision and
+compilation. Impromptu’s largest step comes from its output
+format, as the template removes decoded tokens. SafeAuto’s
+comes from reusing visual features and the common prefix
+KV within a request. One rule can also serve several pro-
+Original
+Rewrites
++ graph
+KV
+99
+62
+45
+SimLingo
+Original Token
+once
+Parallel
+prep
+FP16 Compile
+371
+343
+313
+299
+249
+MindDrive
+Original
+N-gram Template
+FP8
+1157
+963
+574
+402
+Impromptu
+Original Visual
+reuse
+KV
+Graph
+FP4*
+1836
+1739
+1210
+1169
+860
+SafeAuto
+Figure 13: Incremental savings by program. Labels give re-
+maining latency (ms). SafeAuto’s FP4 branch (*) ran fastest
+but deviated too often from the original answers.
+200 ms
+150 ms
+100 ms
+Input period
+0
+25
+50
+75
+Age-budget coverage (%)
+0 cm
+0 cm
+7–8 cm
+0 cm
+0
+54–58 cm
+0
+call fits
+update fits
+neither fits
+(a) Frame rate, 300 ms age budget
+400 ms
+500 ms
+Age budget
+0
+12–27 cm
+0 cm
+12–27 cm
+<1 cm
+(b) Age budget, 5 Hz
+Every frame
+Drop stale frames
+OverDrive
+Figure 14: Across frame rates (a) and age budgets (b), Over-
+Drive achieves the highest age-budget coverage without
+changing any trajectory; baseline methods either is low in
+coverage or changes trajectories significantly.
+grams: DELETE removes scores at unused token positions in
+SimLingo and preprocessing of the images Alpamayo never
+passes to its model.
+Descriptions are small. The five descriptions have four to
+seven stages, at most ten values and 149–345 lines of JSON.
+The same analyzer uses them to identify which stages can be
+reused or skipped and which must run on every frame.
+7.3
+Q3: Does OverDrive keep trajectories fresh
+under load without changing them?
+Under load, OverDrive raises coverage by 11–24 percentage
+points over dropping stale frames; every trajectory it publishes
+matches full-history processing (Fig. 14). For each frame rate
+and age budget, OverDrive selects the plan with the highest
+coverage among those that preserve frame history (§5.3).
+Changing the frame rate. We serve MindDrive at a 300 ms
+age budget (Fig. 14(a)). The original program never meets it.
+OverDrive’s implementation cuts a full call to 167 ms and a
+history update to 110 ms, so at 200 ms processing every frame
+reaches 64–67% of coverage. At 150 ms, a full call no longer
+fits in the period, but the history update still does: processing
+10
+
+
+--- PAGE 11 ---
+SafeAuto run
+OverDrive
+Greedy
+SMAC
+Initial
+1074
+1740
+1657
+Cold start 1
+1057
+1696
+1700
+Cold start 2
+1136
+—
+1604
+Table 4: Request latency (ms) of each method’s final program
+after 200 queries, median of three independent timing blocks.
+Greedy stopped after 152 queries in cold start 2.
+0
+2
+4
+6
+8
+10
+Cumulative search execution (hours)
+1000
+1300
+1600
+1900
+2200
+Best dev. latency (ms)
+OverDrive profiles
+Default retry limit
+1088 ms
+OverDrive
+Revisiting greedy
+SMAC (default)
+Random
+Figure 15: OverDrive finds a 1088 ms SafeAuto program in
+9.2 hours, counting its profiling (shaded); no baseline finds
+programs better than 1690 ms.
+every frame leads to coverage of only 2–3%, and dropping
+stale frames reaches 37–40% but changes the trajectories.
+OverDrive updates history on every frame and generates when
+it catches up, reaching 55–63% with trajectories, and leaves
+memory unchanged. At 100 ms, even the update exceeds the
+period, and no history-preserving plan keeps up.
+Changing the age budget. We serve Alpamayo at 5 Hz,
+where processing every frame meets either budget at most 1%
+of the time (Fig. 14(b)). The best plan changes with the budget.
+At 400 ms it generates on every second frame, 11-13 points
+above frame dropping, and reproduces all 90 full-history tra-
+jectories. At 500 ms it switches to ingestion-first, 15-24
+points above frame dropping, with trajectory change within
+2.03 cm. OverDrive’s planner indeed picks these plans, con-
+firming the effectiveness of its selection strategy.
+7.4
+Q4: Does OverDrive find faster programs
+with less search?
+Take SafeAuto as an example. Under the same query cap,
+OverDrive finds programs 29–38% faster than the best base-
+line in all three runs (Table 4). SafeAuto declares 5.69×1018
+configurations. Each method starts from the original program
+and may use at most 200 queries and 14 hours, measuring
+every candidate on the same 32 development inputs. Greedy,
+SMAC and random search explore the full declaration with-
+out OverDrive’s rules or profiles. Failed queries count against
+each method’s cap, and so does OverDrive’s profiling.
+Where the lead comes from. OverDrive first spends 4.1
+0
+100
+200
+300
+400
+500
+Measurement time at the new period (s)
+0
+1
+2
+3
+Searches at target
+OverDrive (profile transfer)
+SMAC
+Revisiting greedy
+OverDrive (joint controller)
+Figure 16: Time to the first working plan at the new frame
+rate, including failed queries.
+hours changing one layer at a time and recording which inputs
+each change affects (Fig. 15). Right after profiling, its first
+joint proposal already drops to 1192 ms, below anything the
+baselines find in their entire search. By 9.2 hours, OverDrive’s
+best candidate reaches 1088 ms, while greedy search’s best
+after 10.1 hours is 1690 ms. SMAC stops after 49 queries
+at about 2 hours by default, when its selector can no longer
+propose an untried configuration.
+The speedup persists on unseen inputs. On 107 inputs
+the search never saw, OverDrive’s programs stay within the
+user’s fidelity budget: at 2.5% and 5%, the qualifier delivers
+1136 and 1057 ms, against SMAC’s 1604 ms.
+Reusing measurements. When the frame rate changes, the
+serving plan must be chosen again. We test this on Alpamayo,
+and change its camera stream from one frame every 200 ms to
+300 ms. Each method searches three times, and every measure-
+ment at the new rate counts, including failed queries (Fig. 16).
+OverDrive reuses measurements from the old rate to predict
+which plan works best at the new one; the baselines instead
+restart their search from the best old plan. OverDrive finds a
+working plan after a median of 93 s of measurement, against
+182 s for SMAC and 361 s for greedy.
+7.5
+Q5: What overhead does OverDrive add?
+Offline search. Each query builds, warms up and checks
+one candidate, however large the space; a larger space needs
+more queries. We time each search from its first query to
+the end of its confirmation run, including startup, warm-up
+and failed queries, and run every search at least twice. On
+small sets of candidates, OverDrive optimizes each of the five
+programs in under 19 minutes, including a final confirmation
+run (Fig. 17). As shown in §7.4, searching SafeAuto’s full
+space of 5.69×1018 configurations takes 9.2 hours.
+Online dispatch. At runtime, OverDrive schedules frame
+processing to keep the vehicle’s latest trajectory fresh. To
+measure what this scheduling costs, we run the same im-
+plementation on the same stream twice, once serially and
+once under OverDrive’s runtime, and compare how long each
+model call waits after its input is ready and the worker is free.
+OverDrive adds 11–417 µs per frame, a negligible fraction of
+11
+
+
+--- PAGE 12 ---
+0
+10
+20
+Search + confirm (min)
+SafeAuto
+MindDrive
+Impromptu
+Alpamayo
+SimLingo
+4.2
+17.8
+15.2
+9.1
+1.2
+Offline search
+0
+200
+400
+Added delay (µs/frame)
+—
+111
+11
+417
+58
+Online dispatch
+Offline:   ● Configuration search     ■ Replan at new frame rate
+Figure 17: Offline search time on small configuration sets, and
+the delay OverDrive’s scheduling adds per frame before the
+model call. Points show medians and lines span the observed
+range. A dash (—) indicates no separate timing.
+the frame period in every stream. We omit SafeAuto because
+it takes video clips rather than live frames.
+8
+Related Work
+Inference engines and program-level serving. Language-
+model serving has developed two kinds of optimizations. The
+first makes each model call faster: managing and compressing
+the KV cache [40], decoding several tokens per step by spec-
+ulation [19], quantizing weights [29], optimizing kernels with
+compilers [28] and persistent kernels [5,35], and co-designing
+models with edge hardware [33]. The second exploits con-
+current requests in large-scale serving: batching [38], sepa-
+rating prefill and decode [21],scheduling against per-request
+SLOs [10], scaling instances under bursts [36], and reusing
+work across requests [39]. Engines such as vLLM [15],
+SGLang [42] and TensorRT-LLM [26] combine both. A cam-
+era stream served at batch size one gives the second kind little
+to act on. The first kind applies, and OverDrive uses it as tools,
+deciding which combination fits each program and checking
+the result against the original.
+Some systems serve applications that call a language model
+several times, such as agents and retrieval pipelines. Instead of
+treating each call as an independent request, they track which
+calls belong to one application and how the calls depend on
+each other. Parrot schedules a call together with the calls
+that consume its output [20], Teola overlaps the steps of an
+application’s pipeline, such as retrieval and generation [32].
+OverDrive likewise optimizes the whole program but also
+tracks state across frames.
+Systems support for autonomous driving. Work on mak-
+ing driving software respond in time takes two routes. One
+speeds up a model itself. FlashDrive hand-optimizes one driv-
+ing model, Nvidia Alpamayo, using various techniques [18].
+FastV drops image tokens that later layers barely use [3].
+OverDrive starts from such implementations and applies rules
+that hold across driving programs; changes such as FastV’s
+could serve as its tools. The other route meets timing require-
+ments at run time. D3 trades off accuracy and latency: each
+module of a driving stack (e.g. detection, tracking and predic-
+tion) is assigned a deadline based on the current scene, and
+each module picks the most accurate computation that meets
+it [11]. Prophet makes the timing of a perception pipeline
+predictable [23]. These systems schedule separate modules
+or models. OverDrive works inside one end-to-end model: it
+decides which of the model’s stages each frame must run and
+keeps the answers unchanged.
+Continuous context and video analytics. A driving pro-
+gram consumes a continuous camera stream. Streaming video
+models face the problem of a context that keeps growing
+while questions arrive. ReKV stores the KV cache of past
+frames and retrieves the relevant part for each question [7].
+CrossInfer keeps one continuously updated multi-modal con-
+text, branches each answer from it, and runs the answer on
+whichever engine of an edge SoC should finish first [16].
+OverDrive shares this separation of updating context from
+answering. Video analytics systems keep up with live video
+by lowering quality or dropping frames, accepting less accu-
+rate results. Chameleon adapts resolution and frame rate to
+the content [13], and Reducto filters out frames whose results
+would not change [17]. A driving model with history cannot
+drop a frame without changing later answers, so OverDrive
+computes fewer trajectories but keeps every history update.
+Search and AI-generated optimization. General-purpose
+tuners treat a program as a black box over knobs: SMAC fits
+a model to past measurements to propose the next configu-
+ration, with conditions and forbidden combinations declared
+by the user [22]. OverDrive searches the same kind of space,
+but uses the program’s description to boost search efficiency.
+LLM-based optimization generates code and refines it by mea-
+surement: ADRS evolves systems algorithms this way [4],
+and KernelBench measures how well models write GPU ker-
+nels [27]. OverDrive’s Agent applies this loop to a whole
+driving program’s source.
+9
+Conclusion
+Driving programs built on VLMs must keep pace with a con-
+tinuous camera stream, and optimizations written for one
+program rarely carry over to another. OverDrive describes
+each program in one language and derives from the descrip-
+tion which work can be reused or removed, which changes to
+search, and which state updates every frame must still perform.
+Offline, it delivers the fastest implementation that meets the fi-
+delity budget; online, it defers trajectory generation when the
+program falls behind, without changing its history. OverDrive
+cuts single-frame time by 1.5–1.9× on four driving programs,
+and is a further 1.20× faster than an expert implementation.
+Its search finds an implementation 1.41× faster than the best
+found by SMAC, a standard autotuner. When a model can-
+not keep up with its camera, OverDrive raises the fraction of
+time the vehicle holds a fresh trajectory from at most 3% to
+49–63%, with trajectories nearly identical to full processing.
+12
+
+
+--- PAGE 13 ---
+References
+[1] Jason Ansel et al. PyTorch 2: Faster machine learning
+through dynamic Python bytecode transformation and
+graph compilation. In Proceedings of the 29th ACM
+International Conference on Architectural Support for
+Programming Languages and Operating Systems (ASP-
+LOS), 2024.
+[2] Anthony Brohan et al. RT-2: Vision-language-action
+models transfer web knowledge to robotic control. In
+Conference on Robot Learning (CoRL), volume 229 of
+Proceedings of Machine Learning Research, 2023.
+[3] Liang Chen, Haozhe Zhao, Tianyu Liu, Shuai Bai, Jun-
+yang Lin, Chang Zhou, and Baobao Chang. An image is
+worth 1/2 tokens after layer 2: Plug-and-play inference
+acceleration for large vision-language models. In Euro-
+pean Conference on Computer Vision (ECCV), 2024.
+[4] Audrey Cheng, Shu Liu, Melissa Pan, Zhifei Li, Bowen
+Wang, Alex Krentsel, Tian Xia, Mert Cemri, Jongseok
+Park, Shuo Yang, Jeff Chen, Lakshya Agrawal, Aditya
+Desai, Jiarong Xing, Koushik Sen, Matei Zaharia, and
+Ion Stoica. Barbarians at the gate: How AI is upending
+systems research. arXiv:2510.06189, 2025.
+[5] Xinhao Cheng, Zhihao Zhang, Yu Zhou, Jianan Ji,
+Jinchen Jiang, Zepeng Zhao, Ziruo Xiao, et al. MPK:
+A compiler and runtime for mega-kernelizing tensor
+programs. In 20th USENIX Symposium on Operating
+Systems Design and Implementation (OSDI 26), 2026.
+[6] Haohan Chi, Huan-ang Gao, Ziming Liu, Jianing Liu,
+Chenyu Liu, Jinwei Li, Kaisen Yang, Yangcheng Yu,
+Zeda Wang, Wenyi Li, Leichen Wang, Xingtao Hu, Hao
+Sun, Hang Zhao, and Hao Zhao.
+Impromptu VLA:
+Open weights and open data for driving vision-language-
+action models. In Advances in Neural Information Pro-
+cessing Systems, volume 38, 2025. Datasets and Bench-
+marks Track.
+[7] Shangzhe Di, Zhelun Yu, Guanghao Zhang, Haoyuan
+Li, Tao Zhong, Hao Cheng, Bolin Li, Wanggui He,
+Fangxun Shu, and Hao Jiang. Streaming video question-
+answering with in-context video KV-cache retrieval. In
+International Conference on Learning Representations
+(ICLR), 2025.
+[8] Alexey Dosovitskiy, German Ros, Felipe Codevilla, An-
+tonio Lopez, and Vladlen Koltun. CARLA: An open
+urban driving simulator. In Proceedings of the 1st An-
+nual Conference on Robot Learning, volume 78 of Pro-
+ceedings of Machine Learning Research, pages 1–16.
+PMLR, 2017.
+[9] Haoyu Fu, Diankun Zhang, Zongchuang Zhao, Jianfeng
+Cui, Hongwei Xie, Bing Wang, Guang Chen, Dingkang
+Liang, and Xiang Bai. MindDrive: A vision-language-
+action model for autonomous driving via online rein-
+forcement learning. In Proceedings of the European
+Conference on Computer Vision, 2026. To appear.
+[10] Kanishk Goel, Jayashree
+Mohan, Nipun
+Kwatra,
+Ravi Shreyas Anupindi, and Ramachandran Ramjee.
+QoServe: Breaking the silos of LLM inference serv-
+ing.
+In Proceedings of the 31st ACM International
+Conference on Architectural Support for Programming
+Languages and Operating Systems (ASPLOS), 2026.
+[11] Ionel Gog, Sukrit Kalra, Peter Schafhalter, Joseph E.
+Gonzalez, and Ion Stoica. D3: A dynamic deadline-
+driven approach for building autonomous vehicles. In
+Proceedings of the Seventeenth European Conference
+on Computer Systems (EuroSys), pages 453–471, 2022.
+[12] Jyh-Jing Hwang et al. EMMA: End-to-end multimodal
+model for autonomous driving. Transactions on Ma-
+chine Learning Research, 2025.
+[13] Junchen Jiang, Ganesh Ananthanarayanan, Peter Bodik,
+Siddhartha Sen, and Ion Stoica. Chameleon: Scalable
+adaptation of video analytics.
+In ACM SIGCOMM,
+pages 253–266, 2018.
+[14] Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti,
+et al.
+OpenVLA: An open-source vision-language-
+action model. In Conference on Robot Learning (CoRL),
+volume 270 of Proceedings of Machine Learning Re-
+search, 2024.
+[15] Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying
+Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E. Gonza-
+lez, Hao Zhang, and Ion Stoica. Efficient memory man-
+agement for large language model serving with Page-
+dAttention. In Proceedings of the 29th Symposium on
+Operating Systems Principles, pages 611–626. ACM,
+2023.
+[16] Yilong Li, Chengpo Yan, Yijing Zeng, Hanlei Wu,
+Mingjun Song, and Suman Banerjee. Shared context,
+separate engines: Stateful streaming inference for multi-
+modal LLMs on edge SoCs. arXiv:2610.35309, 2026.
+Version 3.
+[17] Yuanqi Li, Arthi Padmanabhan, Pengzhan Zhao, Yufei
+Wang, Guoqing Harry Xu, and Ravi Netravali.
+Re-
+ducto: On-camera filtering for resource-efficient real-
+time video analytics. In ACM SIGCOMM, 2020.
+[18] Zekai Li, Yihao Liang, Hongfei Zhang, Jian Chen, Yesh-
+eng Liang, and Zhijian Liu. FlashDrive: Flash vision-
+language-action inference for autonomous driving. In
+Conference on Robot Learning, 2026.
+13
+
+
+--- PAGE 14 ---
+[19] Zikun Li, Zhuofu Chen, Remi Delacourt, Gabriele
+Oliaro, Zeyu Wang, Qinghan Chen, Shuhuai Lin, April
+Yang, Zhihao Zhang, Zhuoming Chen, Yi-Hsiang Lai,
+Xinhao Cheng, Xupeng Miao, and Zhihao Jia. AdaServe:
+Accelerating multi-SLO LLM serving with SLO-
+customized speculative decoding. In Proceedings of
+the 21st European Conference on Computer Systems
+(EuroSys), 2026.
+[20] Chaofan Lin, Zhenhua Han, Chengruidong Zhang,
+Yuqing Yang, Fan Yang, Chen Chen, and Lili Qiu. Par-
+rot: Efficient serving of LLM-based applications with
+semantic variable. In 18th USENIX Symposium on Op-
+erating Systems Design and Implementation (OSDI),
+2024.
+[21] Zejia Lin, Hongxin Xu, Guanyi Chen, Zhiguang Chen,
+Yutong Lu, and Xianwei Zhang.
+Bullet: Boosting
+GPU utilization for LLM serving via dynamic spatial-
+temporal orchestration. In Proceedings of the 31st ACM
+International Conference on Architectural Support for
+Programming Languages and Operating Systems (ASP-
+LOS), 2026.
+[22] Marius Lindauer, Katharina Eggensperger, Matthias
+Feurer, André Biedenkapp, Difan Deng, Carolin Ben-
+jamins, Tim Ruhkopf, René Sass, and Frank Hutter.
+SMAC3: A versatile bayesian optimization package
+for hyperparameter optimization. Journal of Machine
+Learning Research, 23(54):1–9, 2022.
+[23] Liangkai Liu, Zheng Dong, Yanzhi Wang, and Weisong
+Shi. Prophet: Realizing a predictable real-time percep-
+tion pipeline for autonomous vehicles. In IEEE Real-
+Time Systems Symposium (RTSS), pages 305–317, 2022.
+[24] R. M. Loynes.
+The stability of a queue with non-
+independent inter-arrival and service times. Mathemati-
+cal Proceedings of the Cambridge Philosophical Society,
+58(3):497–520, 1962.
+[25] NVIDIA. Alpamayo-R1: Bridging reasoning and action
+prediction for generalizable autonomous driving in the
+long tail. arXiv:2511.00088, 2025.
+[26] NVIDIA.
+TensorRT-LLM.
+https://github.com/
+NVIDIA/TensorRT-LLM, 2026. Version 1.2.1.
+[27] Anne Ouyang, Simon Guo, Simran Arora, Alex L Zhang,
+William Hu, Christopher Re, and Azalia Mirhoseini. Ker-
+nelBench: Can LLMs write efficient GPU kernels? In
+ICML, volume 267 of PMLR, pages 47356–47415, 2025.
+[28] Jaehyeong Park, Youngchan Kim, Haechan An, Gieun
+Jeong, Jeehoon Kang, and Dongsu Han. Trinity: Three-
+dimensional tensor program optimization via tile-level
+equality saturation. In Proceedings of the 31st ACM
+International Conference on Architectural Support for
+Programming Languages and Operating Systems (ASP-
+LOS), 2026.
+[29] Yeonhong Park, Jake Hyun, Hojoon Kim, and Jae W.
+Lee. DecDEC: A systems approach to advancing low-
+bit LLM quantization. In 19th USENIX Symposium on
+Operating Systems Design and Implementation (OSDI
+25), pages 803–819, 2025.
+[30] Katrin Renz, Long Chen, Elahe Arani, and Oleg
+Sinavski.
+SimLingo: Vision-only closed-loop au-
+tonomous driving with language-action alignment. In
+Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 11993–12003,
+June 2025.
+[31] Chonghao Sima, Katrin Renz, Kashyap Chitta, et al.
+DriveLM: Driving with graph visual question answering.
+In European Conference on Computer Vision (ECCV),
+2024.
+[32] Xin Tan, Yimin Jiang, Yitao Yang, and Hong Xu. Teola:
+Towards end-to-end optimization of LLM-based appli-
+cations. In Proceedings of the 30th ACM International
+Conference on Architectural Support for Programming
+Languages and Operating Systems (ASPLOS), 2025.
+[33] Chunlin Tian, Xinpeng Qin, Kahou Tam, Li Li, Zijian
+Wang, Yuanzhe Zhao, Minglei Zhang, and Chengzhong
+Xu. CLONE: Customizing LLMs for efficient latency-
+aware inference at the edge. In 2025 USENIX Annual
+Technical Conference (USENIX ATC 25), 2025.
+[34] Xiaoyu Tian, Junru Gu, Bailin Li, et al. DriveVLM: The
+convergence of autonomous driving and large vision-
+language models. In Conference on Robot Learning
+(CoRL), volume 270 of Proceedings of Machine Learn-
+ing Research, 2024.
+[35] Tile AI.
+TileRT: Tile-based runtime for ultra-
+low-latency LLM inference. https://github.com/
+tile-ai/TileRT, 2026. Accessed November 5, 2026.
+[36] Yuxing Xiang, Xue Li, Kun Qian, Yufan Yang, Diwen
+Zhu, Wenyuan Yu, Ennan Zhai, Xuanzhe Liu, Xin Jin,
+and Jingren Zhou. Aegaeon: Effective GPU pooling
+for concurrent LLM serving on the market. In Proceed-
+ings of the ACM SIGOPS 31st Symposium on Operating
+Systems Principles (SOSP), 2025.
+[37] Roy D. Yates, Yin Sun, D. Richard Brown, Sanjit K.
+Kaul, Eytan Modiano, and Sennur Ulukus. Age of infor-
+mation: An introduction and survey. IEEE Journal on
+Selected Areas in Communications, 39(5):1183–1210,
+2021.
+14
+
+
+--- PAGE 15 ---
+[38] Gyeong-In Yu, Joo Seong Jeong, Geon-Woo Kim, Soo-
+jeong Kim, and Byung-Gon Chun. Orca: A distributed
+serving system for Transformer-Based generative mod-
+els. In 16th USENIX Symposium on Operating Systems
+Design and Implementation, pages 521–538. USENIX
+Association, July 2022.
+[39] Yifan Yu, Yu Gan, Nikhil Sarda, Lillian Tsai, Jiaming
+Shen, Yanqi Zhou, Arvind Krishnamurthy, Fan Lai,
+Henry M. Levy, and David E. Culler. IC-Cache: Ef-
+ficient large language model serving via in-context
+caching. In Proceedings of the ACM SIGOPS 31st Sym-
+posium on Operating Systems Principles (SOSP), 2025.
+[40] Chen Zhang, Kuntai Du, Shu Liu, Woosuk Kwon, Xi-
+angxi Mo, Yufeng Wang, Xiaoxuan Liu, Kaichao You,
+Zhuohan Li, Mingsheng Long, Jidong Zhai, Joseph Gon-
+zalez, and Ion Stoica. Jenga: Effective memory manage-
+ment for serving LLM with heterogeneity. In Proceed-
+ings of the ACM SIGOPS 31st Symposium on Operating
+Systems Principles (SOSP), pages 446–461, 2025.
+[41] Jiawei Zhang, Xuan Yang, Taiqi Wang, Yu Yao, Alek-
+sandr Petiushko, and Bo Li.
+SafeAuto: Knowledge-
+enhanced safe autonomous driving with multimodal
+foundation models. In Proceedings of the 42nd Inter-
+national Conference on Machine Learning, volume 267
+of Proceedings of Machine Learning Research, pages
+76497–76517. PMLR, 2025.
+[42] Lianmin Zheng, Liangsheng Yin, Zhiqiang Xie, Chuyue
+Sun, Jeff Huang, Cody Hao Yu, Shiyi Cao, Christos
+Kozyrakis, Ion Stoica, Joseph E. Gonzalez, Clark Bar-
+rett, and Ying Sheng.
+SGLang: Efficient execution
+of structured language model programs. In Advances
+in Neural Information Processing Systems, volume 37,
+2024.
+15
+
+
+--- PAGE 16 ---
+A
+Why the stage rewrites preserve the pro-
+gram
+Model.
+A frame supplies the same ordered input to the
+original and the transformed program. A stage reads input
+values, intermediate values and named state, then produces
+values, writes state and may perform outside effects. A state
+may persist across frames. The set Fut contains the canonical
+states that a later frame reads. A program’s history after a
+frame is the contents of these states. Two names for the same
+storage denote one state. Scopes have distinct instances: two
+requests create two instances even when they happen to have
+identical inputs.
+The adapter description is faithful when it accounts for
+the dependencies, mutable aliases, external effects and reset
+behavior used by the rules. A stage is pure when it writes no
+state and its complete list of external effects is empty. The
+proof fixes the build and numerical execution: equal declared
+inputs and state give equal results. This includes random
+generators, positions, cache cursors and metadata whenever
+they influence a later read. An independently reset per-target
+generator starts from the same state on a given target in both
+executions.
+History invariance (Theorem 1).
+Let K be the stages
+marked KEEP. Every stage outside K must satisfy OPTIONAL,
+and no stage in K may read a state that a stage outside K writes.
+For any input sequence and any set Γ of selected frames, exe-
+cuting K in input order on every frame, and the optional work
+on frames in Γ, gives the same history after every frame as
+full processing. The observed outputs on every frame in Γ are
+equal.
+Proof.
+Compare two runs that start from the same state,
+one full and one split. The rules ensure three facts. First,
+every stage writing Fut is kept. Second, KEEP-UP retains the
+producers of the values that kept stages read. Third, optional
+stages are pure or confine their writes to scratch and generators
+reset for each target, with no outside effects. The conflict
+premise applies after resolving aliases.
+Induct on the frames. At entry to the first frame both runs
+agree on Fut and on every state read by a kept stage. Suppose
+this holds on entry to frame t. Traverse the kept stages in
+their original dependency order. Each reads the same frame
+inputs and the same intermediate values, since their producers
+are kept and have already run. Each reads the same state: the
+entry values agree, prior kept writes agree, and optional work
+cannot write a state that it reads. Thus the stage produces the
+same values and performs the same writes in both runs. Every
+writer of Fut was in this traversal. History therefore agrees
+after the frame, as do the states that kept stages will read next.
+This proves the induction step even when all optional work is
+skipped.
+On a frame t ∈Γ, traverse all stages in the original order.
+Optional computations read the same frame inputs, kept-stage
+results and live history. Scratch starts from the common target
+reset; earlier optional writes on this target agree by induction
+in stage order. Hence each observed output agrees. Skipping
+optional work on an earlier frame cannot affect this argument.
+□
+Example.
+An update that encodes a camera frame, appends
+its features to KV memory and advances the valid length must
+execute even on a frame with no published trajectory. A tem-
+porary generator reset for each selected target can belong to
+optional work. A shared generator whose state the next update
+reads cannot. The theorem concerns values on corresponding
+frames; the timestamps at which a result becomes available
+are measured in Q3.
+Lemma (Stability within a scope).
+If Stable(v,σ) is de-
+rived, v is constant throughout each instance of σ.
+Proof.
+Induct on the derivation. An input bound in an en-
+closing scope keeps its value for the instance. A snapshot
+constructed once in an enclosing scope is read-only thereafter,
+even if its producer used randomness when constructing it.
+For the remaining rule, a pure producer reads only values
+already proven stable. Re-executing it returns the same value.
+Mutable state cannot independently satisfy a stability premise.
+□
+Theorem 2 (Reuse) If Reuse(s,σ) is derived, returning the
+outputs of the first call of s for later calls within the same
+instance of σ preserves all observable outputs and state.
+Proof.
+The rule requires a pure stage with every read stable
+in σ. The lemma gives identical operands, hence identical
+outputs. Skipping a repeated call removes no write or outside
+effect. Every consumer therefore receives exactly what the
+original call supplied. Invalidate the stored value at the scope
+boundary or on a change of build. □
+Theorem 3 (Delete) If Delete(s) is derived, removing s pre-
+serves every observed output and state.
+Proof.
+The rule requires purity, no observed output of s,
+and no live consumer of any output of s. Removing the stage
+therefore changes neither state nor the inputs of any remaining
+stage. Induction over the remaining stages gives the same
+observations. □
+Numerical candidates.
+Changing layer precision or arith-
+metic creates a new candidate whose behavior must be mea-
+sured. For a fixed finite population of N inputs, a full census
+gives its exact deviation fraction. For a uniform sample of n
+16
+
+
+--- PAGE 17 ---
+inputs without replacement, the number of events has a hyper-
+geometric distribution conditional on the unknown total event
+count. Invert its lower tail for a one-sided upper confidence
+limit on that total. For k frozen candidates use failure proba-
+bility δ/k per candidate. By the union bound all k upper limits
+hold together with probability at least 1−δ, so selecting the
+fastest admitted candidate retains the bound. The population,
+event definition and shortlist must be fixed before inspecting
+these data. The 107-clip census in Q4 uses the first, exact
+procedure.
+17

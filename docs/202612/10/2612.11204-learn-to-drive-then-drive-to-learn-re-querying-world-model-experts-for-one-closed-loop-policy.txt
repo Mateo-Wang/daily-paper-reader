@@ -1,0 +1,1176 @@
+
+--- PAGE 1 ---
+Learn to Drive, Then Drive to Learn: Re-Querying World-Model Experts for One
+Closed-Loop Policy
+Yuhang Zhang1, Shiyu Fang1, Chengkai Xu1, Yiming Cui1, Jiaqi Liu2, Peng Hang1, Jian Sun1∗
+1College of Transportation, Tongji University
+2Department of Computer Science, UNC Chapel Hill
+{zhangyvhang, sunjian}@tongji.edu.cn
+Abstract
+Learning-based driving policies are commonly trained offline
+on expert demonstrations. Yet in closed-loop deployment,
+small action errors at each step will accumulate and eventually
+lead to states outside the expert data distribution. As such of-
+fline demonstrations cannot provide the policy with corrective
+labels in learner-induced states, a direct remedy is training the
+final policy online. However, training under sparse, delayed
+feedback and distinct reward structures is costly in practice.
+We therefore separate exploration from deployment, propos-
+ing Wander, a train-distill-adapt framework. Wander trains
+interactive scenario experts with world-model reinforcement
+learning, distills their soft action distributions into a unified
+Transformer-MoE policy that acts from bounded observation
+histories, and adapts it through On-Policy Distillation (OPD)
+by relabeling student-induced closed-loop trajectories with
+fresh expert action distributions. Across all three stages, Wan-
+der encodes the traffic prior that static road context conditions
+dynamic agent behavior. This factorization structures expert
+imagination, guides the unified student’s MoE routing, and
+assists the student’s further adaptation. On five interactive
+CARLA tasks, offline distillation achieves 76.8% mean suc-
+cess; OPD raises this to 90.4%, whereas continued offline
+distillation under matched updates drops to 68.5%.
+Code — https://github.com/ZyhNoPanic/Wander
+Introduction
+Most learning-based driving policies are trained open loop
+on fixed expert trajectories and imitate the expert action at
+corresponding states (Hu et al. 2023; Chitta et al. 2023; Sun
+et al. 2025; Zhang et al. 2025). Deployment, however, is
+closed loop: small imitation errors accumulate and gradually
+lead the vehicle into states beyond the expert-visited ones,
+causing the completely wrong decision at some point (Ross,
+Gordon, and Bagnell 2011). A direct alternative is to train
+the eventual deployment policy online on its own state distri-
+bution, but sparse, delayed rewards in driving tasks make this
+long-horizon exploration costly (Chen et al. 2024). The chal-
+lenge is therefore to go beyond the limited action samples in
+an offline corpus without making the final policy itself bear
+the full cost of online exploration.
+∗Corresponding author.
+One straightforward response is to collect more expert
+trajectories to broaden coverage, but its essence remains un-
+changed: a fixed collection of actions at recorded states can-
+not provide corrective targets after a learner deviates. What
+is missing is not volume but access to the expert itself. A
+deviating learner needs supervision along two axes: how the
+expert ranks the alternatives it did not take (soft action dis-
+tributions) (Rusu et al. 2016), and what it would do at states
+no dataset contains. Both require an interactive teacher pol-
+icy rather than a larger corpus. Training such teachers with
+ordinary online RL remains costly, whereas world-model
+RL learns latent dynamics from collected experience and
+improves policies in imagined rollouts (Hafner et al. 2019,
+2020, 2025), making the required teachers more efficient to
+obtain.
+World-model teachers make interactive supervision attain-
+able, but they are not suited for final control: each teacher
+maintains a recurrent latent state that must be advanced with
+its executed actions, and they are usually trained separately
+because driving scenarios include different interaction and
+reward regimes; although a single multi-scenario RL policy
+is possible (Li et al. 2024), shared dense parameters can suf-
+fer task interference (Yu et al. 2020). The resulting teachers
+are therefore both stateful and scenario-specific, whereas a
+final controller must act across scenarios from observation
+histories alone. Moreover, any transfer based only on pre-
+collected teacher trajectories remains offline: even the ac-
+tion preferences are available only on teacher-visited states,
+leaving no corrective supervision after the learner induces
+a deviation. The remaining challenge is to turn efficient but
+specialized teachers into one policy while retaining supervi-
+sion on that policy’s own closed-loop state distribution.
+To bridge this supervision gap, we propose Wander, a train-
+distill-adapt framework that assigns complementary roles to
+teachers and the final controller. Figure 1 illustrates this loop.
+World-model RL first trains scenario experts into reliable
+closed-loop policies and provides queryable action distribu-
+tions. Their behaviors are then distilled into a single Trans-
+former mixture-of-experts (MoE) student that acts across
+scenarios from bounded observation histories, without main-
+taining teacher world-model states. Finally, On-Policy Distil-
+lation (OPD) continues distillation on expert-labeled student
+trajectories: we advance the corresponding expert’s recurrent
+state with the student’s executed actions and query it for a
+arXiv:2612.11204v1  [cs.RO]  7 Dec 2026
+
+
+--- PAGE 2 ---
+Expert-Student
+Alignment
+Expert
+Policy
+Student
+Policy
+(a) Expert
+Data Generation
+(b) Student Imitation
+Probability 
+Imitating
+(c) Per-Step
+Supervision
+Student Closed-Loop Rollout
+Decision At Student-Traj Prefix
+Argmax Only
+Figure 1: Expert-student relationship in Wander. World-
+model experts supervise a unified student through soft ac-
+tion distributions, then return during OPD to relabel states
+induced by the student’s closed-loop driving.
+fresh action distribution, aligning supervision with the state
+distribution the student itself induces.
+Beyond the role decomposition above, Wander also en-
+codes a shared structural prior: in driving task environments,
+road geometry and route context describe the environment
+in which surrounding traffic participants (agents) move: traf-
+fic does not change the road or route, whereas agent motion
+depends on both of them and on other agents. A single joint
+representation would have to infer this directional relation
+from data, as prior structured world models do (Fu et al.
+2021; Wang et al. 2022; Pan et al. 2022). We instead split the
+representation into road and agent branches and impose this
+road-to-agent prior directly throughout the Wander pipeline.
+It conditions expert dynamics on road context to improve
+early world-model learning in the simulator-intensive stage,
+supplies a routing signal for the unified student’s MoE ca-
+pacity, and keeps the student’s road branch fixed during OPD
+so updates focus on interaction-driven deviations.
+Our contributions are as follows:
+• Distilling recurrent scenario experts into one student.
+We distill the soft action distributions of multiple re-
+current world-model experts into one Transformer-MoE
+policy that drives from a bounded observation window,
+carrying no world-model state and requiring no scenario
+identity at inference.
+• On-policy distillation with state-tracked relabeling.
+The same experts are brought back to correct the student
+on the states its own driving induces, precisely where
+offline supervision vanishes; we advance their recurrent
+states with the student’s executed actions and preserve
+their preferences over other viable actions through soft
+distribution labels.
+• A road-to-agent prior shared by all three stages. Road
+context is exogenous to, and unidirectionally conditions,
+surrounding traffic. Specifying this asymmetry instead of
+learning it improves early expert learning in the simulator-
+intensive stage, routes the unified student’s MoE capacity,
+and focuses OPD on the agent branch, where closed-loop
+deviations concentrate.
+STAGE 1 Training
+x n
+RL-ENV
+Per-task 
+Expert policies
+Per-task 
+Expert policies
+RL-ENV
+RL-ENV
+Offline
+Student
+Distillation
+STAGE 2
+x n
+Per-task 
+Expert policies
+Per-task 
+Expert policies
+Per-task 
+Expert policies
+x k rounds iteration
+Per-task 
+Expert policies
+Transformer-MoE
+Student
+Expert Rollouts
+Student Rollouts
+Road Branch / Agent Encoder / MoE Gate Frozen
+Closed-Loop Driving
+Adaptation
+STAGE 3
+Student
+k-th
+On-Policy Data
+World Model
+Expert
+Figure 2: Overview of Wander’s train-distill-adapt frame-
+work: world-model experts are trained per task, distilled into
+one Transformer-MoE student, and then reused to relabel the
+student’s own closed-loop rollouts.
+On five interactive CARLA tasks, offline distillation
+reaches 76.8% mean success and falls to 68.5% under fur-
+ther training on the same expert replay, whereas re-querying
+the experts on states the student itself induces reaches 90.4%
+(experts: 97.9%).
+Related Works
+Learning-Based
+Autonomous
+Driving.
+Research
+on
+learning-based autonomous driving covers both training
+strategies (Chen et al. 2024; Xu et al. 2026a,b) and driv-
+ing capability evaluation (Xu et al. 2026c). Planning systems
+such as UniAD (Hu et al. 2023), TransFuser (Chitta et al.
+2023), SparseDrive (Sun et al. 2025), and BridgeAD (Zhang
+et al. 2025) learn from offline supervision but remain tied to
+expert-visited states, whereas online RL can learn recovery
+from policy-induced rollouts at a high simulator cost. World-
+model RL, including PlaNet (Hafner et al. 2019), Dreamer
+(Hafner et al. 2020), and DreamerV3 (Hafner et al. 2025), im-
+proves sample efficiency by learning a recurrent state-space
+model (RSSM) and optimizing policies in latent imagination.
+In driving, CarDreamer (Gao et al. 2025) provides a CARLA
+world-model platform, Think2Drive (Li et al. 2024) applies
+latent world-model RL in different challenging scenarios,
+and MILE jointly learns a world model and policy from of-
+fline demonstrations (Hu et al. 2022). Prior structured world
+models also separate latent variation by task relevance, con-
+trollability, or nuisance status (Fu et al. 2021; Wang et al.
+2022; Pan et al. 2022). Rather than directly deploying a
+world-model policy, Wander employs scenario-specific re-
+current experts as behavior sources, distribution teachers,
+and on-policy relabelers while transferring their behavior to
+a task-agnostic student. In addition, Wander specifies a traffic
+prior based road-to-agent factorization and encodes it across
+three stages.
+Policy Distillation and Adaptation.
+Learning by Cheating
+(LBC) (Chen et al. 2020) and Roach (Zhang et al. 2021) distill
+
+
+--- PAGE 3 ---
+hr1
+ha1
+…
+…
+Enca
+Encr
+Dec
+zr1
+za1
+a1
+Enca
+Dec
+Road Embed
+zr2
+za2
+a2
+…
+…
+xr1
+xa1
+x’1
+xr2
+xa2
+x’2
+Encr
+Road Embed
+Action
+Action
+hr2
+ha2
+Observation
+Observation
+Figure 3: Structured road-to-agent world model. Separate
+encoders serve the road and agent branches, and at every
+step the road state supplies a context embedding to the agent
+transition.
+supervision from a privileged teacher or BEV RL coach into
+sensor-based driving policies; although their student phases
+also query the teacher/coach on student-induced states during
+on-policy training, they primarily target privileged-to-sensor
+modality transfer with a single non-recurrent teacher/coach
+that can be queried directly from the current privileged state.
+More broadly, multi-teacher policy distillation (Rusu et al.
+2016; Parisotto, Ba, and Salakhutdinov 2016; Teh et al. 2017;
+Li et al. 2023, 2026) aggregates specialized behaviors into
+one policy, and MoE backbones (Shazeer et al. 2017) add
+conditioned capacity for behaviors that conflict across sce-
+narios. At the privileged-BEV decision level considered here,
+Wander instead consolidates the soft action distributions of
+multiple recurrent world-model experts into a single task-
+agnostic Transformer-MoE student.
+When distillation is restricted to pre-collected teacher roll-
+outs, however, the student is supervised only on teacher-
+visited states and may receive no reliable signal after it
+deviates in closed loop. DAgger-style methods, including
+the on-policy student training of LBC and Roach, collect
+learner-induced states and re-query an expert (Ross, Gordon,
+and Bagnell 2011; Zhang and Cho 2017), and recent on-
+policy distillation extends this relabeling to teacher-student
+pipelines (Agarwal et al. 2024; Zhong et al. 2026). Wander
+applies this DAgger-style relabeling principle to multiple re-
+current world-model teachers, using soft action distributions
+to retain the experts’ preferences over other viable actions.
+Each teacher’s RSSM state is advanced with the student’s
+executed actions before relabeling student-induced states.
+Methodology
+Here, we focus on closed-loop planning. Experts and the
+student share the same privileged BEV states, ego-motion
+inputs, and discrete action space; Figure 2 summarizes the
+three stages detailed below.
+Structured World-Model Experts
+We train scenario-level experts with Dreamer-style model-
+based reinforcement learning, where latent dynamics and
+imagined rollouts provide sample-efficient multi-step plan-
+ning behavior for subsequent distillation.
+A standard single-branch recurrent state-space model
+(RSSM) (Hafner et al. 2019) represents road, route and
+agent factors in a common latent state, but does not explic-
+itly enforce the asymmetry that road and route context are
+exogenous to surrounding traffic while agent motion is con-
+ditioned on them. During multi-step imagination, transient
+traffic interactions can therefore become entangled with road
+context and weaken consistency between predicted agent mo-
+tion and road topology. Wander therefore uses a road-to-agent
+RSSM that first maintains road context and then conditions
+dynamic-agent modeling on that context. Wander specifies
+the partition directly through structured BEV channels and
+enforces the unidirectional road-to-agent conditioning dur-
+ing both posterior inference and prior imagination.
+As illustrated in Figure 3, Wander builds on the Dream-
+erV3 RSSM (Hafner et al. 2025), but makes three struc-
+tural changes. First, the encoder is split by BEV seman-
+tics into road and agent embeddings, er
+t = Er
+ϕ(or
+t, vt) and
+ea
+t = Ea
+ϕ(oa
+t , vt).
+Second, the recurrent state is factorized into road and agent
+branches, (hr
+t, zr
+t ) and (ha
+t , za
+t ). Third, the agent transition is
+conditioned on the current road context, yielding the follow-
+ing road-to-agent RSSM:
+
+
+
+
+
+
+
+
+
+Road :
+hr
+t = F r
+ϕ(hr
+t−1, zr
+t−1, at−1),
+zr
+t ∼qr
+ϕ(zr
+t | hr
+t, er
+t),
+cr
+t = Cϕ(hr
+t, zr
+t );
+Agent :
+ha
+t = F a
+ϕ(ha
+t−1, za
+t−1, at−1, cr
+t),
+za
+t ∼qa
+ϕ(za
+t | ha
+t , ea
+t ).
+The corresponding prior heads are pr
+ϕ(zr
+t | hr
+t) and pa
+ϕ(za
+t |
+ha
+t ) = P a
+ϕ(ha
+t ). The road context cr
+t enters only through
+the agent deterministic transition that produces ha
+t . During
+imagination, the same order is used with prior road context,
+so predicted agent dynamics remain conditioned on predicted
+road topology.
+The branch states form a joint model state for prediction
+and control. Road and agent decoders reconstruct their re-
+spective BEV components from the corresponding branch
+states, whereas the reward head, continuation head, actor,
+and critic use the joint state. This keeps reconstruction se-
+mantically localized while preserving a complete state for
+decision making.
+The world-model objective follows DreamerV3, except
+that reconstruction and KL regularization are applied branch-
+wise. Let qb
+t and pb
+t denote the posterior and prior of branch
+b ∈{r, a}; the road prior is parameterized by hr
+t, and the
+agent prior is parameterized by the road-conditioned deter-
+ministic state ha
+t . The two clipped KL terms are:
+Lb
+dyn
+=
+max
+ DKL(sg(qb
+t) ∥pb
+t), κ
+
+,
+Lb
+rep
+=
+max
+ DKL(qb
+t ∥sg(pb
+t)), κ
+
+,
+b ∈{r, a}.
+
+
+--- PAGE 4 ---
+BEV 
+Channel Map
+v
+Ego status
+Road
+Transformer
+Route BEV
+Recon
+Scenario
+Label
+Encs
+Transformer MoE
+Backbone
+Causal
+Self-Attn
+Cross
+-Attn
+MoE
+Block
+Action
+Decoder
+Action Prob
+decel
+keep
+accel
+Road Pred
+Head
+MoE FFN
+Router
+E1
+Σtop-k
+𝑥𝑡
+in
+Causal
+Self-Attention
+E2
+E3
+E4
+E5
+x 5
+Causal
+Cross-Attention
+Student Model
+Expert
+Replay Buffer
+OPD 
+Data
+…
+Correcting
+road
+summary
+1.The Training 
+Pipeline
+2.Student Model
+3. The Transformer
+MoE Backbone
+𝑟𝑡
+sum
+road
+feature
+𝑟𝑡
+kv
+𝑥𝑡
+out
+Encd
+Expert
+Data
+OPD 
+Data
+road
+feature
+𝑟𝑡
+kv
+road
+summary
+𝑟𝑡
+sum
+Figure 4: Transformer-MoE student policy: (1) the training pipeline, from offline distillation to successive OPD rounds; (2) the
+student model with separate road and agent branches; (3) the backbone with road-conditioned Top-K routing.
+As in DreamerV3, sg(·) denotes stop-gradient and κ is
+the free-bits threshold. The complete world-model loss is the
+weighted sum of road/agent reconstruction, reward predic-
+tion, continuation prediction, and the branch-wise KL terms
+above. After world-model learning, each scenario expert is
+optimized with Dreamer-style imagined actor-critic training
+on the joint model state. Imagined rollouts use the same
+road-to-agent transition, and the resulting actor produces a
+soft teacher distribution πE,k
+t
+that carries planning prefer-
+ences induced by structured latent imagination.
+Distilling Experts into a Transformer-MoE Student
+World-model experts are effective teachers but are scenario-
+specialized and rely on recurrent latent states. Wander distills
+their planning-informed action distributions into a unified
+Transformer-MoE student that maps privileged BEV histo-
+ries directly to actions (Rusu et al. 2016; Li et al. 2023).
+Given a history τt = {ot−H+1, . . . , ot}, the student splits
+each privileged BEV state into road and agent channels.
+As shown in Figure 4, separate encoders process the two
+histories, with ego-motion vectors entering only the agent
+branch. Road tokens condition agent tokens through causal
+cross-attention in the Transformer backbone (Vaswani et al.
+2017). At each MoE layer (Shazeer et al. 2017), the Top-
+K gate routes tokens according to G(xt + ϕ(sg(rsum
+t
+))),
+where rsum
+t
+is a causal road summary and xt is the routed
+token. The stop-gradient injection conditions routing on road
+topology and route context without allowing router gradients
+to perturb the road representation.
+Offline training uses expert trajectory replay. At every time
+step, the k-th expert provides the soft distribution πE,k
+t
+pro-
+duced from its dual-branch states on the observed trajectory.
+Retaining this full distribution keeps the expert’s relative
+preference over all actions, not only its top choice. The agent
+encoder, cross-attention backbone, MoE experts, and action
+decoder are optimized by per-timestep action KL and an
+action-group KL, which matches teacher and student distri-
+butions after pooling all discrete actions into deceleration,
+keep, and acceleration groups, with extra weight on the first
+two. The road branch is directly shaped by eight-step-ahead
+route-channel prediction and a supervised contrastive loss
+on pooled road representations, using task IDs only as train-
+ing labels. Action-distillation gradients also flow to the road
+branch through cross-attention, preserving road geometry
+useful for planning. These joint objectives are:
+Lstudent
+=
+λaLaction + λgLgroup + λmLmoe
++ λrLroute + λcLcontrast,
+Laction
+=
+1
+H
+PH
+t=1 T 2DKL
+
+πE,k
+t,T ∥πθ,T (· | τt)
+
+.
+Here, T is the distillation temperature, λ terms are loss
+weights, and πE,k
+t,T and πθ,T are temperature-scaled distri-
+butions. Lmoe is a load-balancing regularizer that prevents
+expert collapse.
+At inference, the student receives only causal BEV histo-
+ries and ego-motion vectors. It computes the two branches,
+causal cross-attention, and road-conditioned MoE routing,
+then decodes the final hidden state into πθ(· | τt); determinis-
+tic evaluation takes its argmax action. Teacher distributions,
+future route targets, task IDs, and the two auxiliary heads
+are not used. The resulting offline-distilled student initializes
+OPD.
+On-Policy Distillation on Student-Induced States
+The main limitation of offline distillation is distribution mis-
+match: the student is trained on expert-visited states but eval-
+uated in closed loop on states induced by its own actions. In
+closed-loop driving, early action errors can move the student
+outside the expert demonstration distribution, where no su-
+pervision is available and errors accumulate (Ross, Gordon,
+and Bagnell 2011; Agarwal et al. 2024). OPD addresses this
+
+
+--- PAGE 5 ---
+0
+3
+6
+0
+150
+300
+Episode return
+Right Turn
+0
+4
+8
+0
+400
+800
+1200
+Overtake
+0
+4
+8
+0
+400
+800
+Lane Merge
+0
+4
+8
+−250
+0
+250
+500
+Left Turn
+0
+4
+8
+−600
+0
+600
+1200
+Roundabout
+0
+3
+6
+0
+150
+300
+Episode return
+0
+4
+8
+0
+500
+1000
+1500
+0
+4
+8
+−500
+0
+500
+1000
+0
+4
+8
+−250
+0
+250
+500
+0
+4
+8
+−600
+0
+600
+1200
+Environment steps (£105)
+Ours
+Single RSSM
+Road-to-Agent
+Bidirectional
+Figure 5: Expert-training curves across five tasks under matched privileged BEV inputs and matched model capacity. Top:
+Wander versus a DreamerV3-style Single RSSM baseline. Bottom: road-to-agent versus bidirectional road-context updates.
+issue without changing the teacher or student architecture;
+it collects student-induced closed-loop trajectories and rela-
+bels them with the experts’ full action distributions, providing
+dense supervision on states the student actually visits.
+Our OPD stage follows a batched, iterative collect-relabel-
+train procedure. Starting from an offline-distilled student
+checkpoint, the student executes actions to collect closed-
+loop trajectories, while the corresponding scenario expert
+relabels the same observations without controlling the en-
+vironment. At time t, the expert updates its RSSM state as
+sE,k
+t
+= RSSMObsStep(sE,k
+t−1, aS
+t−1, ot) using the student’s
+actually executed previous action, before the k-th expert pol-
+icy πk
+E produces the soft label πE,k
+t
+(·) = πk
+E(· | sE,k
+t
+). This
+recurrence is not an additional teacher control step. Because
+the RSSM transition is conditioned on the previous action
+and ot results from aS
+t−1, using aS
+t−1 is required for the teacher
+states to correspond to the observed student trajectory.
+After relabeling, we reuse the per-timestep forward-KL
+distillation of the student stage on an OPD replay distribu-
+tion DOPD, whose primary component is relabeled student
+trajectories. Let πS
+t (·) = πS(· | τt) denote the student distri-
+bution on a relabeled trajectory. Given the expert soft labels
+πE,k
+t
+, the main OPD objective is:
+LOP D = EDOPD
+h
+eDKL(πE,k
+t
+∥πS
+t )
+i
++ λgLgroup.
+Here, eDKL(πE∥πS) = min
+ DKL(πE∥πS), κOP D
+
+is
+clipped at κOP D to limit gradients from sharp expert la-
+bels in extreme student-induced states. OPD also retains this
+group loss and its deceleration/keep reweighting for safety-
+critical alignment.
+For stable OPD fine-tuning, we freeze the road branch,
+agent encoder, and MoE gate: closed-loop distribution shift
+concentrates in interaction states rather than road geometry,
+so the offline-learned road representation is kept fixed while
+the Transformer backbone, MoE experts, and action decoder
+adapt on relabeled student-induced trajectories.
+Experiments
+Experimental Setup
+We evaluate Wander on five closed-loop interactive driving
+tasks from the CarDreamer benchmark (Gao et al. 2025) in
+CARLA (Dosovitskiy et al. 2017): left turn, right turn, lane
+merging, roundabout driving, and overtaking. Figure 6 vi-
+sualizes representative BEV simulator trajectories for these
+tasks. All methods share the same privileged BEV semantic
+decision state and discrete action space; observations consist
+of semantic BEV histories and ego-state vectors, and actions
+combine discrete acceleration and steering commands; ex-
+ternal driving systems differ in observation, teacher type, and
+training objective, so a direct comparison would not isolate
+the factors studied here.
+The primary metric is closed-loop success rate, defined as
+the fraction of evaluation episodes in which the ego reaches
+the goal without a collision, out-of-lane event, or timeout. For
+expert training, we additionally report episode return over
+environment steps to compare sample efficiency. Tabulated
+success rates are computed over three random seeds, with
+100 deterministic evaluation episodes per task and seed.
+World-Model Expert Training
+The top row of Figure 5 compares Wander with a capacity-
+matched DreamerV3-style Single RSSM baseline. Both
+models consume the same privileged BEV inputs and follow
+the same Dreamer-style expert-training protocol; the base-
+line encodes all BEV channels with a single recurrent RSSM,
+
+
+--- PAGE 6 ---
+Figure 6: Representative temporally ordered BEV observa-
+tions from the five closed-loop driving tasks.
+whereas Wander factorizes road and agent dynamics and con-
+ditions the agent branch on road context. Wander improves
+early learning in right turn, overtaking, lane merging, and left
+turn, and catches up later in roundabout driving. At the end
+of training, its curves are higher or comparable in four of the
+five tasks. These results indicate that road-to-agent factoriza-
+tion improves expert-training efficiency in several maneuvers
+while maintaining competitive final expert performance.
+The bottom row isolates the directionality of road-context
+updates within the structured world model, comparing the
+selected road-to-agent conditioning against bidirectional ex-
+change. Under this ordering, expert training is more favorable
+in right turn and overtaking, reaches a higher final return after
+catching up in roundabout driving, and converges closely to
+bidirectional exchange in lane merging and left turn. Round-
+about is the longest-horizon task, with the most sustained
+curvature and continuous interaction, and is where the road-
+to-agent ordering shows its clearest final-return advantage.
+We read this as consistent with our design rationale: insulat-
+ing the road-context state from transient traffic should matter
+most over long curved episodes, whereas bidirectional cou-
+pling can gradually blur route and road context there.
+Together, these results support road-to-agent conditioning
+as the expert configuration used in the remaining stages,
+where the framework’s simulator interaction concentrates.
+Multi-Expert Student Distillation
+Table 1 shows that offline multi-expert distillation produces
+a unified student policy but does not by itself recover expert-
+level closed-loop performance: it reaches 76.8 ± 1.0% mean
+success, compared with 97.9 ± 0.5% for the scenario-specific
+experts. We compare two controls under matched conditions:
+hard-label behavior cloning at the experts’ selected action
+(Hard BC), and a parameter-matched student that replaces the
+MoE sublayers with dense feed-forward layers (DenseFFN).
+The two separate on the hardest tasks: Hard BC slightly
+Task
+Expert Off. Student
+Hard BC DenseFFN
+Right Turn
+99.7 ± 0.6
+91.0 ± 3.0 92.3 ± 3.2
+86.3 ± 3.1
+Overtake
+98.5 ± 1.4
+85.0 ± 1.0 88.0 ± 3.6
+75.7 ± 1.2
+Lane Merge
+95.3 ± 1.5
+56.3 ± 8.1 61.3 ± 3.8
+64.0 ± 2.6
+Roundabout 97.5 ± 2.3
+81.7 ± 4.5 40.0 ± 2.0
+69.0 ± 3.0
+Left Turn
+98.6 ± 0.6
+70.0 ± 2.6 74.7 ± 2.5
+66.7 ± 2.5
+Mean
+97.9 ± 0.5
+76.8 ± 1.0 71.3 ± 1.3
+72.3 ± 0.8
+Table 1: Closed-loop success rates (%). Hard BC uses one-
+hot action labels, Off. Student uses soft action-distribution
+distillation, and DenseFFN replaces the MoE module with
+dense feed-forward layers. Entries are mean ± sample stan-
+dard deviation.
+Task
+Offline
+Continue
+Fresh
+DART
+OPD
+Right Turn
+91.0±3.0 88.3±2.5 86.0±3.6 95.0±2.6 95.3±1.2
+Overtake
+85.0±1.0 90.3±1.2 86.0±5.3 84.3±5.5 98.7±1.5
+Lane Merge 56.3±8.1 66.0±3.5 40.0±3.6 64.0±3.5 86.3±3.1
+Roundabout 81.7±4.5 26.3±10.2 27.3±3.2 14.7±1.5 87.7±3.5
+Left Turn
+70.0±2.6 71.3±4.6 61.0±1.0 62.0±1.0 84.0±2.0
+Mean
+76.8±1.0 68.5±4.0 60.1±2.0 64.0±0.8 90.4±1.0
+Table 2: Closed-loop success rates (%) after student adapta-
+tion. Fresh expert and DART report one-round results from
+a separate evaluation with an offline baseline of 73.1%; OPD
+reports nine rounds. Entries are mean ± sample standard de-
+viation.
+exceeds the full student on four tasks but collapses on round-
+about driving. DenseFFN falls behind on four tasks, where
+behaviors conflict across scenarios. We attribute the Hard
+BC pattern to an optimization effect: a one-hot target con-
+centrates the entire training signal on the expert’s selected
+action, so under a matched update budget the student fits
+the expert’s modal behavior more sharply, but it discards
+the preference behind that action, which a deviating student
+must fall back on. The second effect dominates in roundabout
+driving, where a long horizon makes deviations frequent and
+sustained interaction leaves several actions viable, so the stu-
+dent must learn from those preferences how to act off the
+demonstrated trajectory.
+Figure 7 presents cumulative ablations that progressively
+build the full student. Under sparse supervision, the road–
+agent split, MoE layers, and road contrastive objective do
+not improve mean success. Auxiliary route prediction par-
+tially recovers performance, while per-frame distillation
+(+Frame), which provides a full action distribution at every
+step, raises mean success to 76.8%. The base student with
+per-frame supervision (Base+Frame) reaches 67.5 ± 2.9%.
+With per-frame supervision enabled, Table 3 further shows
+that removing any individual component reduces mean suc-
+cess by 1.7–6.2 percentage points.
+Together with the dense-student comparison above, these
+results suggest that supervision density and conditional ca-
+pacity work together: dense per-frame expert targets allow
+the student to benefit from the architectural components,
+
+
+--- PAGE 7 ---
+0
+20
+40
+60
+80
+Mean success rate (%)
+Base
++Split
++MoE
++InfoNCE
++Route
++Frame
+46.6
+45.0
+38.4
+31.4
+41.8
+76.8
+Figure 7: Cumulative student ablations before OPD. Modules
+and losses are added to Base; +Frame enables per-frame
+distillation.
+Full
+−Route
+−Road
+Routing
+−MoE
+−InfoNCE
+−Split
+76.8±1.0
+75.1±1.5
+73.9±1.5
+72.3±0.8
+71.5±0.4
+70.6±2.0
+Table 3: Student component ablations before OPD, with
+per-frame supervision enabled throughout. Each ablation re-
+moves one component from Full; values are mean success
+rates across five tasks (%, ± std.).
+while conditional capacity helps mitigate performance losses
+caused by conflicting behaviors across scenarios.
+On-Policy Distillation
+Table 2 compares OPD with continued offline distillation
+(Continue) and fine-tuning on newly collected expert roll-
+outs (Fresh expert) or noise-injected expert rollouts (DART
+(Laskey et al. 2017)). Continued offline distillation changes
+individual tasks unevenly and reaches 68.5 ± 4.0% mean suc-
+cess, whereas OPD reaches 90.4 ± 1.0%. Nine OPD rounds
+use about 0.88M simulator steps, or 15% of the total for ex-
+pert training. OPD improves over the offline student on all
+five tasks, most in lane merging (30.0 points), and outper-
+forms continued offline distillation on every task, most in
+roundabout driving (61.4 points). Continued offline distilla-
+tion uses only the fixed expert replay, without the student-
+induced trajectories collected by OPD. Fresh expert and
+DART also fall below their corresponding offline baseline,
+lowering mean success by 13.0 and 9.1 percentage points, re-
+spectively. One on-policy round from Hard BC lowers mean
+success by 20.1 points, compared with a 4.6-point gain for
+the soft-label pipeline.
+In an expert takeover test across all five tasks (TTC ≤3 s or
+lane offset ≥50% of the out-of-lane limit), experts rescued
+97 of 102 triggered episodes that the offline student would
+otherwise fail.
+Roundabout is the most sensitive task: its long horizon
+and sustained curvature let small deviations compound. Con-
+tinue reaches 26.3%, whereas OPD reaches 87.7%. This pat-
+tern supports re-querying experts on student-induced states,
+where corrective supervision is needed after the student de-
+viates.
+Figure 8 shows that OPD exhibits early task-dependent
+1
+2
+3
+4
+5
+6
+7
+8
+9
+OPD Round
+60
+70
+80
+90
+100
+Success Rate (%)
+Right
+Left
+Merge
+Overtake
+Round
+Mean
+Pre-OPD
+Figure 8: Closed-loop success rates across OPD rounds. Thin
+lines show task-wise success rates, the dark line shows the
+task mean, and the dashed line marks the Pre-OPD offline
+student mean.
+fluctuations but improves steadily after the initial rounds,
+with the mean success rate stabilizing around 90% in later
+rounds and remaining well above the Pre-OPD baseline.
+Overall, the results support Wander’s train-distill-adapt
+design: structured world models improve early expert learn-
+ing, multi-expert distillation yields a unified policy, and OPD
+improves its closed-loop performance.
+Conclusion
+This paper presented Wander, a train-distill-adapt frame-
+work that separates exploration-intensive policy learning
+from inference-time driving. Scenario-specific world-model
+experts absorb simulator interaction and latent planning,
+while a single Transformer-MoE student acts across sce-
+narios from bounded observation histories, without recur-
+rent world-model state or scenario labels. The experts re-
+main useful after offline distillation: they return during OPD
+to relabel trajectories the student itself induces. Across five
+CARLA tasks, the offline student reaches 76.8% mean suc-
+cess and more optimization on the same replay does not help
+(68.5%); re-querying the experts on states the student itself
+induces reaches 90.4%.
+Wander is currently confined to privileged BEV inputs,
+discrete actions, and five relatively independent tasks; sensor-
+based perception, continuous control, and route-level eval-
+uation with longer horizons and mixed maneuvers remain
+open. Distillation also caps the student at its teachers’ level;
+a natural next step is to combine teacher relabeling with
+closed-loop reward.
+Acknowledgments
+This work was supported in part by the National Natural
+Science Foundation of China (52125208, 52472451), and the
+Fundamental Research Funds for the Central Universities.
+
+
+--- PAGE 8 ---
+References
+Agarwal, R.; Vieillard, N.; Zhou, Y.; Stanczyk, P.; Ramos, S.;
+Geist, M.; and Bachem, O. 2024. On-Policy Distillation of
+Language Models: Learning from Self-Generated Mistakes.
+In International Conference on Learning Representations.
+Chen, D.; Zhou, B.; Koltun, V.; and Krähenbühl, P. 2020.
+Learning by Cheating. In Conference on Robot Learning
+(CoRL), volume 100 of Proceedings of Machine Learning
+Research, 66–75. PMLR.
+Chen, L.; Wu, P.; Chitta, K.; Jaeger, B.; Geiger, A.; and
+Li, H. 2024. End-to-End Autonomous Driving: Challenges
+and Frontiers. IEEE Transactions on Pattern Analysis and
+Machine Intelligence, 46: 10164–10183.
+Chitta, K.; Prakash, A.; Jaeger, B.; Yu, Z.; Renz, K.; and
+Geiger, A. 2023. TransFuser: Imitation with Transformer-
+Based Sensor Fusion for Autonomous Driving.
+IEEE
+Transactions on Pattern Analysis and Machine Intelligence,
+45(11): 12878–12895.
+Dosovitskiy, A.; Ros, G.; Codevilla, F.; Lopez, A.; and
+Koltun, V. 2017. CARLA: An Open Urban Driving Sim-
+ulator. In Conference on Robot Learning, 1–16.
+Fu, X.; Yang, G.; Agrawal, P.; and Jaakkola, T. 2021. Learn-
+ing Task Informed Abstractions. In Proceedings of the 38th
+International Conference on Machine Learning, volume 139
+of Proceedings of Machine Learning Research, 3480–3491.
+PMLR.
+Gao, D.; Cai, S.; Zhou, H.; Wang, H.; Soltani, I.; and Zhang,
+J. 2025. CarDreamer: Open-Source Learning Platform for
+World-Model-Based Autonomous Driving. IEEE Internet of
+Things Journal, 12(3): 2866–2875.
+Hafner, D.; Lillicrap, T.; Ba, J.; and Norouzi, M. 2020. Dream
+to Control: Learning Behaviors by Latent Imagination. In
+International Conference on Learning Representations.
+Hafner, D.; Lillicrap, T.; Fischer, I.; Villegas, R.; Ha, D.;
+Lee, H.; and Davidson, J. 2019. Learning Latent Dynamics
+for Planning from Pixels. In International Conference on
+Machine Learning, 2555–2565.
+Hafner, D.; Pasukonis, J.; Ba, J.; and Lillicrap, T. 2025. Mas-
+tering Diverse Control Tasks through World Models. Nature,
+640: 647–653.
+Hu, A.; Corrado, G.; Griffiths, N.; Murez, Z.; Gurau, C.; Yeo,
+H.; Kendall, A.; Cipolla, R.; and Shotton, J. 2022. Model-
+Based Imitation Learning for Urban Driving. In Advances in
+Neural Information Processing Systems, volume 35.
+Hu, Y.; Yang, J.; Chen, L.; Li, K.; Sima, C.; Zhu, X.; Chai,
+S.; Du, S.; Lin, T.; Wang, W.; Lu, L.; Jia, X.; Liu, Q.; Dai, J.;
+Qiao, Y.; and Li, H. 2023. Planning-Oriented Autonomous
+Driving. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 17853–17862.
+Laskey, M.; Lee, J.; Fox, R.; Dragan, A.; and Goldberg, K.
+2017. DART: Noise Injection for Robust Imitation Learning.
+In Conference on Robot Learning, 143–156.
+Li, C.; Jia, R.; Liu, J.; Zhang, Y.; Niu, Y.; Yang, Y.; Liu,
+Y.; and Ouyang, W. 2023. Theoretically Guaranteed Pol-
+icy Improvement Distilled from Model-Based Planning. In
+European Conference on Artificial Intelligence, 1381–1388.
+Li, Q.; Jia, X.; Wang, S.; and Yan, J. 2024. Think2Drive:
+Efficient Reinforcement Learning by Thinking with Latent
+World Model for Autonomous Driving (in CARLA-v2). In
+European Conference on Computer Vision (ECCV), Lecture
+Notes in Computer Science, 142–158. Springer.
+Li, Y.; He, Q.; Yuan, M.; Chen, W.-T.; Schneider, J.; and
+Chen, J. 2026.
+Continual Policy Distillation from Dis-
+tributed Reinforcement Learning Teachers. arXiv preprint
+arXiv:2601.22475.
+Pan, M.; Zhu, X.; Wang, Y.; and Yang, X. 2022. Iso-Dream:
+Isolating and Leveraging Noncontrollable Visual Dynamics
+in World Models. In Advances in Neural Information Pro-
+cessing Systems, volume 35.
+Parisotto, E.; Ba, J.; and Salakhutdinov, R. 2016. Actor-
+Mimic: Deep Multitask and Transfer Reinforcement Learn-
+ing. In International Conference on Learning Representa-
+tions.
+Ross, S.; Gordon, G.; and Bagnell, D. 2011. A Reduction of
+Imitation Learning and Structured Prediction to No-Regret
+Online Learning. In Proceedings of the International Con-
+ference on Artificial Intelligence and Statistics, 627–635.
+Rusu, A. A.; Colmenarejo, S. G.; Gulcehre, C.; Desjardins,
+G.; Kirkpatrick, J.; Pascanu, R.; Mnih, V.; Kavukcuoglu, K.;
+and Hadsell, R. 2016. Policy Distillation. In International
+Conference on Learning Representations.
+Shazeer, N.; Mirhoseini, A.; Maziarz, K.; Davis, A.; Le, Q.;
+Hinton, G.; and Dean, J. 2017. Outrageously Large Neural
+Networks: The Sparsely-Gated Mixture-of-Experts Layer. In
+International Conference on Learning Representations.
+Sun, W.; Lin, X.; Shi, Y.; Zhang, C.; Wu, H.; and Zheng,
+S. 2025. SparseDrive: End-to-End Autonomous Driving via
+Sparse Scene Representation. In IEEE International Confer-
+ence on Robotics and Automation, 8795–8801.
+Teh, Y. W.; Bapst, V.; Czarnecki, W. M.; Quan, J.; Kirk-
+patrick, J.; Hadsell, R.; Heess, N.; and Pascanu, R. 2017.
+Distral: Robust Multitask Reinforcement Learning. In Ad-
+vances in Neural Information Processing Systems.
+Vaswani, A.; Shazeer, N.; Parmar, N.; Uszkoreit, J.; Jones,
+L.; Gomez, A. N.; Kaiser, L.; and Polosukhin, I. 2017. At-
+tention Is All You Need. In Advances in Neural Information
+Processing Systems, volume 30.
+Wang, T.; Du, S.; Torralba, A.; Isola, P.; Zhang, A.; and Tian,
+Y. 2022. Denoised MDPs: Learning World Models Better
+Than the World Itself. In Proceedings of the 39th Inter-
+national Conference on Machine Learning, volume 162 of
+Proceedings of Machine Learning Research, 22591–22612.
+PMLR.
+Xu, C.; Cui, Y.; Liu, J.; Guo, Y.; Qin, C.; Zhang, G.; Dong,
+X.; Fang, S.; Hang, P.; and Sun, J. 2026a. A survey on end-
+to-end autonomous driving training from the perspectives of
+data, strategy, and platform. IEEE Transactions on Intelligent
+Transportation Systems.
+Xu, C.; Guo, Y.; Liu, J.; Cui, Y.; Fang, S.; Hang, P.; Zhang,
+H.; and Sun, J. 2026b. PAD: Policy-Aware Data Valuation
+for Autonomous Driving. arXiv:2611.25604.
+
+
+--- PAGE 9 ---
+Xu, C.; Liu, J.; Guo, Y.; Hang, P.; and Sun, J. 2026c. Drive-
+Hierarchy: A Benchmark for Diagnosing VLM Driving Ca-
+pabilities from Open-Loop Understanding to Closed-Loop
+Execution. In Advances in Neural Information Processing
+Systems.
+Yu, T.; Kumar, S.; Gupta, A.; Levine, S.; Hausman, K.; and
+Finn, C. 2020. Gradient Surgery for Multi-Task Learning.
+In Advances in Neural Information Processing Systems, vol-
+ume 33, 5824–5836.
+Zhang, B.; Song, N.; Jin, X.; and Zhang, L. 2025. Bridg-
+ing Past and Future: End-to-End Autonomous Driving with
+Historical Prediction and Planning. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 6854–6863.
+Zhang, J.; and Cho, K. 2017.
+Query-Efficient Imitation
+Learning for End-to-End Simulated Driving. In Proceed-
+ings of the AAAI Conference on Artificial Intelligence.
+Zhang, Z.; Liniger, A.; Dai, D.; Yu, F.; and Van Gool, L.
+2021. End-to-End Urban Driving by Imitating a Reinforce-
+ment Learning Coach. In Proceedings of the IEEE/CVF In-
+ternational Conference on Computer Vision (ICCV), 15222–
+15232.
+Zhong, Z.; Yan, H.; Li, J.; He, J.; Zhang, T.; and Li, H. 2026.
+VLA-OPD: Bridging Offline SFT and Online RL for Vision-
+Language-Action Models via On-Policy Distillation. arXiv
+preprint arXiv:2603.26666.

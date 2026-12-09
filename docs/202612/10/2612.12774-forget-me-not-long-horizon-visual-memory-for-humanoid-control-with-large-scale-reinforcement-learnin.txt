@@ -1,0 +1,2395 @@
+
+--- PAGE 1 ---
+Forget-Me-Not:
+Long-horizon Visual Memory for Humanoid
+Control with Large-Scale Reinforcement Learning
+Nico Bohlinger1,†, Jan Peters1, Carmelo Sferrazza2
+1Technical University of Darmstadt
+2Amazon FAR (Frontier AI & Robotics)
+†Work done as an intern at Amazon FAR
+forget-me-not-rl.github.io
+Memory
+30 s ago
+Camera
+faces away
+Way out
+Waits
+Memory
+30 s ago
+Camera
+blocked
+Way out
+Lifts the box
+Fig. 1.
+With FORGET-ME-NOT, the Unitree G1 walks over stepping stones to a second platform, waits there for a period of time, and then walks backwards
+over the stones that it no longer sees (left) or carries a box that hides them (right). As the policy only has access to proprioception and the depth image of
+the front-facing camera, long-lasting and accurate memory of previous observations is essential for completing the task.
+Abstract—Reinforcement Learning (RL) enables humanoids
+to learn agile whole-body skills directly from depth images.
+However, the real world is highly partially observable, so policies
+must be able to remember observations multiple seconds or even
+minutes ago. We propose FORGET-ME-NOT, an architecture that
+keeps a long-horizon visual memory for RL policies in three
+ways. First, we build on Transformer-XL and let our policy
+attend over a context of past observation encodings, whose entries
+are managed not according to first-in-first-out but based on
+their attention scores. Second, we train an odometer network
+to estimate the robot’s pose, which is used to tag each memory
+entry, and, in motion-tracking tasks, combined with the reference
+trajectory to reduce tracking drift. Third, we use auxiliary
+heads to predict height samples and other relevant privileged
+information to shape the memory representations. We apply
+FORGET-ME-NOT to challenging locomotion, loco-manipulation,
+and motion-tracking tasks that require long-horizon memory.
+FORGET-ME-NOT enables the Unitree G1, with a front-facing
+depth camera, to walk over stepping stones forward, wait for a
+specified time, and then walk back over the stones that are no
+longer visible or carry back a box that fully occludes the view.
+In a cluttered environment, FORGET-ME-NOT enables the G1
+to follow motion trajectories accurately, while avoiding obstacles
+in front and behind it, and substantially reducing the tracking
+drift in the horizontal plane on chains of reference motions of
+up to 10 minutes.
+I. INTRODUCTION
+Robot learning has made significant advances in recent
+years and promises to enable robots to perform complex tasks
+autonomously. However, the real world is inherently partially
+observable, making it a challenging place for autonomous
+robots, which need to rely on limited but high-dimensional ex-
+teroceptive sensors, such as cameras, depth, or tactile sensors,
+to perceive their environment. Furthermore, many complex
+tasks are also long-horizon in nature, requiring the robot to
+consider previous observations over extended periods of time
+while still maintaining high-frequency control to remain agile
+and responsive. These three axes — high-dimensional sensors,
+long-horizon reasoning, and high-frequency control — lead to
+an explosion in the complexity of the robot’s decision-making
+problem. Classical robotics pipelines handle this complexity
+through modular state estimation, explicit mapping, and hand-
+crafted abstractions. In contrast, Reinforcement Learning (RL)
+approaches have shown tremendous success in learning more
+complex and robust whole-body behaviors. These methods
+benefit from the end-to-end gradient flow from raw obser-
+vations to actions but must directly deal with the exploding
+arXiv:2612.12774v1  [cs.RO]  8 Dec 2026
+
+
+--- PAGE 2 ---
+observation space. Therefore, most existing perceptive RL
+policies rely only on the current observation or short visual
+histories well below a single second.
+Scaling visual memory beyond this short horizon in large-
+scale RL is difficult. Extending a Transformer’s context [61] to
+cover a whole task quickly becomes expensive, as every stored
+observation costs computation time and memory across thou-
+sands of parallel environments. Recurrent networks [25, 13]
+and state space models [20, 16] keep this cost constant, but
+have to compress all the past observations into a single latent.
+Transformer-XL [14] instead keeps individual latents in a
+fixed-size memory without gradients, while backpropagating
+only through the ones from the current rollout. However,
+because this memory is updated first-in-first-out, it still cannot
+reach beyond its predefined length, and typical rollouts in par-
+allelized RL are too short for effective long-horizon gradients.
+In this work, we propose FORGET-ME-NOT, an architecture
+for training RL policies with long-horizon visual memory (Fig-
+ure 2). We build on Transformer-XL, but instead of updating
+the memory first-in-first-out, FORGET-ME-NOT keeps a short
+window of recent latents and selects long-term memory entries
+by their accumulated attention scores [72, 31], allowing rele-
+vant observations to stay far beyond the predefined memory
+length. To relate older entries to the robot’s current state, each
+entry stores its age and a pose tag from a learned odometer
+network. In motion tracking, we also combine the odometer
+with the reference trajectory to reduce the tracking drift in
+the horizontal plane. During Proximal Policy Optimization
+(PPO) [57] training, we use long rollouts to extend the gradient
+flow, auxiliary heads predicting privileged information such as
+height samples around the robot to shape the memory, and an
+asymmetric critic [52] with its own memory.
+We evaluate FORGET-ME-NOT in simulation and on the real
+Unitree G1 humanoid (Figure 1) using its front-facing depth
+camera across locomotion, loco-manipulation, and whole-body
+motion tracking tasks (Figure 3). We test how long and how
+much the policy can remember, how it tracks time, handles
+different viewpoints under occlusion, and limits drift, inside
+and beyond its training ranges. Across these tasks, FORGET-
+ME-NOT significantly outperforms standard RL memory base-
+lines and typical memory backbones. In our stepping stones
+environment, FORGET-ME-NOT matches a privileged oracle
+policy when walking over a corridor of stones, waiting on a
+platform, and walking backwards over the same stones that
+are no longer visible, while generalizing to longer waiting
+times and corridors twice as long as in training. On the
+platform, FORGET-ME-NOT can also pick up one of two
+boxes that partially or fully block the camera view and carry
+it back across the stones, just from memory. In cluttered
+rooms, FORGET-ME-NOT tracks chains of reference motions
+for up to 10 minutes, four times longer than in training,
+while avoiding obstacles in front of and behind the robot and
+substantially reducing horizontal drift, without relying on any
+external motion capture system. Altogether, our results show
+that end-to-end visual RL policies can maintain and act on
+long-horizon memories to solve challenging humanoid tasks.
+II. RELATED WORK
+Over recent years, deep RL has enabled legged robots
+to achieve agile locomotion across rough terrain, parkour
+obstacles, and diverse embodiments [35, 34, 55, 48, 2, 73,
+12, 26, 74, 7, 8, 58]. However, most perceptive policies still
+rely on stacking a short history window of recent observations
+[28, 67, 29], recurrent networks [2, 73], separate mapping
+modules [48, 26, 1], local volumetric memories [68], or
+blending a few recent depth frames [36]. This works well for
+forward-facing locomotion, where the terrain only has to be
+remembered until the robot steps on it shortly after. Only a
+few recent works explore longer memory horizons for more
+complex tasks. Luo et al. [45] use a DeltaNet [69] backbone so
+a quadruped with a front-facing depth camera can walk and
+jump backwards over simple blocks which were seen while
+walking forward. For navigation, Magnus et al. [47] learn
+a spatial matrix memory for long-horizon maze exploration.
+LocoFormer [42] trains a Transformer-XL policy with a 20 s
+context to implicitly infer embodiment parameters from only
+proprioception. In contrast, FORGET-ME-NOT learns a long-
+horizon visual memory from depth images that keeps relevant
+observations over multiple minutes.
+To integrate memory in RL, recurrent architectures such
+as Long Short-Term Memories (LSTMs) [25] and Gated
+Recurrent Units (GRUs) [13] are widely used [21, 32, 49, 37].
+However, like state space models such as Mamba-2 [20, 16]
+and linear attention models such as DeltaNet [56, 69], they
+have to compress all past observations into a fixed-size hidden
+state or state matrix. Transformer-XL [14] instead extends
+Transformers [61] with a memory of past latents, which
+Parisotto et al. [50] stabilize for RL. In its standard form,
+Transformer-XL still drops the oldest memory entries first, so
+prior work compresses them [53] or learns how long each
+entry should be kept [59]. The Scene Memory Transformer
+[18] keeps all past observations, together with the agent’s pose,
+but its memory grows with the episode length. In manipula-
+tion, recent works add long-horizon memory to imitation and
+vision-language-action policies using test-time training [30],
+gated memory windows [19], or a learned selector that stores
+a few key past observations in a buffer [54]. To keep a fixed
+memory size without simply dropping older entries over time,
+Large Language Model (LLM) methods such as H2O [72]
+keep recent tokens and those with the highest accumulated
+attention scores, while A2SF [31] adds a forgetting factor. We
+build on this idea and manage our memory entries based on
+their attention scores, and train a perceptive RL policy for
+humanoid control, while also tagging each entry with its age
+and the robot’s pose.
+For humanoids, recent works learn challenging locomotion
+over terrain with sparse footholds such as stepping stones
+and beams [74, 43, 62, 71], as well as box carrying and
+visual loco-manipulation [15, 70, 24, 64]. Following Deep-
+Mimic [51], whole-body motion tracking has also become
+a standard approach for learning expressive humanoid skills
+[22, 11, 23, 10, 41, 46, 6, 17]. However, most of these policies
+
+
+--- PAGE 3 ---
+Depth image It
+72 × 42 pixels
+10 Hz
+Proprioception pt
+and command ct
+50 Hz
+CNN
+Memory
+encoder
+Residual
+encoder
+Transformer-XL
+latent
+mj
+age
+τj
+pose
+score
+uj
+MLP
+Joint targets
+at, 50 Hz
+Odometer
+encoder
+GRU
+True displacement
+Reference
+displacement
+Auxiliary
+heads
+Privileged information
+targets yk
+Encoders
+Memory
+mk
+40 recent
+entries k
+160 long-term
+entries k
+lowest score
+leaves
+nθ
+attention score
+Action head
+hk
+zt, 50 Hz
+Odometer
+pt
+robot's
+displacement
+pose of the
+reference
+Training only
+hk
+privileged, used only as a target
+training only
+tracking only
+sum
+stop-gradient
+loss
+Σ
+sg
+sg
+loss
+Σ
+sg
+Fig. 2.
+Overview of the FORGET-ME-NOT policy architecture. The Transformer-XL attends over a memory of recent and long-term entries at 10 Hz, while
+a residual path handles the current observations at 50 Hz. A single entry consists of the encoded observation latent, age, attention score, and a pose tag that
+is updated by the learned odometer. The dashed parts are used only during training, and the dotted parts only in the tracking task.
+are blind and track the reference motion in the robot’s local
+frame, where small errors accumulate and cause the robot
+to drift away from the reference trajectory in the horizontal
+plane [4]. Perceptive trackers add visual observations of the
+terrain or scene [3, 66, 33, 38, 65, 63, 27], but rely on external
+elevation maps or only short visual histories, and depth-based
+trackers lose track of objects once they leave the camera
+view [27]. In contrast, FORGET-ME-NOT enables humanoids
+to remember terrain and obstacles outside the camera view
+across locomotion, loco-manipulation, and motion tracking,
+while reducing horizontal drift without an external motion
+capture system.
+III. LONG-HORIZON VISUAL MEMORY FOR HUMANOID
+CONTROL WITH LARGE-SCALE RL
+We formulate controlling a humanoid robot from its onboard
+sensors as a Partially Observable Markov Decision Process
+(POMDP), where the observation ot = (pt, ct, It) at each
+time step t consists of the proprioceptive observations pt (joint
+positions and velocities, previous action, base angular velocity,
+projected gravity vector, and a gait clock in the stepping stones
+tasks), the task command ct, and the latest depth image It. In
+sync with pt and ct, the policy outputs actions at 50 Hz, while
+we encode a new depth image only at 10 Hz. Each action at
+specifies the target positions for all joints of the humanoid,
+which are tracked by a PD controller.
+A. Policy Architecture
+To handle the different rates of the camera and the policy
+output, FORGET-ME-NOT splits the policy into a memory
+backbone running at 10 Hz and an action head running at
+50 Hz (see Figure 2). As the memory backbone, we use a
+Transformer-XL [14] with relative position encodings. At each
+camera frame k, a small Convolutional Neural Network (CNN)
+extracts depth features, which the memory encoder combines
+with pt and ct into a single observation latent mk. Storing one
+latent per camera frame instead of per control step requires five
+times fewer memory entries for the same time horizon. And
+while typical cameras used in robotics can capture images at
+high frame rates, we follow prior perceptive locomotion works
+[73, 12, 74, 44, 45] and set the frame rate to 10 Hz to increase
+simulation throughput during training without sacrificing any
+performance. The Transformer-XL then processes mk while
+attending over all entries in the memory Bk, producing the
+memory readout
+hk = fθ(mk, Bk),
+(1)
+from which both the actions and the auxiliary predictions are
+computed.
+Between two camera frames, hk stays constant for five time
+steps, so an action head relying only on hk could not react
+to new proprioceptive observations during that time. To keep
+the policy responsive at 50 Hz, a residual encoder processes
+pt, ct, and the latest depth features at every time step into a
+feature vector zt that bypasses the memory backbone. Then
+the action head combines hk and zt to predict the mean target
+joint positions, from which the action is sampled as
+at ∼N
+ µθ(hk, zt), σ2
+θ
+
+,
+(2)
+where µθ is a Multilayer Perceptron (MLP) and σθ is a learned
+vector of standard deviations, as typically done in PPO.
+B. Memory with Attention-Based Selection of Entries
+To keep GPU memory consumption and computation time
+reasonable during training, we limit the memory size to 200
+
+
+--- PAGE 4 ---
+Stepping stones
+walks over the stones →
+← walks back from memory
+waits
+Stepping stones + box
+starts at home
+walks without the box →
+picks up the box
+← carries the box back
+puts it down
+Tracking
+1  sees obstacle
+2  walks on
+3  does not follow
+1
+2
+3
+Fig. 3.
+Our stepping stones without box (top), stepping stones with box (bottom left), and motion tracking (bottom right) tasks. In the stepping stones tasks,
+the robot walks over the stones (pale), waits on the second platform, and either walks backwards over the stones from memory (solid) or carries back a box
+that blocks the camera view. In the tracking task, the robot follows a human reference trajectory (teal) while avoiding obstacles in a cluttered room.
+entries. In the original Transformer-XL [14], this memory is a
+sliding window, which at 10 Hz would hold only the last 20 s
+and is too short for our tasks and limits scalability in general.
+We therefore divide the 200 entries into a sliding window of
+K = 40 recent entries Wk (the last 4 s) and a pool of C = 160
+long-term entries Lk from any earlier point in the episode,
+forming the memory Bk = Wk ∪Lk. As in Transformer-XL,
+each stored entry j holds the observation latent mj, which
+we combine with a tag for its age, the robot’s pose, and an
+attention score uj. To choose which long-term entries to keep,
+we follow H2O [72], which keeps tokens with the highest
+accumulated attention score, and add a forgetting factor [31].
+Each entry starts with an attention score of uj = 0 when it
+enters the memory. At every new camera frame k, we decay
+the scores of all entries in Bk and add the attention weights
+they receive from k as
+uj ←λ uj + 1
+H
+H
+X
+h=1
+α(h)
+k,j,
+(3)
+where α(h)
+k,j is the attention weight from entry k to entry j
+in head h of the first layer, H is the number of heads, and
+λ ∈(0, 1) is a fixed decay factor. The K = 40 recent entries
+in Wk are never removed directly. Instead, each new camera
+frame pushes the oldest recent entry e out of Wk, which moves
+directly into Lk as long as fewer than C long-term entries are
+stored. Once the memory is full, e is compared against the
+long-term entry with the lowest score, and replaces it only if
+e’s own score is strictly higher, otherwise e is dropped. Apart
+from the decay factor λ, this mechanism introduces no learned
+parameters or extra loss, while allowing the policy to keep
+relevant observations far beyond the typical sliding window.
+Because the attention weights change across PPO updates
+and could therefore lead to different entries being removed
+after every update, we follow the replay masks of Li et al. [39]
+and record which entries are removed during the rollout and
+fix the removal of the same entries during the policy update
+(see Appendix C for more details).
+In Lk, two neighboring entries can be several seconds or
+minutes apart, so an entry’s index no longer reflects how old it
+is. We therefore replace Transformer-XL’s index-based relative
+position encoding in Lk with a non-periodic encoding
+τj = log(agej) −nθ(mj),
+(4)
+based on the logarithm of the entry’s age minus a learned age
+offset from the entry’s latent, allowing the policy to generalize
+more easily to longer horizons outside the training distribution.
+Similarly, each entry carries a pose tag that tells the attention
+where the robot was when the entry was stored. This pose
+tag stores the robot’s planar position (x, y) and heading at the
+time of storage in the robot’s current frame, updated at every
+step by the learned odometer. More details on the memory and
+its encodings can be found in Appendix A.
+
+
+--- PAGE 5 ---
+0
+12
+24
+0
+0.5
+1
+Curriculum difficulty
+(a) Stepping stones
+0
+12
+24
+Environment steps (billions)
+0
+0.5
+1
+(b) Stones + box
+0
+12
+24
+0
+40
+80
+Completed (%)
+(c) Tracking
+Forget-Me-Not
+Oracle
+Teacher-student
+Recurrent
+Transformer-XL
+History window
+No memory
+Fig. 4.
+Learning curves over environment steps for stepping stones without
+box (a), stepping stones with box (b), and motion tracking (c), showing the
+median curriculum difficulty for the stepping stones tasks and the percentage
+of completed episodes for tracking.
+C. Auxiliary Losses
+To help the memory encoder and backbone form structured,
+task-relevant representations instead of relying on the RL
+rewards alone, we apply auxiliary losses to the memory read-
+out hk during training. Unlike the action head, the auxiliary
+heads g(i)
+θ
+predict privileged information targets y(i)
+k
+from hk
+alone without the residual features zt. We weight and add the
+auxiliary losses to the PPO loss and train the policy with
+L(θ) = LPPO(θ) +
+X
+i
+βi Li
+ g(i)
+θ (hk), y(i)
+k
+
+,
+(5)
+where LPPO is PPO’s clipped surrogate objective, and Li and
+βi are the loss and weight of the i-th auxiliary head. In all three
+tasks, the auxiliary targets include the robot’s linear velocity
+and a standing flag indicating whether the robot is standing
+still, as well as height samples around the robot. In the stepping
+stones with box task, we also predict the state of the box, the
+state of the task, and the contacts of both hands. In the tracking
+task, we additionally predict the robot’s pose relative to its
+starting pose and to the human reference, as well as whether
+the robot will collide with an obstacle within the next second.
+All auxiliary heads are only needed during training and can
+either be discarded during deployment or kept for monitoring
+and interpretability purposes. We also found that using the
+auxiliary predictions as additional inputs to the action head
+did not improve performance further.
+D. Learned Odometer
+One of the main challenges of acting on past depth images
+is that the robot moves after seeing them, so an old observation
+alone does not tell the policy where the observed scene lies
+relative to the robot’s current pose. We therefore introduce
+a learned odometer, a small GRU network separate from
+the Transformer-XL of the policy. At every time step, it
+receives only the proprioceptive observations pt, without the
+task command or depth image (which we found did not help),
+and estimates the robot’s planar displacement and heading
+change since the previous time step. We use this estimated
+displacement to transform the pose tags of all stored memory
+entries into the robot’s current frame. The odometer is trained
+with its own supervised loss against the true displacements
+from the simulator, while we stop the policy gradients at
+the pose tags. Because the pose tags integrate these step-
+wise estimates over time, estimation errors accumulate while
+an entry stays in memory. Unlike the auxiliary heads, the
+odometer runs alongside the policy at deployment. More
+details on the odometer can be found in Appendix B.
+In the tracking task, the learned odometer also helps to
+reduce the horizontal drift. We estimate the pose of the
+reference trajectory relative to the robot by integrating the
+predicted robot displacements together with the displacements
+of the reference motion, and pass it directly to the action
+head, where the policy can combine it with the long-horizon
+perceptive memory of the memory backbone.
+E. Training at Scale
+Training FORGET-ME-NOT with PPO [57] requires han-
+dling episodes much longer than a single rollout. We collect
+rollouts of 512 time steps (10.24 s) across 8192 parallel
+environments on 8 GPUs and clear the memory only on
+episode resets. The memory therefore keeps entries from
+previous rollouts with stopped gradients as in Transformer-
+XL, so gradients only flow through the current rollout (see
+Figure 7). This keeps the update time constant regardless of
+episode length while still maintaining a long gradient horizon.
+Furthermore, we train an asymmetric critic [52] on privileged
+simulator observations, such as the true height samples around
+the robot. Instead of sharing the policy’s memory, the critic
+uses its own Transformer-XL and memory with pose tags
+from the true robot displacements. Additionally, we mirror
+half of the samples in each batch along the sagittal plane
+to encourage symmetry and improve learning efficiency. All
+training hyperparameters are listed in Appendix C.
+IV. EXPERIMENTS
+We investigate whether a policy trained with large-scale
+RL can maintain a long-horizon visual memory and use it
+effectively for humanoid locomotion, loco-manipulation, and
+whole-body motion tracking. To test this, we design three
+environments that cover these tasks and require remembering
+information from earlier in the episode (see Figure 3). Using
+these environments, we study five questions about the policy’s
+memory, evaluating each in the setting where it matters most.
+• Timing asks whether the policy can use its memory to
+accurately track how much time has passed.
+• Capacity asks how much information the policy’s mem-
+ory can hold before it starts forgetting important details.
+• Occlusion asks whether the policy can rely on its memory
+when the camera view is partially or fully blocked, even
+when encountering the scene from a different angle.
+• Drift asks whether the policy can keep track of its position
+accurately over multiple minutes.
+• Persistence asks how long the policy can keep relevant
+information in its memory.
+Our environments are designed to test these five aspects of
+memory by varying corresponding properties during training.
+
+
+--- PAGE 6 ---
+0
+20
+40
+60
+Waiting time (s)
+0
+25
+50
+75
+100
+Success rate (%)
+(a) Timing: stepping stones
+1
+4
+8
+12
+16
+20
+24
+Number of stones
+0
+25
+50
+75
+100
+(b) Capacity: stepping stones
+1
+4
+8
+12
+16
+20
+24
+Number of stones
+0
+25
+50
+75
+100
+(c) Capacity: ablations
+Components
+− entry selection
+− pose tags
+− critic memory
+− auxiliary losses
+− mirror
+− age tag
+Memory backbones
+GRU
+LSTM
+Mamba-2
+DeltaNet
+Transformer-XL
+1
+4
+8
+12
+16
+20
+24
+Number of stones
+0
+25
+50
+75
+100
+Success rate (%)
+(d) Occlusion: stones + box
+tall box
+small box
+0
+2
+4
+6
+8
+10
+Time (min)
+0
+2
+4
+6
+8
+10
+Median drift (m)
+(e) Drift: empty room
+0
+2
+4
+6
+8
+10
+Time (min)
+0
+2
+4
+6
+8
+10 (f) Drift: cluttered room
+13.5 33.5
+73.5
+133.5
+Time since last seen (s)
+0
+25
+50
+75
+100
+Walk-ins prevented (%)
+(g) Persistence: object test
+Forget-Me-Not
+Oracle
+Teacher-student
+Recurrent
+Transformer-XL
+History window
+No memory
+Training range
+Fig. 5.
+Simulation evaluation across our five memory questions, with shaded regions marking the training ranges. In the top row, we evaluate timing over
+waiting times up to 60 s (a), capacity over corridors of up to 24 stepping stones (b), and component (solid) and memory backbone (dashed) ablations on
+corridor length (c). In the bottom row, we evaluate occlusion with a small or tall carried box over up to 24 stones (d), median horizontal drift over 10 min
+of motion tracking in empty (e) and cluttered (f) rooms, and persistence when walking backwards toward an obstacle last seen up to 133.5 s earlier (g).
+Because we do not assume that training can cover every
+scenario a robot may encounter in the real world, we also
+evaluate generalization beyond the properties’ training ranges.
+A. Baselines
+We compare FORGET-ME-NOT against four baselines that
+represent common setups for legged locomotion with memory.
+These include a recurrent GRU policy [44], a two-stage
+teacher-student policy distilled from a privileged teacher into
+a recurrent network [2], a history window policy that stacks
+the latest depth frames [67], and a Transformer-XL baseline
+[42] that keeps a sliding window of the last 20 s. All baselines
+are trained in the same environments, with the same rewards,
+and for the same number of environment steps as FORGET-
+ME-NOT, with their parameter counts matched. Appendix D
+provides additional details on all the baselines.
+Finally, we include a no memory and an oracle policy as
+lower and upper bounds. The policy without memory receives
+only the current observation, while the oracle uses FORGET-
+ME-NOT with privileged information, such as the true height
+samples around the robot and privileged task states. This oracle
+also acts as the teacher for the teacher-student baseline.
+B. Simulation and Training
+We train all policies in JAX with MuJoCo XLA (MJX)
+using its Warp backend [60]. In each of the three tasks, every
+policy is trained for 25.2 billion environment steps on 8 L40S
+GPUs, which takes 50 to 65 hours for FORGET-ME-NOT.
+Full details on the environment design, rewards, and domain
+randomization are provided in Appendix G.
+In the stepping stones tasks, each parallel environment uses
+a two-stage exponential performance-based curriculum [5] that
+moves up or down after every episode proportionally to the
+number of consecutive successes or failures. The first stage
+scales the penalty coefficients of the reward function from 0
+to their full values on the easiest course, after which the second
+stage raises the curriculum difficulty from 0 to 1 by shrinking
+the stones and widening the gaps. Figure 4 shows the learning
+curves across all three tasks, plotting the median curriculum
+difficulty for stepping stones and the percentage of completed
+episodes for tracking. Because different architectures require
+different amounts of compute, we also plot these curves over
+training hours in Figure 11. All policies are trained with two
+random seeds and the results are reported as the mean and
+standard error across them.
+C. Stepping Stones
+In the stepping stones (without box) task, the robot walks
+over a corridor of 2 to 10 stones, waits up to 30 s on
+the second platform, and walks backwards over the same
+stones. An episode terminates early as soon as the robot falls.
+Figure 4(a) shows that FORGET-ME-NOT reaches the same
+final curriculum difficulty as the oracle, while all baselines
+are far below it. The policy without memory fails even at the
+lowest difficulty (where all stones are connected into one path)
+because it cannot track the waiting time. Even when trained
+without waiting, it starts to fall once the stones are just a few
+centimeters apart, as it cannot remember or see behind itself
+(see Figure 16). In contrast, FORGET-ME-NOT still learns to
+solve the task even when trained with the depth camera fully
+disabled on the way back, confirming that it can walk back
+directly from memory without any visual cues (see Figure 14).
+
+
+--- PAGE 7 ---
+0 s
+2.1 s
+3.3 s
+20 s
+41.4 s
+35.9 s
+34.9 s
+32 s
+0 s
+2 s
+3 s
+4.3 s
+24.2 s
+18.8 s
+17.5 s
+15 s
+0 s
+2.1 s
+3 s
+4.2 s
+24.2 s
+17.9 s
+15 s
+450 s
+585 s
+300 s
+150 s
+15 s
+5 s
+17 s
+29.5 s
+Stepping stones
+Stepping stones + small box
+Stepping stones + tall box
+Tracking
+Fig. 6.
+Real-world deployment of FORGET-ME-NOT on the Unitree G1 across all tasks, with timestamps shown in each frame. The top three rows show
+stepping stones without a box, with the small box, and with the tall box (way out on the left, way back on the right), while the bottom row shows 10 min of
+motion tracking in a cluttered room (left) and the persistence test (right).
+1) Timing: Figure 5(a) shows the percentage of episodes
+in which the robot reaches the second platform, leaves on
+time (10% tolerance), and returns to the start over waiting
+times from 0 to 60 s. Because the command only specifies
+the target waiting time, the policy has to infer how much
+time has passed. FORGET-ME-NOT stays near 100% across
+the 0 to 30 s training range and still succeeds in about 80%
+of episodes at 60 s. At longer waiting times, FORGET-ME-
+NOT even outperforms the oracle, which drops past 40 s as it
+seems to rely more on its privileged observations and therefore
+generalizes worse beyond the training range. On even longer
+waits, FORGET-ME-NOT keeps all way-out entries stored up to
+30 min and fails mainly from timing errors or slow odometer
+drift rather than forgetting (see Figure 18). In contrast, the
+Transformer-XL baseline drops more and more as the waiting
+time gets closer to its 20 s context window.
+2) Capacity: Figure 5(b) evaluates memory capacity over
+corridors of 1 to 24 stones with a 10 s wait. FORGET-ME-
+NOT matches the oracle at nearly 100% success across the 2
+to 10 stone training range and out to 18 stones, and still returns
+to the start platform in over 85% of episodes on courses of
+20 stones, twice as long as in training. Beyond 20 stones, its
+success rate drops significantly as the 160 long-term memory
+slots fill up, but this can be scaled further when increasing the
+number of memory entries or expanding the training range
+(see Figure 19). Every baseline falls below 20% by 10 stones
+and reaches 0% past 12 stones.
+D. Stepping Stones With Box
+In the stepping stones with box task, the robot walks over
+the stones, waits on the second platform, lifts a small (34.5 cm
+cube) or tall (93 cm) box, turns 180 degrees, carries it back
+
+
+--- PAGE 8 ---
+over the stones, and places it on the start platform. Figure 4(b)
+shows that FORGET-ME-NOT reaches close to the top of the
+curriculum during training, while all baselines perform poorly.
+1) Occlusion: Figure 5(d) shows the success rate over
+corridors of 1 to 24 stones for both boxes, which partially
+or fully block the camera view of the stones ahead (see
+Figure 1). FORGET-ME-NOT matches the oracle across all
+corridor lengths for both boxes, achieving 85% to 95% success
+inside the training range and generalizing well to up to 18
+stones. Even though the tall box occludes more of the view,
+both FORGET-ME-NOT and the oracle perform equally well or
+slightly better with it. We speculate that carrying the tall box
+is slightly more robust to perturbations and that full occlusion
+also removes distracting visual cues on the way back.
+E. Tracking
+In the motion tracking task, the robot tracks chains of human
+motions from the BONES-SEED dataset [9] lasting 150 s in
+training and 10 min of holdout motions in evaluation across
+empty and cluttered rooms with up to 60 obstacles in the
+scene. Figure 4(c) shows that FORGET-ME-NOT completes
+many more episodes than any baseline in the cluttered room,
+behind only the oracle.
+1) Drift: Figure 5(e) and Figure 5(f) show the median drift
+in the horizontal plane over 10 min, which is four times
+longer than in training. In the empty room, FORGET-ME-NOT
+keeps the drift around 1.2 m compared to 3.5 to 9 m for the
+baselines, thanks to the accuracy of our learned odometer. In
+the cluttered room, where obstacles force detours around the
+reference trajectory, FORGET-ME-NOT matches the oracle at
+roughly 3.5 m and stays well below all baselines.
+2) Persistence: To test persistence after an object leaves the
+camera view, we let the robot first see an obstacle, turn away,
+and wait before following a reference trajectory backwards to
+the obstacle’s position, reaching it 13.5 to 133.5 s after last
+seeing it. Figure 5(g) shows that FORGET-ME-NOT prevents
+walking into the obstacle in nearly 100% of episodes for over
+two minutes after last seeing it, while all baselines stay close
+to 0%. Removing the long-term entries before the backward
+walk drops avoidance to 0%, showing how the policy relies
+on its memory to avoid the obstacle.
+F. Ablations
+We ablate each component of FORGET-ME-NOT and the
+memory backbone in the stepping stones without box task by
+looking at their capacity in Figure 5(c) and in more detail
+in Figure 12 and Figure 15. Removing the attention-based
+entry selection or the pose tags causes the largest drop, as
+older entries are overwritten or can no longer be related to the
+robot’s pose when they were observed. Removing mirrored
+batches lowers generalization, while removing critic memory,
+auxiliary losses, or the age tag still solves up to 18 stones,
+though critic memory speeds up training, and the age tag is
+needed to generalize to longer waiting times.
+Replacing the Transformer-XL inside FORGET-ME-NOT
+with parameter-matched GRU, LSTM, Mamba-2, or DeltaNet
+TABLE I
+REAL-WORLD TRIALS OF FORGET-ME-NOT, WITH TIMING ERROR
+DEFINED AS TIME ON THE SECOND PLATFORM MINUS THE WAITING TIME.
+Timing
+Final
+Task
+Setting
+Completed
+error (s)
+drift (cm)
+Stepping stones
+without box
+10 s wait
+5 / 5
+−0.35 ± 0.03
+–
+30 s wait
+5 / 5
+−0.27 ± 0.01
+–
+60 s wait
+5 / 5
++1.15 ± 0.09
+–
+Stepping stones
+with box
+Small box
+6 / 6
++0.03 ± 0.04
+–
+Tall box
+6 / 6
++0.08 ± 0.04
+–
+Motion
+tracking
+10 min chain
+3 / 3
+–
+22 ± 2
+Persistence test
+5 / 5
+–
+–
+backbones drops the success rate sharply at the end of the
+training range, showing that compressing all past observations
+into a fixed-size state is not enough for long-horizon tasks.
+Using a plain 20 s Transformer-XL inside FORGET-ME-NOT
+improves over the Transformer-XL baseline, confirming the
+benefit of our other components, yet still fails by 18 stones
+without our attention-based entry selection and pose tags.
+G. Real-World Deployment
+We deploy FORGET-ME-NOT on a real Unitree G1 using
+only onboard compute. Table I summarizes all real-world trials
+and Figure 6 shows representative rollouts across all tasks.
+Without a box, FORGET-ME-NOT completes 5 of 5 trials at
+10 s and 30 s waits and generalizes to 5 of 5 trials at 60 s
+with low timing errors (see Figure 21).
+With a box, FORGET-ME-NOT completes 6 of 6 round trips
+with the small box and 6 of 6 with the tall box. For the motion
+tracking task, FORGET-ME-NOT continuously tracks chains
+of unseen reference motions for 10 min in 3 of 3 trials (no
+falls or safety stops) with an average final drift of 22 ± 2 cm.
+Finally, we repeat the persistence test from Figure 5(g) in
+the real world, where FORGET-ME-NOT passes 5 of 5 trials
+and avoids the previously seen obstacle from memory while
+walking backwards toward it.
+V. CONCLUSION
+We presented FORGET-ME-NOT, a visual memory archi-
+tecture for training end-to-end humanoid control policies with
+large-scale RL on long-horizon tasks. Across locomotion,
+loco-manipulation, and whole-body motion tracking in simu-
+lation and on the real Unitree G1, FORGET-ME-NOT matches
+or approaches a privileged oracle and outperforms standard RL
+memory baselines, generalizing to corridors of stepping stones
+and waiting times twice as long as in training, acting under
+heavy occlusion, and achieving 10 min of low-drift tracking
+while avoiding obstacles. As our current environments remain
+mostly static, future work should extend our long-horizon
+visual memory to dynamic scenes with moving objects, enable
+hour-long navigation in complex scenes, apply it to challeng-
+ing manipulation tasks, and use it with other exteroceptive
+modalities, such as LiDAR, RGB cameras, or tactile sensors.
+
+
+--- PAGE 9 ---
+REFERENCES
+[1] Dyuman Aditya, Junning Huang, Nico Bohlinger, Piotr
+Kicki, Krzysztof Walas, Jan Peters, Matteo Luperto, and
+Davide Tateo. Robust localization, mapping, and naviga-
+tion for quadruped robots. In European Conference on
+Mobile Robots (ECMR), 2025.
+[2] Ananye Agarwal, Ashish Kumar, Jitendra Malik, and
+Deepak Pathak. Legged locomotion in challenging ter-
+rains using egocentric vision. In Conference on Robot
+Learning (CoRL), 2022.
+[3] Arthur Allshire, Hongsuk Choi, Junyi Zhang, David
+McAllister, Anthony Zhang, Chung Min Kim, Trevor
+Darrell, Pieter Abbeel, Jitendra Malik, and Angjoo
+Kanazawa. Visual imitation enables contextual humanoid
+control. arXiv:2505.03729, 2025.
+[4] Archon
+Robotics,
+Caojun
+Wang,
+Checheng
+Yu,
+Gangcheng
+Jiang,
+Guangjun
+Zeng,
+Haoran
+Jiang,
+Hongyang Li, Huibin Yan, Huijie Wang, Jialong Zeng,
+Jin Yang, Kai Cheng, Li Chen, Liang Chen, Lirui
+Zhao, Modi Shi, Penglin Fu, Shijia Peng, Tianyu Li,
+Wencong Zhang, Xuechong Lv, Yixuan Pan, Yong
+Zhang, Yu Qiao, Yu Zhang, and Ziyan Li. Anchor 1:
+Precise and stable humanoid control for whole-body
+manipulation. arXiv:2611.00193, 2026.
+[5] Nico Bohlinger and Jan Peters. Multi-embodiment loco-
+motion at scale with extreme embodiment randomization.
+arXiv:2509.02815, 2025.
+[6] Nico Bohlinger and Jan Peters. XMimic and XSoma:
+Learning humanoid motion tracking and locomotion in
+under a minute. arXiv:2611.20452, 2026.
+[7] Nico
+Bohlinger,
+Grzegorz
+Czechmanowski,
+Maciej
+Krupka, Piotr Kicki, Krzysztof Walas, Jan Peters, and
+Davide Tateo. One policy to run them all: an end-to-end
+learning approach to multi-embodiment locomotion. In
+Conference on Robot Learning (CoRL), 2024.
+[8] Nico Bohlinger, Jonathan Kinzel, Daniel Palenicek,
+Łukasz Antczak, and Jan Peters. Gait in eight: Efficient
+on-robot learning for omnidirectional quadruped locomo-
+tion. In IEEE/RSJ International Conference on Intelligent
+Robots and Systems (IROS), 2025.
+[9] Bones Studio. BONES-SEED: Skeletal everyday embod-
+iment dataset, 2026. Dataset.
+[10] Zixuan Chen, Mazeyu Ji, Xuxin Cheng, Xuanbin Peng,
+Xue Bin Peng, and Xiaolong Wang.
+GMT: Gen-
+eral motion tracking for humanoid whole-body control.
+arXiv:2506.14770, 2025.
+[11] Xuxin Cheng, Yandong Ji, Junming Chen, Ruihan Yang,
+Ge Yang, and Xiaolong Wang. Expressive whole-body
+control for humanoid robots. In Robotics: Science and
+Systems (RSS), 2024.
+[12] Xuxin Cheng, Kexin Shi, Ananye Agarwal, and Deepak
+Pathak. Extreme parkour with legged robots. In IEEE
+International Conference on Robotics and Automation
+(ICRA), 2024.
+[13] Kyunghyun Cho, Bart van Merri¨enboer, C¸ a˘glar G¨ulc¸ehre,
+Dzmitry Bahdanau, Fethi Bougares, Holger Schwenk,
+and Yoshua Bengio.
+Learning phrase representations
+using RNN encoder-decoder for statistical machine trans-
+lation. In Conference on Empirical Methods in Natural
+Language Processing (EMNLP), 2014.
+[14] Zihang Dai, Zhilin Yang, Yiming Yang, Jaime Carbonell,
+Quoc V. Le, and Ruslan Salakhutdinov. Transformer-XL:
+Attentive language models beyond a fixed-length context.
+In Annual Meeting of the Association for Computational
+Linguistics (ACL), 2019.
+[15] Jeremy Dao, Helei Duan, and Alan Fern.
+Sim-
+to-real learning for humanoid box loco-manipulation.
+arXiv:2310.03191, 2023.
+[16] Tri Dao and Albert Gu. Transformers are SSMs: Gener-
+alized models and efficient algorithms through structured
+state space duality.
+In International Conference on
+Machine Learning (ICML), 2024.
+[17] Tan-Dzung Do, Tuan Dat Phuong, Nico Bohlinger,
+Cuc T. Trinh, Siwei Ju, Vien Anh Ngo, Jan Peters,
+Xinchao Wang, and An T. Le.
+CrossBFM: Distilling
+a shared latent behavior space across humanoid embod-
+iments. arXiv:2609.38087, 2026.
+[18] Kuan Fang, Alexander Toshev, Li Fei-Fei, and Silvio
+Savarese.
+Scene memory transformer for embodied
+agents in long-horizon tasks. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR),
+2019.
+[19] Yihuai Gao, Jeff Jinyun Liu, Shuang Li, and Shuran
+Song. Gated memory policy: In-context memorization
+and adaptation. arXiv:2604.18933, 2026.
+[20] Albert Gu and Tri Dao. Mamba: Linear-time sequence
+modeling with selective state spaces. arXiv:2312.00752,
+2023.
+[21] Matthew Hausknecht and Peter Stone. Deep recurrent
+Q-learning for partially observable MDPs. In AAAI Fall
+Symposium Series, 2015.
+[22] Tairan He, Zhengyi Luo, Xialin He, Wenli Xiao, Chong
+Zhang, Weinan Zhang, Kris Kitani, Changliu Liu, and
+Guanya Shi. OmniH2O: Universal and dexterous human-
+to-humanoid whole-body teleoperation and learning. In
+Conference on Robot Learning (CoRL), 2024.
+[23] Tairan He, Jiawei Gao, Wenli Xiao, Yuanhang Zhang,
+Zi Wang, Jiashun Wang, Zhengyi Luo, Guanqi He, Nikhil
+Sobanbabu, Chaoyi Pan, Zeji Yi, Guannan Qu, Kris
+Kitani, Jessica Hodgins, Linxi Fan, Yuke Zhu, Changliu
+Liu, and Guanya Shi. ASAP: Aligning simulation and
+real-world physics for learning agile humanoid whole-
+body skills.
+In Robotics: Science and Systems (RSS),
+2025.
+[24] Tairan He, Zi Wang, Haoru Xue, Qingwei Ben, Zhengyi
+Luo, et al.
+VIRAL: Visual sim-to-real at scale for
+humanoid loco-manipulation. arXiv:2511.15200, 2025.
+[25] Sepp Hochreiter and J¨urgen Schmidhuber. Long short-
+term memory.
+Neural Computation, 9(8):1735–1780,
+1997.
+[26] David Hoeller, Nikita Rudin, Dhionis Sako, and Marco
+
+
+--- PAGE 10 ---
+Hutter. ANYmal parkour: Learning agile navigation for
+quadrupedal robots. Science Robotics, 2024.
+[27] Siyuan Hu, Abulikemu Abuduweili, Yue Meng, Shipeng
+Liu, Quentin Leboutet, Chen Chen, Matthias M¨uller,
+and Vladlen Koltun. Perceptive humanoid motion from
+simulation. arXiv:2611.06908, 2026.
+[28] Chieko Sarah Imai, Minghao Zhang, Yuchen Zhang,
+Marcin Kierebi´nski, Ruihan Yang, Yuzhe Qin, and
+Xiaolong Wang.
+Vision-guided quadrupedal locomo-
+tion in the wild with multi-modal delay randomization.
+arXiv:2109.14549, 2021.
+[29] Gwanghyeon Ji, Juhyeok Mun, Hyeongjun Kim, and
+Jemin Hwangbo. Concurrent training of a control policy
+and a state estimator for dynamic and robust legged
+locomotion. IEEE Robotics and Automation Letters (RA-
+L), 7(2):4630–4637, 2022.
+[30] Yunfan Jiang, Yevgen Chebotar, Ruijie Zheng, Fengyuan
+Hu, Yunhao Ge, Jimmy Wu, Tianyuan Dai, Scott Reed,
+Li Fei-Fei, Yuke Zhu, and Linxi “Jim” Fan. RoboTTT:
+Context scaling for robot policies.
+In Conference on
+Robot Learning (CoRL), 2026.
+[31] Hyun-rae Jo and Dongkun Shin. A2SF: Accumulative
+attention scoring with forgetting factor for token pruning
+in transformer decoder. arXiv preprint arXiv:2407.20485,
+2024.
+[32] Steven Kapturowski, Georg Ostrovski, John Quan, R´emi
+Munos, and Will Dabney. Recurrent experience replay
+in distributed reinforcement learning.
+In International
+Conference on Learning Representations (ICLR), 2019.
+URL https://openreview.net/forum?id=r1lyTjAqYX.
+[33] Lokesh Krishna, Sarvesh Venkatesan, An Zhang, and
+Quan Nguyen.
+Vibe: Visual behavior adaptation for
+perceptive humanoid whole-body control. arXiv preprint
+arXiv:2609.09918, 2026.
+[34] Ashish Kumar, Zipeng Fu, Deepak Pathak, and Jitendra
+Malik. RMA: Rapid motor adaptation for legged robots.
+In Robotics: Science and Systems (RSS), 2021.
+[35] Joonho
+Lee,
+Jemin
+Hwangbo,
+Lorenz
+Wellhausen,
+Vladlen Koltun, and Marco Hutter. Learning quadrupedal
+locomotion over challenging terrain. Science Robotics,
+2020.
+[36] Ming-Ju Lee, Zizhuo Wang, Shaoting Zhu, Haozhe Lou,
+Hang Zhao, and Yiming Li. Echo in the steps: Learn-
+ing perceptive humanoid parkour with gated memory.
+arXiv:2609.28960, 2026.
+[37] Dichen Li, Bo Ai, Nico Bohlinger, Jan Peters, Hao Su,
+and Henrik I. Christensen. Rapid embodiment adaptation
+for quadrupedal locomotion. arXiv:2608.01506, 2026.
+[38] Hongyi Li, Peizhuo Li, Yucheng Tao, et al.
+PGMT:
+Perceptive general motion tracking for humanoid robots.
+arXiv:2609.08511, 2026.
+[39] Michael Y. Li, Jubayer Ibn Hamid, Emily B. Fox, and
+Noah D. Goodman. Neural garbage collection: Learn-
+ing to forget while learning to reason.
+arXiv preprint
+arXiv:2604.18002, 2026.
+[40] Mengqi Liao, Lu Wang, Chaoyun Zhang, Zekai Shen,
+Xiaowei Mao, Si Qin, et al.
+G-KV: Decoding-time
+KV cache eviction with global attention. arXiv preprint
+arXiv:2512.00504, 2025.
+[41] Qiayuan Liao, Takara E. Truong, Xiaoyu Huang, Yuman
+Gao, Guy Tevet, Koushil Sreenath, and C. Karen Liu. Be-
+yondMimic: From motion tracking to versatile humanoid
+control via guided diffusion. arXiv:2508.08241, 2025.
+[42] Min Liu, Deepak Pathak, and Ananye Agarwal. Loco-
+former: Generalist locomotion via long-context adapta-
+tion. In 9th Annual Conference on Robot Learning, 2025.
+[43] Junfeng Long, Junli Ren, Moji Shi, Zirui Wang, Tao
+Huang, Ping Luo, and Jiangmiao Pang.
+Learning
+humanoid locomotion with perceptive internal model.
+arXiv:2411.14386, 2024.
+[44] Shixin Luo, Songbo Li, Ruiqi Yu, Zhicheng Wang, Jun
+Wu, and Qiuguo Zhu. PIE: Parkour with implicit-explicit
+learning framework for legged robots. IEEE Robotics and
+Automation Letters (RA-L), 9(11):9986–9993, 2024.
+[45] Shixin Luo, Songbo Li, Yuan Hao, Yaqi Wang, Jun
+Zheng, Jun Wu, and Qiuguo Zhu.
+Look forward to
+walk backward: Efficient terrain memory for backward
+locomotion with forward vision. In IEEE International
+Conference on Robotics and Automation (ICRA), 2026.
+[46] Zhengyi Luo, Ye Yuan, Tingwu Wang, Chenran Li,
+Fernando Casta˜neda, Sirui Chen, Zi-Ang Cao, Jiefeng
+Li, David Minor, Qingwei Ben, Jinhyung Park, David
+Sami, Zi Wang, Xingye Da, Runyu Ding, Cyrus Hogg,
+Lina Song, Edy Lim, Eugene Jeong, Tairan He, Haoru
+Xue, Wenli Xiao, Simon Yuen, Jan Kautz, Yan Chang,
+Umar Iqbal, Linxi “Jim” Fan, and Yuke Zhu.
+Sonic:
+Supersizing motion tracking for natural humanoid whole-
+body control. Science Robotics, 11(117), 2026.
+[47] Leon Magnus, Nico Bohlinger, Jan Peters, and Oleg
+Arenz.
+Remember where you walk: Learning spa-
+tial memory for end-to-end legged robot exploration.
+In IEEE-RAS International Conference on Humanoid
+Robots (Humanoids), 2026.
+[48] Takahiro Miki, Joonho Lee, Jemin Hwangbo, Lorenz
+Wellhausen, Vladlen Koltun, and Marco Hutter. Learning
+robust perceptive locomotion for quadrupedal robots in
+the wild. Science Robotics, 2022.
+[49] Tianwei Ni, Benjamin Eysenbach, and Ruslan Salakhut-
+dinov. Recurrent model-free RL can be a strong baseline
+for many POMDPs.
+In International Conference on
+Machine Learning (ICML), 2022.
+[50] Emilio Parisotto, H. Francis Song, Jack W. Rae, Razvan
+Pascanu, C¸ a˘glar G¨ulc¸ehre, Siddhant M. Jayakumar, Max
+Jaderberg, Raphael Lopez Kaufman, Aidan Clark, Seb
+Noury, Matthew M. Botvinick, Nicolas Heess, and Raia
+Hadsell. Stabilizing transformers for reinforcement learn-
+ing. In International Conference on Machine Learning
+(ICML), 2020.
+[51] Xue Bin Peng, Pieter Abbeel, Sergey Levine, and Michiel
+van de Panne.
+DeepMimic: Example-guided deep re-
+inforcement learning of physics-based character skills.
+ACM Transactions on Graphics (Proc. SIGGRAPH), 37
+
+
+--- PAGE 11 ---
+(4), 2018.
+[52] Lerrel Pinto, Marcin Andrychowicz, Peter Welinder, Wo-
+jciech Zaremba, and Pieter Abbeel. Asymmetric actor
+critic for image-based robot learning.
+In Robotics:
+Science and Systems (RSS), 2018.
+[53] Jack W. Rae, Anna Potapenko, Siddhant M. Jayakumar,
+and Timothy P. Lillicrap.
+Compressive transformers
+for long-range sequence modelling.
+arXiv preprint
+arXiv:1911.05507, 2019.
+[54] Prabin Kumar Rath, Omkar Patil, and Nakul Gopalan.
+Self-supervised keyframe discovery for horizon-invariant
+behavior cloning.
+In Advances in Neural Information
+Processing Systems (NeurIPS), 2026.
+[55] Nikita Rudin, David Hoeller, Philipp Reist, and Marco
+Hutter.
+Learning to walk in minutes using massively
+parallel deep reinforcement learning. In Conference on
+Robot Learning (CoRL), 2022.
+[56] Imanol Schlag, Kazuki Irie, and J¨urgen Schmidhuber.
+Linear transformers are secretly fast weight program-
+mers. In International Conference on Machine Learning
+(ICML), 2021.
+[57] John Schulman, Filip Wolski, Prafulla Dhariwal, Alec
+Radford, and Oleg Klimov. Proximal policy optimization
+algorithms. arXiv:1707.06347, 2017.
+[58] Maximilian Stasica, Arne Bick, Nico Bohlinger, Omid
+Mohseni,
+Max
+Johannes
+Alois
+Fritzsche,
+Clemens
+H¨ubler, Jan Peters, and Andr´e Seyfarth. Bridge the gap:
+Enhancing quadruped locomotion with vertical ground
+perturbations. In IEEE/RSJ International Conference on
+Intelligent Robots and Systems (IROS), 2025.
+[59] Sainbayar Sukhbaatar, Da Ju, Spencer Poff, Stephen
+Roller, Arthur Szlam, Jason Weston, and Angela Fan.
+Not all memories are created equal: Learning to forget
+by expiring. arXiv preprint arXiv:2105.06548, 2021.
+[60] Emanuel Todorov, Tom Erez, and Yuval Tassa. MuJoCo:
+A physics engine for model-based control. In IEEE/RSJ
+International Conference on Intelligent Robots and Sys-
+tems (IROS), pages 5026–5033, 2012.
+[61] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob
+Uszkoreit, Llion Jones, Aidan N. Gomez, Łukasz Kaiser,
+and Illia Polosukhin. Attention is all you need. In Ad-
+vances in Neural Information Processing Systems (NIPS),
+2017.
+[62] Huayi Wang, Zirui Wang, Junli Ren, Qingwei Ben, Tao
+Huang, Weinan Zhang, and Jiangmiao Pang. BeamDojo:
+Learning agile humanoid locomotion on sparse footholds.
+In Robotics: Science and Systems (RSS), 2025.
+[63] Xue Wang, Yitang Li, Yiming Zhang, Siqin Wang, Jun-
+han Sun, Zhihao Liu, Yaojie Shen, Jingbo Yuan, Hao
+Zhao, and Qingdu Li.
+P-BFM: Perceptive behavioral
+foundation models for humanoid control via unsuper-
+vised reinforcement learning. arXiv:2610.15833, 2026.
+[64] Yen-Jen Wang, Jiaman Li, Sirui Chen, Takara E. Truong,
+Pei Xu, Pieter Abbeel, Rocky Duan, Koushil Sreenath,
+Angjoo Kanazawa, Carmelo Sferrazza, Guanya Shi,
+and C. Karen Liu.
+VLK: Learning humanoid loco-
+manipulation from synthetic interactions in reconstructed
+scenes. arXiv:2606.30645, 2026.
+[65] Zifan Wang, Yizhao Li, Teli Ma, Qiang Zhang, Yudong
+Fan, Hao Xu, Shuo Yang, and Junwei Liang. Perceptive
+behavior foundation model: Adapting human motion
+priors to robot-centric terrain. arXiv:2606.08059, 2026.
+[66] Zhen Wu, Xiaoyu Huang, Lujie Yang, Yuanhang Zhang,
+Xi Chen, Pieter Abbeel, Rocky Duan, Angjoo Kanazawa,
+Carmelo Sferrazza, Guanya Shi, and C. Karen Liu.
+Perceptive humanoid parkour: Chaining dynamic human
+skills via motion matching. arXiv:2602.15827, 2026.
+[67] Ruihan Yang, Minghao Zhang, Nicklas Hansen, Huazhe
+Xu, and Xiaolong Wang.
+Learning vision-guided
+quadrupedal locomotion end-to-end with cross-modal
+transformers. arXiv:2107.03996, 2021.
+[68] Ruihan Yang, Ge Yang, and Xiaolong Wang.
+Neural
+volumetric memory for visual locomotion control.
+In
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2023.
+[69] Songlin Yang, Bailin Wang, Yu Zhang, Yikang Shen,
+and Yoon Kim. Parallelizing linear transformers with the
+delta rule over sequence length. In Advances in Neural
+Information Processing Systems (NeurIPS), 2024.
+[70] Yuanhang Zhang, Yifu Yuan, Prajwal Gurunath, et al.
+FALCON:
+Learning
+force-adaptive
+humanoid
+loco-
+manipulation. arXiv:2505.06776, 2025.
+[71] Yuanhang Zhang, Younggyo Seo, Juyue Chen, Yifu
+Yuan, Koushil Sreenath, Pieter Abbeel, Carmelo Sfer-
+razza, C. Karen Liu, Rocky Duan, and Guanya Shi.
+RPL: Learning robust humanoid perceptive locomotion
+on challenging terrains. arXiv:2602.03002, 2026.
+[72] Zhenyu Zhang, Ying Sheng, Tianyi Zhou, Tianlong Chen,
+Lianmin Zheng, Ruisi Cai, Zhao Song, Yuandong Tian,
+Christopher R´e, Clark Barrett, Zhangyang Wang, and
+Beidi Chen.
+H2O: Heavy-hitter oracle for efficient
+generative inference of large language models.
+arXiv
+preprint arXiv:2306.14048, 2023.
+[73] Ziwen Zhuang, Zipeng Fu, Jianren Wang, Christopher
+Atkeson, S¨oren Schwertfeger, Chelsea Finn, and Hang
+Zhao. Robot parkour learning. In Conference on Robot
+Learning (CoRL), 2023.
+[74] Ziwen Zhuang, Shenzhe Yao, and Hang Zhao. Humanoid
+parkour learning.
+In Conference on Robot Learning
+(CoRL), 2024.
+
+
+--- PAGE 12 ---
+APPENDIX
+A. Memory and Architecture Details
+Table II lists the architecture hyperparameters of FORGET-
+ME-NOT. As in Transformer-XL [14], each memory entry
+caches its layer inputs from when it was observed, so only the
+newest camera frame passes through all six layers at 10 Hz. In
+Equation (3), we use the first-layer attention weights because
+the first layer attends directly to the observation latents mj
+rather than deeper features mixed with earlier memories. We
+set the decay factor to λ = 2−1/1320 (132 s half-life) in the
+stepping stones tasks and λ = 2−1/250 (25 s half-life) in
+tracking, which forgets much more slowly than in LLM token
+pruning [31]. In tracking episodes longer than 100 s, we also
+keep at least one long-term entry that is over 100 s old so the
+memory horizon does not shrink during multi-minute runs.
+We encode each entry’s planar pose tag (x, y, yaw) into a
+24-dimensional feature vector ϕj using the sine and cosine of
+the heading, the direction of (x, y) scaled by log(1+r/2 m) for
+distance r = ∥(x, y)∥, and sinusoidal features of x and y at five
+spatial scales L ∈{0.5, 2, 8, 32, 128} m. In each Transformer-
+XL layer, ϕj biases the attention logits via (q + v)⊤Wϕj
+for the current query q, and each attention head adds a
+linear projection of its attention-weighted pose features to the
+layer output, with all pose projections initialized to zero. For
+temporal encodings, recent entries in Wk use standard relative
+position embeddings, while the learned age offset nθ(mj) for
+long-term entries in Lk is a single linear layer.
+Figure 7 details how gradients flow through the memory
+during a PPO update. Because each entry spends 40 frames
+in Wk, at most 62 of the 160 long-term entries originate
+inside the current 512-step rollout, while all older entries stay
+fixed without gradients. We also stop policy gradients at entry
+selection, the odometer displacements updating the pose tags,
+and the latent inputs to nθ, while training the odometer over all
+512 steps under its own supervised loss. The asymmetric critic
+follows the same gradient scheme with separate parameters.
+B. Learned Odometer and Auxiliary Predictions
+In the stepping stones tasks, the odometer GRU directly pre-
+dicts the step-wise planar displacement and heading change. In
+tracking, we start from a leg-kinematic displacement estimate
+saved: no gradient
+rollout, 10.2 s: gradient
+removed entry: no gradient
+time
+Fig. 7.
+Gradient flow through the memory of FORGET-ME-NOT during a
+PPO update. Entries stored before the rollout are treated as constants without
+gradients (open squares), while entries inside the 512-step rollout (10.24 s) are
+recomputed with gradients (filled squares). Crosses indicate entries removed
+via recorded replay masks, which carry no gradient.
+TABLE II
+ARCHITECTURE HYPERPARAMETERS OF FORGET-ME-NOT.
+Hyperparameter
+Value
+Depth image
+72 × 42 pixels, 10 Hz
+Depth range
+0.2 to 4.0 m
+CNN for the depth image
+16, 32, and 32 channels
+Memory encoder dim.
+256
+Residual encoder dim.
+256
+Odometer encoder input
+joint positions and velocities,
+angular velocity, gravity vector,
+previous action, and a gait clock in
+the stepping stones tasks
+Memory entry dim. d
+256
+Memory entries per second
+10
+Transformer-XL layers
+6
+Attention heads H
+8
+Feedforward dim.
+1024
+Recent entries K
+40 (4 s)
+Long-term entries C
+160
+Score decay half-life
+132 s (stones), 25 s (tracking)
+Action head
+MLP, 512, 256, and 128 units
+Activation
+ELU
+Actions
+29 joint position targets, 50 Hz
+Auxiliary loss weights βi
+1.0 (velocity, standing, box),
+2.0 (stones) and 15.0 (tracking)
+for height samples,
+3.0 (tracking poses), 0.5 (contact)
+computed from joint positions, the gravity vector, and angu-
+lar velocity under a stationary stance-foot assumption. The
+odometer then adds a learned correction scaled by the kine-
+matic step size, so the estimated displacement stays zero while
+standing still, and integrates heading directly from the angular
+velocity. Its supervised loss combines step-wise displacement
+error with integrated pose error across the rollout, weighting
+the integrated term ten times higher (computed relative to the
+human reference trajectory in tracking).
+On the real Unitree G1, the learned odometer tracks the
+30 s wait stepping stones round trip accurately (gold path in
+Figure 8), ending 0.12 m from the start after reaching 2.92 m
+at the second platform. At the end of the 588.5 s real-world
+tracking walk in Figure 6, its final position agrees within
+0.06 m of the measured final position (0.19 m versus 0.13 m
+from the start mark). In simulation over 10 min trajectories in
+the empty room, the odometer reaches 1.19 m median position
+error (1.14 m on the second seed) and 30 degrees median
+heading error (31 degrees on the second seed), mostly caused
+by the constant angular velocity bias randomized in [−0.1, 0.1]
+degrees per second per episode.
+Figure 8 also shows the height samples predicted by the
+auxiliary head from the memory readout hk. In simulation,
+these predictions stay accurate beneath, ahead of, and behind
+the robot where the terrain exists only in memory, and on
+the real robot they reconstruct the stepping stones course
+accurately. Because most height samples in tracking fall on the
+flat floor, we increase their auxiliary loss weight from βi = 2.0
+to βi = 15.0. The auxiliary linear velocity head only shapes
+hk during training and is separate from the deployed odometer.
+
+
+--- PAGE 13 ---
+−0.8
+−0.4
+0.0
+Height (m)
+−1.2
+−0.6
+0
+0.6
+1.2
+Distance ahead of the robot (m)
+0
+10
+20
+30
+Height error (cm)
+behind the robot (memory only)
+ahead (in view)
+−0.5
+0
+0.5
+Sideways (m)
+−0.8
+−0.4
+0.0
+Height (m)
+0
+1
+2
+3
+Forward (m)
+−0.8
+−0.4
+0
+Height (m)
+True
+Predicted
+Walk out
+Wait at far end
+Walk home
+Simulation
+Real robot
+Predicted height
+Course layout
+Robot and its path
+Line of the profile
+Fig. 8.
+Height samples predicted by the auxiliary head in simulation at three stages of a round trip with height error over distance ahead of the robot (left),
+and reconstructed on the real robot as a top-down map with the learned odometer path in gold and a centerline profile (right).
+TABLE III
+HYPERPARAMETERS OF PPO ACROSS ALL TASKS.
+Hyperparameter
+Value
+Parallel environments
+8192
+Rollout length
+512 time steps
+Batch size
+4.2 million samples (8192 × 512)
+Epochs per iteration
+4
+Minibatches per epoch
+32
+Iterations
+6000
+Total environment steps
+25.2 billion
+Discount factor γ
+0.99
+GAE λ
+0.7 (stones), 0.95 (tracking)
+Clip range
+0.1
+Entropy coefficient
+0.002 (stones), 0.001 (tracking)
+Learning rate
+4 · 10−4 to 10−5
+Learning rate schedule
+cosine over 6000 iterations
+Maximum gradient norm
+3.0
+Optimizer
+Adam
+C. Training Details
+Table III lists the PPO hyperparameters used across tasks.
+We train all policies in mixed precision on 8 L40S GPUs with
+a shared cosine learning rate schedule for the policy and critic.
+Because each PPO iteration takes multiple minibatch gra-
+dient steps over the same rollout, updating attention weights
+mid-iteration would change which memory entries are dropped
+and cause the importance ratio to compare action probabilities
+conditioned on different memories. Following Liao et al. [40]
+and Li et al. [39], we log the dropped entry index at every
+camera frame during rollout collection and replay the same
+removals across all update epochs.
+Figure 9 ablates the number of parallel environments and
+GPUs (1024 environments per GPU, using 8, 8, 16, and 32
+minibatches per epoch for 1, 2, 4, and 8 GPUs). Although
+0
+15
+30
+45
+60
+Training hours
+0
+0.25
+0.5
+0.75
+1
+Curriculum difficulty
+Stepping stones
+0
+5
+10
+15
+20
+25
+Environment steps (billions)
+Stepping stones
+8192 environments
+4096 environments
+2048 environments
+1024 environments
+Fig. 9.
+Scaling ablations of FORGET-ME-NOT in stepping stones without
+box across 8192, 4096, 2048, and 1024 parallel environments (on 8, 4, 2, and
+1 GPUs) over training hours (left) and environment steps (right).
+fewer environments take more gradient updates per step and
+progress slightly faster over environment steps, scaling to 4096
+and 8192 environments across 4 and 8 GPUs substantially cuts
+wall-clock training time, whereas 1024 and 2048 environments
+progress much more slowly over the same number of hours.
+Figure 10 compares peak per-GPU memory during 8-GPU
+training, showing that FORGET-ME-NOT fits comfortably on
+standard datacenter GPUs, uses less memory than Mamba-2,
+and pays its largest extra memory cost for the separate critic
+memory.
+D. Baselines
+All four baselines match the parameter count of FORGET-
+ME-NOT within 2% and omit the learned odometer, pose
+tags, auxiliary losses, critic memory, and mirrored batches,
+receiving the leg-kinematic step directly in tracking. The
+recurrent baseline uses a single GRU layer of 1267 hidden
+units over CNN depth features, proprioception, and the task
+
+
+--- PAGE 14 ---
+Oracle
+Forget-Me-Not
+− tags
+− aux
+− critic
+Transformer-XL
+GRU
+LSTM
+Mamba-2
+DeltaNet
+No memory
+Recurrent
+History window
+0
+10
+20
+30
+40
+Peak GPU memory (GB)
+32
+31
+30
+31
+23
+18
+14
+14
+34
+18
+13
+14
+13
+Stepping stones
+Fig. 10.
+Peak per-GPU memory during 8-GPU training in stepping stones
+without box, including ablations removing the pose tags, auxiliary losses, and
+critic memory.
+TABLE IV
+MEMORY BACKBONES COMPARED IN THE ABLATIONS OF
+FORGET-ME-NOT AND TOTAL POLICY PARAMETER COUNTS.
+Memory backbone
+Size
+Parameters
+FORGET-ME-NOT
+6 layers, dim. 256, 8 heads
+6.72 M
+GRU
+1184 hidden units
+6.48 M
+LSTM
+1024 hidden units
+6.59 M
+Mamba-2
+12 layers, dim. 256, state dim. 64
+6.55 M
+DeltaNet
+6 layers, dim. 256, 8 heads
+6.49 M
+Transformer-XL (20 s)
+6 layers, dim. 256, 8 heads
+6.49 M
+command, while passing current proprioception to the action
+head [44]. The teacher-student baseline distills the privileged
+oracle into this same recurrent architecture [2, 12, 74]. The
+history window baseline feeds a feedforward policy the current
+depth frame stacked with the nine preceding frames [67, 28].
+The Transformer-XL baseline uses six layers with a sliding
+window of 200 entries (20 s at 10 Hz) [42]. The no memory
+policy drops the memory backbone entirely, while the oracle
+adds privileged height samples and base linear velocity in all
+tasks, box state, lift state, and hand contacts in the box task,
+and relative reference and obstacle poses in tracking.
+Figure 11 replots the learning curves of Figure 4 over wall-
+clock training hours rather than environment steps. Even ac-
+counting for per-step compute differences across architectures,
+FORGET-ME-NOT trains efficiently and stays well ahead of
+every baseline across all three tasks.
+E. Additional Ablations
+In our memory backbone ablations (Section IV-F), we keep
+all other components and hyperparameters of FORGET-ME-
+NOT fixed and replace only the memory backbone (Table IV),
+with 5.20 to 5.31 million parameters per backbone. Mamba-2
+[16] uses 12 layers because each block has roughly half the
+parameters of a Transformer layer, while DeltaNet [69] keeps
+six layers and replaces attention with a delta-rule linear update.
+In the stepping stones tasks, LSTM, Mamba-2, DeltaNet,
+and plain Transformer-XL run at 10 Hz while GRU runs
+at 50 Hz, and in tracking all recurrent backbones run at
+50 Hz. Figure 12 shows the stepping stones learning curves
+for all component and memory backbone ablations, where
+removing critic memory or swapping the memory backbone
+slows training most.
+Figure 13 compares our logarithmic age tag against remov-
+ing the age tag and using a periodic sinusoidal encoding. While
+all variants track waiting times inside the training range, only
+the non-periodic logarithmic age tag keeps leaving-time error
+near zero out to 60 s, whereas removing the age tag causes
+late departures and a periodic sinusoidal encoding leaves early
+and drops to zero by 40 s.
+Figure 14 tests a blindfolded evaluation where all depth
+images are invalidated from a random time during the wait
+until episode end, alongside a control where depth is in-
+validated throughout the entire episode (always blind). The
+blindfolded policy still reaches the full curriculum difficulty
+of 1.0, matching standard FORGET-ME-NOT and the oracle,
+while the always-blind control plateaus around 0.12 and no
+memory stays at zero.
+Figure 15 reports ablations for stepping stones with box
+(a), empty-room tracking drift (b), and object persistence in
+tracking (c). Under occlusion (a), removing attention-based
+entry selection or pose tags leads to complete failure by 16
+stones, while removing critic memory or mirrored batches
+lowers the success rate and generalization past 16 to 18 stones.
+In empty-room tracking (b), removing the learned odometer
+is the only ablation that strongly increases 10 min drift (to
+roughly 3.0 m compared to 1.2 m for FORGET-ME-NOT),
+whereas removing the leg-kinematic step or other components
+stays close to FORGET-ME-NOT. In object persistence (c),
+removing entry selection or pose tags, or switching to a plain
+20 s Transformer-XL, drops avoidance to zero by 73.5 s, and
+switching to a GRU drops to around 53% by 133.5 s. The
+remaining component ablations stay near FORGET-ME-NOT,
+with removing the odometer, auxiliary losses, or age tag still
+keeping avoidance above 77% at 133.5 s.
+Figure 16 compares FORGET-ME-NOT and the oracle
+against a policy without memory trained directly with a 0 s
+wait. Even without waiting, the no-memory policy plateaus
+around 0.19 curriculum difficulty (versus 0.0 with waiting
+and 1.0 for FORGET-ME-NOT and the oracle), confirming that
+memory is still required for the backward walk alone.
+F. Memory Inspection and Scaling
+Figure 17 inspects which memory entries FORGET-ME-
+NOT keeps (a) and attends to (b) during a 30 s wait, and tests
+interventions at the end of the wait across 126 episodes (c).
+By the end of the wait, FORGET-ME-NOT keeps all entries
+from the way out while dropping over half of the waiting
+entries, and directs most of its first-layer long-term attention to
+those way-out entries on the way back. Removing the way-out
+entries or neutralizing their pose tags drops the success rate to
+zero, and shifting their pose tags by 0.3 m drops completion
+to 16 of 126 episodes, whereas removing recent or waiting
+entries has almost no effect.
+Figure 18 evaluates FORGET-ME-NOT (trained up to 30 s)
+on waiting times up to 3600 s. Over 80% of episodes still
+
+
+--- PAGE 15 ---
+0
+10
+20
+30
+40
+50
+Training hours
+0
+0.25
+0.5
+0.75
+1
+Curriculum difficulty
+(a) Stepping stones
+0
+10
+20
+30
+40
+50
+60
+Training hours
+0
+0.25
+0.5
+0.75
+1
+(b) Stones + box
+0
+10
+20
+30
+40
+50
+60
+Training hours
+0
+20
+40
+60
+80
+Completed (%)
+(c) Tracking
+Forget-Me-Not
+Oracle
+Teacher-student
+Recurrent
+Transformer-XL
+History window
+No memory
+Fig. 11.
+Learning curves of Figure 4 plotted over wall-clock training hours for stepping stones without box (a), stepping stones with box (b), and motion
+tracking (c).
+walk back to the start platform after 120 s and about 30% after
+300 s, with a few succeeding after 600 to 1200 s, while longer
+waits fail mostly by not leaving the second platform rather than
+falling (a). Across all outcomes, 100% of the way-out entries
+stay in memory up to 1800 s (b). Meanwhile, slow odometer
+drift while standing causes pose tag error at departure to grow
+with waiting time (c), staying around 0.2 to 0.4 m in episodes
+that still walk back at 600 to 1200 s compared to 0.6 to 0.75 m
+0
+6
+12
+18
+24
+Environment steps (billions)
+0
+0.25
+0.5
+0.75
+1
+Curriculum difficulty
+Stepping stones
+Forget-Me-Not
+Components
+− entry selection
+− pose tags
+− critic memory
+− auxiliary losses
+− mirror
+− age tag
+Memory backbones
+GRU
+LSTM
+Mamba-2
+DeltaNet
+Transformer-XL
+Baseline
+Transformer-XL
+Fig. 12.
+Learning curves of component (solid) and memory backbone
+(dashed) ablations in stepping stones without box over environment steps.
+0
+20
+40
+60
+Waiting time (s)
+0
+25
+50
+75
+100
+Success rate (%)
+(a) Success rate
+0
+20
+40
+60
+Waiting time (s)
+−30
+−10
+10
+30
+Late (+) or early (−) (s)
+(b) Leaving time
+Forget-Me-Not
+− age tag
+sin / cos age code
+Training range
+Fig. 13.
+Ablations of the age tag in stepping stones without box over
+waiting time, showing success rate (a) and leaving-time error relative to the
+commanded wait (b), with shaded training ranges and one standard error
+bands.
+in episodes that leave and fail, and reaching 1.0 to 1.35 m by
+1800 s.
+Figure 19 evaluates scaling FORGET-ME-NOT from 200 to
+440 memory entries and expanding the corridor training range
+to 2 to 32 stones. Because longer corridors introduce more
+terrain to store, 440 entries clearly extend capacity beyond
+200, keeping a success rate near 80% at 32 stones on the 2
+to 10 stone training range and staying above 90% across 2 to
+32 stones while generalizing further on the wider range.
+G. Environment Details
+1) Stepping Stones Without and With Box: In both stepping
+stones tasks, stones are placed with randomized lateral offsets
+between two platforms inside a cluttered room with up to three
+2.4 m walls, one or two staircases (2 to 8 steps), one to four
+pillars, and extra blocks beside the corridor that add visual
+distractors without blocking the path. After each episode, the
+curriculum advances on a completed round trip and steps back
+on failure by 0.01 times the number of consecutive identical
+outcomes.
+Without a box, commanded waiting times are sampled up
+to 20 s in 75% of episodes and between 20 s and 30 s in
+0
+6
+12
+18
+24
+Environment steps (billions)
+0
+0.25
+0.5
+0.75
+1
+Curriculum difficulty
+Stepping stones
+Forget-Me-Not
+No memory
+Blindfolded return
+Oracle
+Always blind
+Fig. 14.
+Learning curves in stepping stones without box when invalidating
+depth images on the way back (Blindfolded return) or throughout the
+episode (Always blind), compared with FORGET-ME-NOT, the oracle, and
+no memory.
+
+
+--- PAGE 16 ---
+1
+4
+8
+12
+16
+20
+24
+Number of stones
+0
+25
+50
+75
+100
+Success rate (%)
+(a) Occlusion: stones + box
+0
+2
+4
+6
+8
+10
+Time (min)
+0
+2
+4
+Median drift (m)
+(b) Drift: empty room
+13.5 33.5
+73.5
+133.5
+Time since last seen (s)
+0
+25
+50
+75
+100
+Walk-ins prevented (%)
+(c) Persistence: object test
+Forget-Me-Not
+Components
+− entry selection
+− pose tags
+− critic memory
+− auxiliary losses
+− mirror
+− age tag
+− odometer
+− leg kinematics
+Memory backbones
+GRU
+Transformer-XL
+Training range
+Fig. 15.
+Component (solid) and memory backbone (dashed) ablations of FORGET-ME-NOT in stepping stones with box over corridor length (a), median
+tracking drift over 10 min in the empty room (b), and object persistence in tracking (c), with shaded training ranges and one standard error bands.
+0
+6
+12
+18
+24
+Environment steps (billions)
+0
+0.25
+0.5
+0.75
+1
+Curriculum difficulty
+Forget-Me-Not
+Oracle
+No memory, trained with
+a waiting time of 0 s
+No memory
+Fig. 16.
+Learning curves in stepping stones without box, comparing
+FORGET-ME-NOT and the oracle against policies without memory trained
+with up to 30 s wait and with a 0 s wait.
+the remaining 25%. The reward terms are listed in Table V.
+Episodes terminate on falls, stepping into a gap, or lack of
+progress. In Figure 5(a), the on-time tolerance is relaxed from
+10% to 2 s for waits shorter than 20 s. In the box task, waiting
+times stay below 20 s, and episodes sample the tall box in
+two thirds of trials and the small box in one third. Because
+the carried tall box sits inside the depth camera’s minimum
+range, it blocks valid depth readings of the stones ahead. Box
+episodes add reaching, lifting, carrying, and placing rewards
+with weights between 1.0 and 8.0 on top of Table V, and also
+terminate if the box is dropped.
+2) Tracking: Reference motions chain BONES-SEED seg-
+ments [9] of at least 2 s using 1 s transitions. Half of the
+segments end with a 0.5 to 2.0 s pause, and backward and
+sideways clips are upsampled so roughly 14% of the motion
+is backward walking. The task command provides current and
+upcoming reference frames in the motion’s local frame, while
+the action head receives the relative reference pose from the
+learned odometer (Section III-D).
+Episodes take place inside a 10 m by 10 m area without
+outer walls, sampling an empty room in 25% of training
+episodes, a landmark room with 3 to 8 off-path obstacles in
+TABLE V
+REWARD TERMS OF THE STEPPING STONES WITHOUT BOX TASK.
+Term
+Weight
+Alive
+1.0
+Linear velocity tracking
+2.5
+Angular velocity tracking
+1.0
+Gait rhythm
+5.0
+Progress over the stepping stones
+1.8
+Foothold on a stone
+15.0
+Touchdown precision
+15.0
+Waiting on the second platform
+25.0
+Action rate
+−2.0
+Base angular velocity (roll and pitch)
+−1.0
+Base orientation
+−10.0
+Foot orientation
+−5.0
+Feet too close
+−10.0
+Default pose
+−0.5
+Foot on the edge of a stone
+−8.0
+Foot overhang
+−8.0
+Foot too close to the side of a stone
+−8.0
+Low torso
+−8.0
+Touchdown impact
+−0.5
+Fast touchdown
+−50.0
+Joint velocity
+−0.1
+Joint acceleration
+−0.0015
+Step of the joint targets
+−0.006
+Jolt of the joint targets
+−0.1
+Step of the torques
+−0.02
+Torque near its limit
+−1.0
+Torque into a joint position limit
+−71.3
+Motor winding heat
+−0.25
+25%, and a cluttered room in 50%. Cluttered rooms reach
+an obstacle density of 0.19 to 0.50 per square meter within
+1.5 m of the path, with half of the obstacles placed directly on
+the reference trajectory. Obstacles are visible from 1 m away
+and include crates, low boxes, pillars, cabinets, walls, chairs,
+tables (20%), box stacks (15%), stairs and platforms (10%),
+and low beams 0.40 to 0.60 m high (10%). Obstacles are
+placed on backward or sideways segments only if they were
+visible earlier, with about 31% of path encounters occurring 5
+to 120 s after leaving view. In a quarter of training episodes,
+the reference starts 2 to 5 m ahead of the robot so the policy
+learns to catch up.
+Episodes terminate on falls or obstacle contact (including
+
+
+--- PAGE 17 ---
+0
+10
+20
+30
+Time since the start of the wait (s)
+0
+25
+50
+75
+100
+Still stored (%)
+(a) Memory entries
+Way-out entries
+Wait entries
+Waiting time
+0
+10
+20
+30
+Time since the start of the wait (s)
+0
+25
+50
+75
+100
+Attention (%)
+(b) First-layer attention
+Recent entries
+Way-out entries
+Wait entries
+0
+25
+50
+75
+100
+Success rate (%)
+Nothing changed
+Recent entries removed
+Wait entries removed
+Age tags equalized
+Pose tags shifted 0.3 m
+Way-out entries removed
+Pose tags neutralized
+(c) Interventions at the end of the wait
+125 / 126
+125 / 126
+124 / 126
+110 / 126
+16 / 126
+0 / 126
+0 / 126
+Fig. 17.
+Memory inspection in stepping stones without box during and after a 30 s wait, showing the percentage of stored memory entries (a), first-layer
+attention share (b), and the success rate across 126 episodes under interventions at the end of the wait (c).
+30
+45
+60
+75
+90
+120
+300
+600 1200 1800 3600
+Waiting time (s)
+0
+25
+50
+75
+100
+Episodes (%)
+(a) Outcome
+30
+60
+120
+300
+600 1200 1800
+Waiting time (s)
+0
+25
+50
+75
+100
+Still stored (%)
+(b) Entries from the way out
+Did not leave
+Left, did not return
+Returned
+30
+60
+120
+300
+600 1200 1800
+Waiting time (s)
+0.0
+0.5
+1.0
+1.5
+Pose tag error (m)
+(c) Pose tag error at departure
+Returned on time
+Returned early or late
+Left, did not return
+Did not leave
+Training range
+Fig. 18.
+Long waiting-time analysis of FORGET-ME-NOT (trained up to 30 s) in stepping stones without box, showing episode outcomes up to 3600 s (a),
+percentage of way-out memory entries still stored at departure or episode end (b), and pose tag position error at departure grouped by episode outcome (c).
+1
+16
+32
+48
+64
+Number of stones
+0
+25
+50
+75
+100
+Success rate (%)
+2 to 10 stones in training
+1
+16
+32
+48
+64
+Number of stones
+0
+25
+50
+75
+100
+2 to 32 stones in training
+200 memory entries
+440 memory entries
+Fig. 19.
+Scaling FORGET-ME-NOT from 200 to 440 memory entries in stepping stones without box, evaluating corridors up to 64 stones when trained on
+2 to 10 stones (left) and 2 to 32 stones (right), with shaded training ranges.
+stepping onto a stair), and during training also if heading
+deviates by more than 45 degrees or ankle or wrist height
+deviates by more than 0.25 m, while horizontal drift alone
+never terminates an episode. The reward terms are listed in
+Table VI, where the position target slides around blocking
+obstacles and moves back toward the robot afterward.
+3) Domain Randomization: Domain randomization is cen-
+tered on our Unitree G1, combining random velocity pushes
+up to 1 m/s, 40 ms joint velocity averaging, velocity-dependent
+joint velocity noise, and damped post-touchdown oscillations
+scaled between 0 and 0.9 of unfiltered real sensor noise. We
+also randomize IMU pitch offsets and angular velocity biases,
+as well as depth camera latency, holes, blurred edges, dropped
+frames, and minimum depth range. In the stepping stones
+tasks, episodes also terminate if motor winding heat exceeds
+a thermal cutoff.
+H. Real-World Deployment
+In the real-world stepping stones trials of Table I and
+Figure 6, both tasks use the same zigzag course, where a trial
+counts as completed once the robot stands back on the start
+platform, and waiting times are read from leg joint velocity
+logs without an external motion capture system. Figure 20
+quantifies camera occlusion during the 24.5 s box trials of
+
+
+--- PAGE 18 ---
+0
+5
+10
+15
+20
+Time since start (s)
+0
+50
+100
+Depth image (%)
+Out
+Wait
+Home
+Stand
+Any return
+Scene
+Small box
+0
+5
+10
+15
+20
+Time since start (s)
+Out
+Wait
+Home
+Stand
+Any return
+Scene
+Tall box
+Fig. 20.
+Share of the depth image with valid depth (closer than 3.9 m) and showing the scene beyond the box (0.5 to 3.9 m) during the real-world small
+box (left) and tall box (right) round trips of Figure 6. Shaded regions mark standing periods.
+TABLE VI
+REWARD TERMS OF THE TRACKING TASK.
+Term
+Weight
+Joint positions
+4.0
+Upper body positions
+4.0
+Leg positions
+4.0
+Body orientations
+1.0
+Body linear velocities
+1.0
+Body angular velocities
+1.0
+Torso orientation
+3.56
+Torso position
+0.5
+Torso position (wide)
+0.5
+Nearness to the human motion
+12.0
+Closing in on the human motion
+4.0
+Action rate
+−0.1
+Joint position limits
+−10.0
+Self-collision
+−1.0
+Torque near its limit
+−1.0
+Near miss of an object
+−30.0
+Touch of an object
+−1000.0
+Limb near an object
+−9.17
+Feet position error
+−40.0
+Foot contact mismatch
+−4.0
+Extra foot contact change
+−10.0
+Figure 6. On the way out, 90% (small box) and 82% (tall
+box) of the depth image shows the scene beyond 0.5 m,
+dropping to 6% and 14% while carrying the box back (and
+6% while waiting with the tall box). Figure 21 breaks down
+Stones
+10 s
+Stones
+30 s
+Stones
+60 s
+Box, small
+10 s
+Box, tall
+10 s
+−1
+0
+1
+2
+Timing error (s)
+Fig. 21.
+Timing error of every real-world trial in Table I, measured as the
+time the robot stays on the second platform minus the waiting time. Black
+lines mark the mean with one standard error.
+all 27 individual stepping stones and box timing errors from
+Table I, showing that every trial inside the training range stays
+within 0.5 s (and within 0.25 s with boxes).
+In real-world motion tracking, the robot follows a 588.5 s
+chain of six reference motions inside a 5.9 m by 7.45 m room
+containing a chair, the small and tall boxes, stone pillars, and
+the stepping stones platforms, stairs, and dividers along the
+walls. Final horizontal drift is measured between the robot’s
+stopping position and the reference endpoint. In the real-world
+persistence test, the small box stands 3.85 m ahead of the start
+mark. The robot walks 2.4 m toward it, turns 180 degrees,
+waits 11 s (keeping the box out of view for roughly 12 to 17 s),
+and then follows a 2.4 m backward reference ending 0.9 m
+past the box’s front face. A trial passes if the robot completes
+the sequence without falling and stops before walking into the
+box.

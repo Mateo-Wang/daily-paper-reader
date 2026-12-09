@@ -1,0 +1,3148 @@
+
+--- PAGE 1 ---
+DriveMoT: A Mixture of Transformers with Plug-in
+Visual Experts for Driving World Action Modeling
+Jiaming Liu1†, Xin Ye1†, Philip Jacobson1, Sungheon Park1, Liam Merino1, Zhen Li1, Yimeng
+Zhang1, Burhan Yaman1‡
+1Uber AV Labs
+†Corresponding authors, ‡Project Lead
+Despite the promising results of world action models (WAMs) for planning in autonomous driving, their
+training objectives mainly target the generated video and trajectories. The semantic and geometric
+content of their intermediate features, which is crucial for planning, typically receives no direct
+supervision. We introduce DriveMoT, a unified framework that efficiently incorporates additional
+visual supervision into planning-oriented WAMs. Its mixture-of-transformers (MoT) backbone jointly
+denoises future video latents and ego trajectories. A plug-in visual expert explicitly supervises the
+future representations used for planning with the outputs of a frozen teacher, either DINOv3 features or
+metric depth. Because the backbone never reads the visual expert, such an expert is needed only during
+training. It can be omitted at inference without introducing any planning latency. Under matched
+NAVSIM-only training conditions, both instantiations improve planning on NAVSIM and NAVSIM-v2.
+On navhard, DriveMoT-DINO reaches 41.0 EPDMS, 7.6% above the strongest compared driving WAM.
+Scaling to 1,000 additional hours of driving videos without human annotations or trajectory supervision
+further raises this score by 7.1% to 43.9. Further evaluations demonstrate zero-shot planning on
+nuScenes and in closed-loop HUGSIM driving, as well as robust planning under visual corruptions.
+Project: https://jiamingliu-jeremy.github.io/DriveMoT
+Date: December 9, 2026
+1 Introduction
+World action models (WAMs) jointly model future observations and actions. They have been explored in both
+robotics and autonomous driving [20, 25, 33, 39, 49]. By adapting pretrained video models, driving WAMs
+bring knowledge of scene dynamics to trajectory planning [38, 45, 54]. Driving policies can therefore learn
+from the visual information in videos, not from trajectory supervision alone.
+As shown in Fig. 1a, current driving WAMs typically denoise future video together with ego trajectories, using
+a video expert and an action expert [33, 39, 45, 54]. Their video and planning losses, however, are defined on
+the generated outputs. The video loss focuses on minimizing appearance errors, whereas the planning loss
+covers only a few future waypoints. These losses therefore shape the intermediate future states indirectly.
+The semantic and geometric content of these states, such as the road layout or the surrounding agents, is
+crucial for planning but receives no direct supervision. Recent work addresses this limitation with explicit
+scene supervision, as in Fig. 1b. These methods generate depth, geometry, or other scene targets jointly
+with video and actions [16, 34, 38, 47, 59], emit perception outputs as policy tokens [10], or supervise the
+generated video with geometric foundation models [7]. Although such work establishes the value of scene
+structure for planning, most of these methods still apply the supervision to generated outputs rather than to
+the intermediate future states.
+In this work, we instead supervise the intermediate future states directly, as illustrated in Fig. 1c, without
+changing the video–action generation path. Our approach builds on the finding that aligning the intermediate
+features of a diffusion transformer with a frozen encoder improves generation [50]. Related auxiliary objectives
+have also been explored in driving and robotic WAMs [35, 46, 48, 51]. Here, we study a visual expert that
+receives the future states of both the video and action experts but can be omitted at inference. We ask
+whether this design improves planning, both in-domain and under distribution shift.
+1
+arXiv:2612.12541v1  [cs.CV]  8 Dec 2026
+
+
+--- PAGE 2 ---
+Video
+Action
+future video
+trajectory
+past
+frames
+joint
+attention
+(a) Video–action MoT
+Video
+Depth
+Action
+future video
+depth
+trajectory
+past
+frames
+generated at
+inference
+(b) Joint generation
+Video
+Action
+read
+∇L
+Visual
+expert
+
+
+teacher
+future video
+trajectory
+DINO / depth
+past
+frames
+optional at
+inference
+(c) DriveMoT (ours)
+30
+35
+40
+45
+35.1
+DriveVA
+1×C
+35.9
+DriveWAM
+1×C
+36.6
+GeoWAM
+8×C
+38.1
+PhysWAM
+3×C
+39.9
+Base
+1×C
+40.5
++Depth
+1×C
+41.0
++DINO
+1×C
+43.9
++1k h PAI
+1×C
+unlabeled
++15.2%
++7.6%
+(d) NAVSIM-v2 navhard (EPDMS ↑)
+Figure 1 Plug-in visual experts without human annotations. Our visual expert only receives the future states
+of a video–action MoT and predicts the outputs of frozen teachers. It can therefore be removed at inference without
+changing the MoT. Adding 1,000 h of PAI [37] videos further improves planning (last bar).
+We introduce DriveMoT, a unified plug-in framework that adds semantic or geometric supervision from
+frozen teachers to planning-oriented WAMs, shown in Fig. 2. Its backbone, built on a pretrained video
+diffusion model, is a mixture of transformers (MoT) with a video expert and an action expert. Given camera
+observations, the two experts denoise future video latents and ego trajectories together through joint attention.
+A visual expert receives the future states of the two experts through future-indexed registers. From these
+states, it predicts the dense outputs of a frozen teacher on the future frames. The same register interface
+serves different teachers. We demonstrate it with two widely used targets [38, 47, 48, 50], using DINOv3
+patch features [40] for DriveMoT-DINO and metric depth [61] for DriveMoT-Depth. Because the backbone
+never reads the visual expert, the expert introduces no input dependency and can be omitted at inference.
+Since the teacher targets come from video frames alone, the visual supervision requires no HD maps or
+semantic labels. Such annotations are costly to obtain at scale, whereas driving videos are abundant. In a
+scaling study, we pretrain the video expert and the plug-in visual expert on additional driving videos without
+trajectory supervision, then train for planning on NAVSIM with trajectory supervision. We observe consistent
+planning improvements as more videos are added, suggesting that DriveMoT can scale with driving videos
+without human annotations. We also transfer it zero-shot to open-loop planning on nuScenes and closed-loop
+driving in HUGSIM. Finally, we show its robustness to visual corruptions. Our contributions are threefold:
+• We introduce DriveMoT, a general and efficient plug-in framework that supervises the future representa-
+tions of planning-oriented WAMs with frozen teachers. Its visual expert predicts dense teacher outputs
+from the intermediate future states of both the video and action experts. Different teachers share this
+expert interface. Because the expert shapes the backbone only through training gradients, it adds no
+latency and can be omitted at inference.
+• We demonstrate the framework with two widely used teacher targets, DINOv3 patch features and metric
+depth, neither of which requires human annotations. Under matched data and training settings, each
+improves planning. The two variants achieve the best results among the compared driving WAMs on
+NAVSIM, with comparable or better zero-shot results on nuScenes and HUGSIM.
+• We show that DriveMoT is data-scalable without human annotations. Since visual world adaptation
+requires no direct trajectory supervision, we scale it with up to 1,000 h of PAI [37] driving videos.
+Planning improves consistently, from 41.0 to 43.9 EPDMS on navhard. The visual expert adds a further
+gain with and without the additional videos.
+2 Related Work
+End-to-end driving. End-to-end planners map sensor observations directly to future trajectories [4, 14, 18].
+These planners are commonly trained with dense perception labels, such as 3D boxes or HD maps. Later
+methods improve trajectory generation or selection [24, 26, 29] or compress visual features for efficient
+planning [21].
+Other planners build on pretrained vision-language models (VLMs) [22, 28, 60].
+Video
+generative pretraining offers a complementary source of priors on scene dynamics [33].
+World models and world action models. Generative models of driving scenes support simulation [9, 12],
+data synthesis [8], and planning [55, 57]. Planning-oriented world models couple future prediction with decision
+2
+
+
+--- PAGE 3 ---
+Future Video
+8 frames, t+0.5 s to t+4 s
+Trajectory
+8 waypoints, t+0.5 s to t+4 s
+Future DINO Features
+frozen DINOv3 · 15×26 · Lsem
+Future Metric Depth
+frozen DVGT-2 · 288×512 · Ldep
+×30
+Video Expert
+Q
+K
+history only
+all tokens
+Joint
+Attention
+Action Expert
+Q
+K
+all tokens
+×5
+Visual Expert
+σ-modulated
+optional at inference
+K, V : [ registers; f(ℓ); a(ℓ) ], ℓ∈S
+FFN
+f(ℓ), a(ℓ)
+∇Lvis only
+DriveMoT
++
+History + Future Frames
+VAE Encoder
++ noise
+VAE Decoder
+Text Instruction
++
+Ego State + Noisy Trajectory
+MLP Embed
+Action Head
+t+0.5 s
+t+4 s
+Future-Indexed Registers
+Attention Mask with Registers
+Q
+K
+history latent
+future latent
+action token
+register
+attends
+masked
+user choice
+DINO Head
+Depth Head
+Figure 2
+DriveMoT overview. In each MoT block, video and action experts interact through joint attention.
+A plug-in visual expert receives the world action states f (ℓ) and a(ℓ) of the selected MoT blocks ℓ∈S through
+future-indexed registers. A prediction head maps the registers to the targets of a frozen teacher, either DINOv3
+features or DVGT-2 metric depth. Since the visual expert affects the backbone only through gradients of Lvis, it can
+be omitted at inference. Light input tokens are clean, whereas dark ones are noisy.
+making [27, 45, 52, 53]. A line of WAMs builds on pretrained video generative models, following their use in
+robot manipulation [20, 25, 49]. In driving, such WAMs generate future videos jointly with trajectories [33, 39]
+or use video generation only as training supervision [54]. Other driving WAMs add explicit scene supervision
+through depth or metric-geometry prediction [34, 38, 59], perception tokens [10], or geometric losses on the
+generated frames [7]. In robot manipulation, ModAR [16] generates depth and other scene modalities before
+the actions. Most of these models supervise generated outputs rather than the intermediate future states
+used for planning. An exception is EponaV2 [47], an autoregressive world model initialized from a VLM,
+whose depth and semantic heads decode the future features read by its planner. DriveMoT supervises the
+intermediate future states of a video diffusion WAM with a visual expert that is optional at inference.
+Representation learning for generative models. Aligning the intermediate features of diffusion trans-
+formers with a frozen pretrained encoder, as in REPA [50], accelerates training and improves generation.
+Later work derives the alignment target from the model itself [3, 19]. ReWorld [46] studies representation
+objectives for driving WAMs without an external teacher. Robust-WAM [48] aligns query tokens in the action
+stream of a pretrained robot WAM with global DINOv3 embeddings of future frames. GeoSem-WAM [35],
+another robot WAM, supervises intermediate video features through training-only dense prediction heads.
+Other robot policies add auxiliary geometric or semantic objectives [44, 51]. Frozen foundation models such
+as DINOv3 [40] and DVGT-2 [61] provide dense semantic or geometric targets without human annotations.
+In DriveMoT, a visual expert outside the backbone predicts these targets from the future video and action
+states through future-indexed registers. Unlike the gated residual branches of DreamWAM [51] or the aligned
+queries of Robust-WAM, our expert adds no input to the backbone in training or inference. This design also
+allows driving videos without trajectory supervision to benefit planning through visual adaptation, as our
+scaling study suggests in Fig. 4.
+3 Methods
+An overview of DriveMoT is shown in Fig. 2. Our video–action MoT builds on existing WAM formulations [33,
+39, 45, 54], with design choices tailored to our framework. Our main contribution is the plug-in visual expert
+in Sec. 3.3, which supervises intermediate video and action states with dense future-frame targets without
+adding inference cost.
+3
+
+
+--- PAGE 4 ---
+3.1 Preliminaries
+Conditional flow matching. We use conditional flow matching [32] for future video prediction and trajectory
+planning. A clean target x0 is mixed with independent Gaussian noise ϵ ∼N(0, I) at a sampled flow time σ,
+xσ = (1 −σ)x0 + σϵ,
+σ ∈[0, 1].
+(1)
+Given the observed context C, the conditional velocity predictor uθ is trained by minimizing
+LFM = E
+h
+w(σ)
+uθ(xσ, σ; C) −(ϵ −x0)
+2
+2
+i
+,
+(2)
+where w(σ) ≥0 weights the loss at each noise level. At inference, we start from Gaussian noise and integrate
+the learned velocity field from σ = 1 to 0.
+3.2 Unified World Action Modeling
+Conditions and targets. At driving decision time t, the inputs are the N most recent camera frames, the
+ego state st, and a templated text instruction ct specifying a high-level navigation command and the current
+ego speed. A frozen video VAE encodes the observed frames as zH and the future training clip as z0. The
+trajectory target a0 ∈RK×3 contains K = 8 waypoints, each a normalized ego pose with planar position and
+heading. With Ct = (zH, st, ct), we learn the joint conditional model pθ(z0, a0 | Ct). At a shared flow time σ,
+the two targets are corrupted to zσ and aσ, while the conditions in Ct remain clean.
+Input tokenization. The patch embedding Pv of the video expert projects each 2 × 2 latent patch to a
+dv-dimensional token, giving the history tokens h = Pv(zH) and the future-video tokens f = Pv(zσ). The
+observed planar velocity ˙pt and each noisy waypoint of aσ are embedded into one token each by MLPs,
+yielding K + 1 action tokens a of dimension da < dv, whose clean velocity prefix is not regressed. A dedicated
+cross-attention branch conditions the action expert on the ego state st, and both experts cross-attend to the
+instruction ct.
+Heterogeneous MoT. The video expert is the pretrained video diffusion transformer, and the action expert
+is a narrower transformer with the same number of blocks. In each block, the two experts keep separate
+projections and feed-forward layers but attend jointly in a shared head space. In the joint self-attention mask,
+the history tokens h attend only to history tokens, whereas the future video tokens f and action tokens a
+attend to all tokens of both experts. The history tokens h thus do not depend on f or a. Since their flow
+time is also fixed at zero, we compute the history keys and values once per decision, reusing them across all
+denoising steps.
+Joint velocity prediction. Output heads on the future-video tokens f and the K waypoint tokens of a
+predict both velocities (buv, bua) = uθ(zσ, aσ, σ; Ct), where θ = (θv, θa) collects the parameters of both experts.
+Each stream follows Eq. (2) with independent noise, denoting ϵv for the video and ϵa for the trajectory. The
+video loss LFM,v regresses buv onto ϵv −z0, whereas the planning loss LFM,a regresses bua onto ϵa −a0. Both
+losses average the squared error over the predicted future entries.
+World action coupling. Through joint attention with the video DiT in every block, the action tokens a
+attend to the future-video tokens f. Each trajectory update is therefore conditioned on the future video zσ
+being generated at the same flow time σ. The squared-error loss LFM,a is minimized over all predictors by the
+conditional mean as
+bu⋆
+a = E[ϵa −a0 | zσ, aσ, σ, Ct].
+(3)
+3.3 Learning Future Visual Representations
+The visual expert supervises intermediate future states by predicting frozen-teacher targets [48, 50], without
+changing the inputs or outputs of the video and action experts. The teacher targets come from video frames
+and require neither trajectory labels nor manual scene annotations. The expert interface is shared across
+teachers, whereas the targets, prediction head, and loss are teacher-specific. We demonstrate the interface
+with two widely used targets, semantic features for representation alignment [48, 50] and depth for geometric
+supervision [38, 47, 59].
+4
+
+
+--- PAGE 5 ---
+Future-indexed registers. In our implementation, the VAE compresses eight future frames into the two
+latent frames of z0, whereas visual expert supervision covers all eight frames. The visual expert therefore
+keeps its own learnable registers R(0), one per future frame and spatial location, without changing the
+pretrained video tokenization Pv. For expert k ∈{sem, dep} with parameters ϕk, the teacher targets Yk and
+the predictions bYk are
+Yk = sg
+ Tk(Otarget)
+
+,
+bYk = Rϕk({f (ℓ), a(ℓ)}ℓ∈S, σ),
+(4)
+where Tk applies the frozen teacher to the recorded training frames Otarget and converts the future-frame
+outputs into targets, while sg stops gradients. The expert Rϕk reads the future-video states f (ℓ) and the
+action states a(ℓ) after each selected backbone block ℓ∈S. As in Q-Former [23] and Perceiver IO [17], its
+j-th block uses the registers as queries to read the features of the j-th selected block ℓj ∈S. Omitting the
+σ-dependent modulation and the feed-forward layer, the update is denoted as
+R(j) = R(j−1) + Attn(Q, K, V ),
+K = [Kr; KF; KA],
+V = [Vr; VF; VA],
+(5)
+where [·; ·] concatenates tokens, and the queries Q of the multi-head attention Attn are projected from R(j−1).
+The sources s ∈{r, F, A} are the registers, f (ℓj), or a(ℓj), each with its own projections to the keys Ks and
+values Vs. The action source is used whenever the action expert is present. Then a prediction head maps the
+register states to bYk.
+In Eq. (5), the backbone features serve only as keys and values. The registers have no direct access to the
+history tokens h, while the backbone never reads the register states R(j) or their predictions bYk. The visual
+expert loss still backpropagates through the selected features f (ℓ) and a(ℓ), ℓ∈S. It can therefore train the
+representations used for video prediction and planning without adding an input dependency. Because the
+interface is one-way, the trained visual expert is optional at inference. Register updates and gradient paths
+are detailed in Appendices A.2 and A.3.
+Semantic instantiation.
+The semantic expert predicts the patch features Ysem of a frozen DINOv3
+teacher [40] on the future frames, pooled to the register grid. Retaining patch positions preserves spatial
+supervision rather than reducing each frame to one global embedding. With the target features ybi of Ysem
+and the predictions bybi for future-frame patch i of sample b, we minimize
+Lsem =
+1
+|B+|
+X
+b∈B+
+P
+i mbi[1 −cosim(bybi, ybi)]
+P
+i mbi
+,
+(6)
+where B+ contains the samples with valid targets under the validity mask mbi.
+Geometric instantiation. The geometric expert decodes its multi-level register states R(j) with a Dense
+Prediction Transformer (DPT) head initialized from Depth Anything 3 [31]. DVGT-2 [61] supplies the future
+metric-depth targets Ydep, with depths di and confidences qi for each future-frame pixel i. With the predictions
+ˆdi bounded below by ϵd > 0 as ¯di = max( ˆdi, ϵd), we minimize
+Ldep = E
+"P
+i ωi ρ(log ¯di −log di)
+P
+i ωi
+#
+,
+(7)
+where ρ is the SmoothL1 penalty. The log residual measures relative depth error. The weights ωi grow with
+qi and vanish on invalid targets. For the selected expert k, we use ϕ = ϕk and Lvis = Lk.
+3.4 Training Objective
+We jointly train the three experts (θv, θa, ϕ) while the VAE, text encoder, and teachers remain frozen. Our
+training objective, with loss weights λa and λvis, is
+Ltotal = LFM,v + λaLFM,a + λvisLvis.
+(8)
+5
+
+
+--- PAGE 6 ---
+Method
+Stage
+NC↑
+DAC↑
+DDC↑
+TLC↑
+EP↑
+TTC↑
+LK↑
+HC↑
+EC↑
+EPDMS↑
+S1
+96.8
+83.3
+99.0
+99.6
+84.6
+95.3
+96.4
+97.6
+78.2
+DriveVLA-W0 [27]
+S2
+76.8
+64.3
+79.9
+98.3
+89.2
+75.0
+46.8
+95.8
+53.1
+24.4
+S1
+96.2
+79.6
+99.1
+99.6
+84.1
+95.1
+94.2
+97.6
+79.1
+LTF [4]
+S2
+77.8
+70.2
+84.3
+98.1
+85.1
+75.7
+45.4
+95.7
+76.0
+25.1
+S1
+95.8
+87.6
+97.8
+99.8
+84.4
+94.7
+92.9
+97.8
+28.9
+SGDrive [22]
+S2
+79.4
+65.4
+79.1
+98.9
+88.9
+75.3
+42.7
+96.4
+29.6
+25.5
+S1
+96.4
+78.9
+98.7
+99.8
+82.6
+95.6
+94.4
+97.6
+74.2
+ReCogDrive [28]
+S2
+80.2
+65.0
+82.4
+98.7
+85.2
+76.9
+43.8
+96.6
+71.8
+25.7
+S1
+97.3
+89.1
+99.2
+99.6
+84.3
+97.1
+96.2
+97.8
+67.6
+DriveLaW [45]
+S2
+82.5
+67.6
+83.5
+98.1
+84.8
+78.5
+45.8
+96.4
+57.3
+30.6
+S1
+97.2
+91.3
+98.4
+99.8
+84.8
+95.5
+95.5
+97.5
+71.4
+DVGT-2 [61]
+S2
+77.8
+73.8
+81.3
+98.3
+91.5
+73.2
+48.0
+83.9
+45.1
+31.7
+S1
+96.5
+86.6
+99.2
+99.5
+84.4
+95.1
+94.4
+97.7
+76.4
+LTFv6 [36]
+S2
+79.8
+75.5
+86.2
+97.8
+89.5
+76.0
+50.0
+95.2
+66.7
+31.9
+S1
+97.9
+92.8
+99.6
+99.6
+82.4
+97.1
+97.4
+97.8
+76.3
+DriveVA [33]
+S2
+84.4
+75.2
+85.3
+98.0
+86.9
+80.4
+49.2
+96.4
+44.9
+35.1
+S1
+97.2
+92.4
+99.7
+99.3
+84.6
+96.0
+98.2
+97.8
+80.9
+DriveWAM [39]
+S2
+82.2
+76.1
+85.9
+98.4
+87.0
+77.5
+49.9
+95.2
+73.0
+35.9
+S1
+97.7
+91.5
+99.1
+99.8
+83.8
+95.8
+96.0
+97.8
+79.0
+GeoWAM [34]
+S2
+80.4
+76.3
+87.3
+98.7
+88.9
+76.2
+49.9
+94.0
+56.0
+36.6
+S1
+98.0
+92.0
+99.7
+99.6
+83.8
+96.2
+97.3
+97.8
+71.6
+SimWAM [54]
+S2
+81.8
+78.6
+87.3
+98.4
+86.3
+78.6
+49.5
+96.3
+69.9
+37.6
+S1
+96.9
+90.9
+99.0
+99.6
+83.8
+95.6
+95.8
+97.8
+67.6
+PhysWAM [38]
+S2
+83.9
+80.2
+87.3
+98.7
+88.7
+81.6
+48.9
+95.3
+54.4
+38.1
+S1
+96.2
+92.4
+95.7
+99.6
+83.8
+96.0
+94.7
+96.4
+60.9
+NavFormer [2]
+S2
+85.7
+81.0
+83.5
+97.6
+90.1
+82.4
+48.2
+94.9
+48.4
+34.1
+S1
+97.3
+90.7
+99.4
+100.0
+83.3
+97.3
+97.3
+97.6
+60.9
+EponaV2 [47]
+S2
+83.6
+78.0
+88.0
+98.9
+86.0
+80.3
+50.1
+96.1
+52.0
+36.1
+S1
+97.1
+94.4
+98.8
+99.8
+83.9
+96.9
+94.7
+96.4
+66.2
+RAP-DINO [6]
+S2
+83.2
+83.9
+87.4
+98.0
+86.9
+80.4
+52.3
+95.2
+52.4
+39.6
+S1
+98.0
+95.8
+99.8
+99.8
+82.9
+97.3
+97.1
+97.8
+82.2
+DriveMoT-Base (Ours)
+S2
+85.8
+78.1
+88.9
+98.4
+83.9
+82.1
+52.7
+96.7
+56.1
+39.9
+S1
+97.8
+96.7
+99.9
+99.8
+84.1
+97.3
+97.8
+97.6
+80.4
+DriveMoT-Depth (Ours)
+S2
+83.8
+76.8
+89.2
+98.4
+85.8
+79.7
+52.6
+96.5
+60.1
+40.5
+S1
+97.7
+96.1
+99.8
+99.8
+83.7
+97.0
+97.4
+97.8
+80.7
+DriveMoT-DINO (Ours)
+S2
+85.5
+78.5
+88.4
+98.3
+84.6
+81.2
+51.4
+96.7
+58.9
+41.0
+Table 1 Performance on the NAVSIM-v2 navhard benchmark. S1 and S2 denote the per-stage results of the official
+two-stage protocol, while EPDMS is the overall score. Bold: best; underline: second best, ranked separately for each
+stage. Methods in gray use reinforcement learning (RL) or additional training data and are excluded from the ranking.
+Note that only the planning loss LFM,a uses future ego poses as supervision targets. In practice, this allows us
+to first adapt the video and visual experts (θv, ϕ) with LFM,v + λvisLvis on driving videos conditioned on ct,
+without an action expert. We then introduce the action expert and jointly optimize Ltotal on trajectory-labeled
+data, as detailed in Sec. 4.2. Through joint attention, the action expert θa learns to plan from the future
+representations shaped by these two losses. The planning loss LFM,a also adapts the video expert θv, while
+LFM,v and Lvis keep supervising its future representations. This schedule lets additional driving videos without
+trajectory supervision contribute to the future representations used for planning.
+4 Experiments
+4.1 Datasets
+NAVSIM [5] contains real-world driving logs, with 103k samples in navtrain and 12k in navtest. We evaluate
+on the two-stage navhard split of NAVSIM-v2 [2] with EPDMS. We write S1 and S2 for its per-stage scores.
+On navtest, we report PDMS from NAVSIM-v1 as well as EPDMS from NAVSIM-v2. Unless otherwise
+stated, our models are trained only on navtrain, following the data protocol of prior work [21, 33, 39].
+For zero-shot transfer, the NAVSIM-trained models are evaluated without fine-tuning on nuScenes [1] and
+HUGSIM [58]. On HUGSIM, we report the released imitation-learning model of SimWAM [54], because its
+RL model fine-tuned on NAVSIM with the PDMS reward performs worse. On nuScenes, we strictly follow
+6
+
+
+--- PAGE 7 ---
+Method
+Sensors
+NAVSIM v1
+NAVSIM v2
+NC↑DAC↑EP↑TTC↑
+C↑
+PDMS↑NC↑DAC↑DDC↑TLC↑EP↑TTC↑LK↑HC↑EC↑EPDMS↑
+Human Agent
+–
+100.0
+100.0
+87.5
+100.0
+99.9
+94.8
+100.0
+100.0
+99.8
+100.0
+87.4
+100.0
+100.0
+98.1
+90.1
+94.5
+Traditional E2E planners
+TransFuser [4]
+3×C+L
+97.7
+92.8
+79.2
+92.8
+100.0
+84.0
+96.9
+89.9
+97.8
+99.7
+87.1
+95.4
+92.7
+98.3
+87.2
+84.0
+DiffusionDrive [29]
+3×C+L
+98.2
+96.2
+82.2
+94.7
+100.0
+88.1
+98.2
+96.2
+99.5
+99.8
+87.4
+97.3
+96.9
+98.4
+87.7
+88.2
+WoTE [26]
+3×C+L
+98.5
+96.8
+81.9
+94.9
+99.9
+88.3
+98.5
+96.8
+98.8
+99.8
+86.1
+97.9
+95.5
+98.3
+82.9
+87.7
+BeyondDrive [43]
+3×C
+98.4
+97.9
+83.7
+95.0
+100.0
+89.7
+98.4
+97.9
+99.5
+99.8
+87.8
+98.0
+97.3
+98.3
+88.5
+90.1
+VLM-based planners
+ReCogDrive [28]
+3×C
+97.9
+97.3
+87.3
+94.9
+100.0
+90.8
+–
+DriveVLA-W0 (Flow-Matching) [27] 1×C
+98.4
+95.3
+80.9
+95.2
+100.0
+87.2
+98.4
+95.2
+99.4
+99.9
+86.6
+97.9
+97.8
+98.3
+82.7
+86.9
+DriveVLA-W0 (Query-Base) [27]
+1×C
+98.7
+99.1
+83.3
+95.3
+99.3
+90.2
+98.5
+99.1
+98.0
+99.7
+86.4
+98.1
+93.2
+97.9
+58.9
+86.1
+SGDrive [22]
+1×C
+98.6
+97.8
+85.8
+96.2
+100.0
+91.1
+98.6
+94.3
+99.5
+99.9
+86.0
+97.9
+96.1
+98.3
+85.9
+86.2
+World-model-based planners
+Epona [52]
+1×C
+97.9
+95.1
+80.4
+93.8
+99.9
+86.2
+–
+PWM [53]
+1×C
+98.6
+95.9
+81.8
+95.4
+100.0
+88.1
+98.8
+95.9
+99.4
+99.9
+86.4
+98.4
+97.6
+98.3
+85.3
+88.2
+DriveLaW [45]
+1×C
+99.0
+97.1
+81.3
+96.7
+100.0
+89.1
+98.7
+96.9
+99.6
+99.8
+87.5
+98.3
+97.6
+98.4
+77.4
+88.6
+DriveVA [33]
+1×C
+99.2
+97.5
+83.5
+98.7
+100.0
+90.9
+99.2
+97.8
+99.7
+99.9
+86.7
+98.8
+98.1
+98.3
+83.1
+90.2
+DriveWAM [39]
+1×C
+98.3
+98.1
+84.3
+95.2
+100.0
+90.1
+98.3
+98.1
+99.7
+99.8
+87.9
+97.7
+98.2
+98.3
+88.9
+90.5
+PhysWAM [38]
+3×C
+99.0
+97.5
+88.7
+98.5
+99.8
+91.4
+99.0
+97.5
+99.3
+99.8
+88.7
+98.5
+96.5
+98.6 90.5
+90.3
+DVGT-2 [61]
+8×C
+98.7
+97.9
+84.3
+95.8
+100.0
+90.3
+98.7
+97.9
+99.7
+99.9
+87.9
+98.0
+98.2
+98.2
+77.0
+89.6
+GeoWAM [34]
+8×C
+–
+98.7
+97.7
+99.7
+99.9
+87.0
+98.1
+97.9
+98.3
+86.8
+90.2
+DriveDreamer-Policy [59]
+3×C
+98.4
+97.1
+83.5
+95.1
+100.0
+89.2
+98.4
+97.1
+99.5
+99.9
+87.9
+97.7
+97.6
+98.3
+79.4
+88.7
+4D-WAM [7]
+1×C
+99.1
+97.9
+84.6
+96.6
+100.0
+90.9
+–
+90.6
+SimWAM [54]
+1×C
+98.5
+99.1
+86.5
+96.1
+99.8
+91.9
+98.6
+98.0
+99.7
+99.9
+87.5
+98.4
+97.9
+98.3
+84.4
+90.2
+EponaV2 [47]
+1×C
+–
+98.5
+97.4
+99.5
+99.9
+87.9
+98.1
+97.7
+98.2
+77.4
+88.9
+DriveMoT-Base (Ours)
+1×C
+99.0
+98.3
+83.8
+98.7
+100.0
+91.5
+99.0
+98.3
+99.8
+99.9
+86.7
+98.7
+98.4
+98.3
+86.6
+90.9
+DriveMoT-Depth (Ours)
+1×C
+99.2
+98.5
+84.9
+98.8
+100.0
+92.2
+98.7
+98.7
+99.8
+99.9
+87.5
+98.5
+98.3
+98.3
+86.8
+91.3
+DriveMoT-DINO (Ours)
+1×C
+98.8
+98.8
+84.8
+98.5
+100.0
+92.1
+98.9
+98.6
+99.8
+99.9
+87.2
+98.7
+98.4
+98.3
+87.0
+91.4
+Table 2
+Performance on the NAVSIM navtest split under the NAVSIM-v1 (PDMS) and NAVSIM-v2 (EPDMS)
+metrics, with their sub-metrics as defined in Appendix B.1. C denotes camera and L denotes LiDAR, and – marks
+results that are not available. Bold: best; underline: second best. Results in gray use RL and are excluded from the
+ranking.
+1
+2
+3
+4
+5
+Degradation level
+90.0
+91.0
+92.0
+PDMS
+1
+2
+3
+4
+5
+Degradation level
+86.0
+88.0
+90.0
+92.0
+1
+2
+3
+4
+5
+Degradation level
+90.0
+91.0
+92.0
+1
+2
+3
+4
+5
+Degradation level
+90.0
+91.0
+92.0
+(a) Low light
+(b) Over-exposure
+(c) Sensor noise
+(d) Fog
+Method
+DriveVA
+SimWAM
+DriveWAM
+DriveMoT-Base (Ours)
+DriveMoT-DINO (Ours)
+DriveMoT-Depth (Ours)
+Figure 3 Robustness to visual corruptions. PDMS (↑) under low light, over-exposure, sensor noise, and fog at
+degradation levels 1–5. Example images show each corruption at levels 3 and 5. Both DriveMoT variants stay above
+all three baselines at every degradation level.
+the zero-shot setting of DriveVA [33] and report L2 error and collision rate at 1, 2, and 3 s on the validation
+split. HUGSIM reconstructs real driving scenes as photorealistic 3D environments for closed-loop driving. We
+strictly follow the HUGSIM protocol of DrivoR [21], which corrects anomalies in the official evaluation and
+simulation code. It uses the 345 scenarios of the pre-challenge test set at four difficulty levels and reports
+route completion (RC) and the HUGSIM Driving Score (HD-Score), which combines RC with NC, DAC, TTC,
+and comfort. For the scaling study, videos from PhysicalAI-Autonomous-Vehicles (PAI) [37] are additionally
+used for visual world adaptation.
+4.2 Implementation Details
+The video expert is initialized from Wan2.2-TI2V-5B [42], and its frozen causal VAE encodes 480 × 832
+front-camera frames following [33]. The action expert is a narrower transformer with the same 30 blocks. The
+model predicts eight future frames and K = 8 waypoints at 0.5 s intervals, and inference jointly integrates the
+video and trajectory velocities with three Euler steps. Further details are provided in Appendix B.2.
+7
+
+
+--- PAGE 8 ---
+Method
+nuScenes
+Finetune
+L2 (m)↓
+Collision (%)↓
+1s
+2s
+3s
+Avg.
+1s
+2s
+3s
+Avg.
+ST-P3 [13]
+✓
+1.33
+2.11
+2.90
+2.11
+0.23
+0.62
+1.27
+0.71
+UniAD [14]
+✓
+0.48
+0.96
+1.65
+1.03
+0.05
+0.17
+0.71
+0.31
+OccNet [41]
+✓
+1.29
+2.13
+2.99
+2.14
+0.21
+0.59
+1.37
+0.72
+OccWorld [55]
+✓
+0.52
+1.27
+2.41
+1.40
+0.12
+0.40
+2.08
+0.87
+VAD-Tiny [18]
+✓
+0.60
+1.23
+2.06
+1.30
+0.31
+0.53
+1.33
+0.72
+VAD-Base [18]
+✓
+0.54
+1.15
+1.98
+1.22
+0.04
+0.39
+1.17
+0.53
+GenAD [56]
+✓
+0.36
+0.83
+1.55
+0.91
+0.06
+0.23
+1.00
+0.43
+Doe-1 [57]
+✓
+0.50
+1.18
+2.11
+1.26
+0.04
+0.37
+1.19
+0.53
+Epona [52]
+✓
+0.61
+1.17
+1.98
+1.25
+0.01
+0.22
+0.85
+0.36
+DriveVLA-W0 [27]
+✗
+0.43
+1.26
+2.60
+1.43
+0.22
+0.66
+1.42
+0.77
+GeoWAM [34]
+✗
+0.39
+1.16
+2.22
+1.26
+0.03
+0.06
+0.19
+0.09
+DriveVA [33]
+✗
+0.33
+0.76
+1.43
+0.84
+0.00
+0.07
+0.12
+0.06
+DriveWAM [39]
+✗
+0.28
+0.81
+1.80
+0.96
+0.00
+0.05
+0.14
+0.06
+SimWAM [54]
+✗
+0.29
+0.82
+1.77
+0.96
+0.00
+0.03
+0.11
+0.05
+DriveMoT-Base (Ours)
+✗
+0.29
+0.83
+1.63
+0.92
+0.05
+0.03
+0.08
+0.06
+DriveMoT-Depth (Ours)
+✗
+0.27
+0.80
+1.63
+0.90
+0.05
+0.02
+0.07
+0.05
+DriveMoT-DINO (Ours)
+✗
+0.28
+0.81
+1.62
+0.90
+0.04
+0.01
+0.06
+0.04
+Table 3 Open-loop planning on nuScenes. Methods marked ✗are trained on NAVSIM only and evaluated zero-shot.
+Bold: best; underline: second best. Avg. is computed from unrounded values.
+−1
+0
+2
+4
+6
+8
+0
+200
+500
+1000
+41
+42
+43
+44
+EPDMS
+Relative gain (%)
+Additional PAI video (h)
+DriveMoT-DINO on navhard
+S1
+S2
+EPDMS
+o
+w/o ego-pose
+supervision
+EPDMS w/ ego-pose supervision
+EPDMS of DriveMoT-Base
+Figure 4 Scaling visual pretraining data for down-
+stream planning. DriveMoT-DINO on navhard. Gains
+are relative to the 0 h setting, which uses NAVSIM-only
+visual adaptation. The left axis reads the EPDMS curve
+and the stars in absolute EPDMS. Additional PAI videos
+are used without ego-pose supervision. The red star marks
+the 1,000 h model that also uses their ego poses, and the
+blue star marks DriveMoT-Base at 1,000 h.
+Training. In our preliminary runs, we observe that
+jointly training all three experts from the start led to
+slow convergence of the action expert. As a result, we
+optimize Eq. (8) in two stages. The first stage, visual
+world adaptation, trains the video expert and the
+selected visual expert with LFM,v + λvisLvis for 80k
+steps, without an action expert or future ego-pose
+supervision. The additional PAI videos of Fig. 4 are
+used in this stage, without using their trajectories
+as supervision unless stated otherwise. The second
+stage, world action training, introduces the action
+expert, with the visual expert’s action-source projec-
+tions initialized to zero, and trains all three experts
+with Ltotal on trajectory-labeled data for another
+50k steps. Both stages use a global batch size of 512
+and a learning rate that warms up linearly and then
+stays constant. The first stage warms up over 1k
+steps to 10−4, and the second stage warms up over
+2k steps to 10−4 for the video and visual experts and to 5 × 10−5 for the action expert.
+Controlled comparisons. We denote the model trained without visual expert supervision as DriveMoT-Base.
+For the main comparisons, DriveMoT-Base, DriveMoT-DINO, and DriveMoT-Depth use the same navtrain
+data in both training stages. All three variants start from the same pretrained backbone checkpoint and use
+matched training budgets. Additional PAI videos are used only in the separate scaling study.
+4.3 Main Results
+Planning on navhard and navtest. With front-camera input alone, DriveMoT achieves the best planning
+performance among the compared methods on both benchmarks. In Tab. 1, DriveMoT-DINO ranks first on
+the two-stage navhard benchmark with 41.0 EPDMS, surpassing PhysWAM by 2.9 points, a 7.6% relative
+improvement. DriveMoT-Depth ranks second at 40.5. In Tab. 2, DriveMoT-Depth achieves the highest
+navtest PDMS of 92.2, while DriveMoT-DINO achieves the highest EPDMS of 91.4. Under the matched
+data and training budgets of Sec. 4.2, both visual experts improve over DriveMoT-Base on both benchmarks,
+demonstrating the benefit of auxiliary visual supervision.
+Zero-shot planning on nuScenes. Without nuScenes fine-tuning, DriveMoT-Depth attains the lowest
+8
+
+
+--- PAGE 9 ---
+Method
+RC↑
+HD-Score↑
+E
+M
+H
+X
+Avg.
+E
+M
+H
+X
+Avg.
+VAD [18]
+51.3
+31.1
+25.3
+26.5
+31.4
+36.3
+9.5
+8.0
+11.5
+13.4
+LTF [4]
+67.8
+35.1
+26.2
+40.5
+38.9
+58.9
+18.0
+9.8
+25.9
+23.7
+UniAD [14]
+78.4
+60.5
+33.6
+17.8
+45.9
+64.9
+45.8
+20.6
+6.6
+32.7
+DrivoR [21]
+80.9
+50.5
+33.8
+47.1
+49.8
+73.3
+34.6
+18.8
+32.5
+35.7
+DriveVA [33]
+94.2
+79.1
+36.9
+38.9
+60.9
+85.3
+66.1
+24.2
+26.8
+48.8
+DriveWAM [39]
+86.9
+39.5
+32.0
+42.9
+45.2
+80.5
+22.1
+14.9
+28.7
+30.2
+SimWAM [54]
+87.5
+46.2
+31.4
+42.3
+47.4
+80.3
+28.3
+16.2
+28.1
+32.6
+DriveMoT-Base (Ours)
+91.1
+78.6
+39.2
+38.9
+60.9
+81.3
+65.1
+26.1
+26.4
+48.3
+DriveMoT-Depth (Ours)
+92.5
+80.3
+40.6
+38.3
+61.9
+84.3
+66.2
+27.4
+26.1
+49.3
+DriveMoT-DINO (Ours)
+93.1
+80.1
+35.2
+39.1
+60.8
+85.4
+69.7
+24.0
+27.4
+50.2
+Table 4 Closed-loop driving on HUGSIM. Our models are trained on NAVSIM only. We report route completion (RC)
+and HD-Score for each difficulty level, together with the averages over all scenarios. E/M/H/X denote easy/medi-
+um/hard/extreme.
+1 s L2 error at 0.27 m, while DriveMoT-DINO attains the lowest average collision rate at 0.04% among the
+methods in Tab. 3. This comparison includes methods fine-tuned on nuScenes. Relative to DriveMoT-Base,
+both visual experts reduce average L2 error from 0.92 to 0.90 m. The average collision rate falls from 0.06%
+to 0.05% with Depth and 0.04% with DINO. Visual supervision thus improves zero-shot planning over the
+same backbone.
+HUGSIM instruction: turn right, then go straight
+HD-Score: 94.4    RC: 100
+10 s
+13 s
+16 s
+19 s
+Ego vehicle
+Stopped vehicle
+Driven path (ours)
+Driven path (DrivoR)
+Drivable area
+10 m
+left camera front camera
+right camera
+NAVSIM instruction: turn left
+PDMS=100
+1 s
+2 s
+3 s
+4 s
+Ego vehicle
+Human
+Plan (ours)
+Drivable area
+10 m
+Figure 5
+Driving examples.
+Top:
+closed-loop
+HUGSIM; ours passes a stopped vehicle, while baseline
+collides with it. Bottom: open-loop on navtest. Side
+cameras are shown only for context.
+Zero-shot closed-loop driving in HUGSIM. In
+Tab. 4, we evaluate our NAVSIM-trained models with-
+out HUGSIM fine-tuning. DriveMoT-Depth improves
+the average HD-Score of DriveMoT-Base from 48.3
+to 49.3, whereas DriveMoT-DINO improves it to 50.2.
+The gains are 1.0 and 1.9 points, respectively. These
+results suggest that auxiliary visual supervision also
+benefits zero-shot closed-loop planning. Overall, Drive-
+MoT achieves average HD-Scores comparable to or
+better than those of the baseline methods.
+Robustness to visual corruptions. Fig. 3 com-
+pares DriveMoT-DINO and DriveMoT-Depth with
+DriveVA [33], SimWAM [54], and DriveWAM [39] under
+four corruption types at five degradation levels. Both
+visual-expert variants outperform DriveMoT-Base and
+the three external baselines at every tested degradation
+level, showing that their planning gains persist under
+visual corruptions. Over-exposure causes the largest
+drop in planning performance. From level 1 to level 5, SimWAM and DriveWAM lose more than 4 PDMS
+points, whereas both DriveMoT variants lose only about 2.
+Additional scaling study. We vary the amount of additional PAI video used for visual world adaptation
+without ego-pose supervision, then train for planning on NAVSIM. As shown in Fig. 4, across the tested
+data scales, the navhard EPDMS of DriveMoT-DINO increases monotonically from 41.0 with NAVSIM
+videos alone to 43.9 with 1,000 additional hours, a 7.1% relative improvement. The gain is concentrated in
+S2, which improves by 6.3%, compared with 0.4% for S1. While additional videos also raise the EPDMS
+of DriveMoT-Base to 42.4, DriveMoT-DINO remains 1.5 points higher at this scale, indicating that visual
+supervision adds to the benefit of additional videos. A variant that also uses the PAI ego poses in the second
+stage reaches 44.1. Driving videos without human annotations therefore benefit planning in this study.
+Qualitative results. Fig. 5 shows driving examples in HUGSIM and on navtest. To inspect the future
+representations beyond trajectory scores, Fig. 6 shows a navtest left turn past a parked van. As the ego
+vehicle turns, the van moves toward the right image edge in the video generated by DriveMoT-Depth. The
+9
+
+
+--- PAGE 10 ---
+t0
+on car 21 % (area 6 %)
++0.5 s
+on car 23 % (area 6 %)
++1 s
+on car 44 % (area 12 %)
++2 s
+on car 72 % (area 26 %)
++3 s
+on car 20 % (area 10 %)
++4 s
+DINOv3 teacher
+cos 0.92
+cos 0.92
+cos 0.92
+cos 0.87
+cos 0.86
+DVGT-2 teacher
+AbsRel 0.13
+AbsRel 0.22
+AbsRel 0.21
+AbsRel 0.29
+AbsRel 0.36
+Plan (BEV)
+human
+DINO plan
+Depth plan
+car
+pedestrian
+10 m
+PDMS=100
+2
+5
+10
+20
+40
+80
+depth (m)
+Figure 6 Qualitative results on navtest. A left turn past a parked van. Left: the plans over the map, with the
+human trajectory and the van’s future positions (blue). Right: the observed frame at t0 with its teacher outputs,
+followed by the future video generated by DriveMoT-Depth, the DINOv3 features predicted by DriveMoT-DINO
+(shown by PCA), and the depth predicted by DriveMoT-Depth. Insets give the register attention on the van, the token
+cosine to the teacher, and the AbsRel against LiDAR.
+depth predicted from its future states follows this change, with an AbsRel of 0.13–0.36 against LiDAR on the
+real future frames. Given the same observed input, the separately trained DriveMoT-DINO predicts future
+patch features with a token cosine of 0.86–0.92 to the teacher. On navtest, the AbsRel averages 0.161 and
+the token cosine 0.938, as reported in Tab. 12. These visual outputs are read from the models’ future states,
+rather than obtained by applying the teachers to the generated video. This illustrates that the future states
+support dense visual prediction at several horizons.
+4.4 Ablation Studies
+Number of sampling steps. We vary the number of Euler steps at inference to assess sensitivity to the
+sampling budget in Tab. 5. More steps improve overall EPDMS for all three variants. The improvement from
+two to three steps, however, is marginal. At one step, either visual expert raises EPDMS from 35.5 to 37.3.
+At three steps, the gains over Base are 0.6 for Depth and 1.1 for DINO. DriveMoT-DINO with two steps
+reaches 40.7, exceeding the 39.9 of DriveMoT-Base with three.
+Steps
+DriveMoT-Base
+DriveMoT-Depth
+DriveMoT-DINO
+PDMS
+EPDMS
+PDMS
+EPDMS
+PDMS
+EPDMS
+1
+88.5
+35.5
+89.4
+37.3
+89.7
+37.3
+2
+91.5
+39.5
+92.1
+40.3
+92.1
+40.7
+3
+91.5
+39.9
+92.2
+40.5
+92.1
+41.0
+Table 5 Effect of the number of sampling steps. PDMS
+is measured on navtest, and EPDMS on navhard.
+Method
+Variant
+PDMS
+EPDMS
+S1
+S2
+DriveMoT-DINO
+w/ action source
+92.1
+41.0
+85.6
+47.9
+w/o action source
+91.9
+40.4
+85.7
+47.2
+Table 6
+Effect of the action source of the visual ex-
+pert. PDMS is measured on navtest, and EPDMS is on
+navhard as in Tab. 5.
+Action source of the visual expert. To assess the
+value of reading action states, we remove the action
+source from the visual expert during the second train-
+ing stage. The expert then reads only future-video
+features. For DriveMoT-DINO, this reduces navhard
+EPDMS from 41.0 to 40.4 in Tab. 6. In evaluation,
+S2 falls from 47.9 to 47.2, while S1 changes from 85.6
+to 85.7. The navtest PDMS changes from 92.1 to
+91.9. This comparison supports reading action states
+in addition to future-video states.
+Combining visual experts. We train the semantic
+and geometric experts together to test whether their
+benefits accumulate. The combined model reaches 92.2
+PDMS on navtest and 41.1 EPDMS on navhard. It
+matches the best single-expert PDMS, while improving
+the best single-expert EPDMS by only 0.1. Thus, using both teachers offers only a small additional gain
+under this training setting.
+History attention. For DriveMoT-Base, we replace the history mask with fully bidirectional attention, in
+which the history tokens h also attend to f and a. Bidirectional attention gives 91.6 PDMS on navtest and
+40.1 EPDMS on navhard. The masked default obtains 91.5 PDMS and 39.9 EPDMS, respectively. Given the
+similar scores, we retain the history mask to enable the history reuse of Sec. 3.2 within each decision, which
+lowers the sampling latency by 1.4×, as reported in Tab. 11.
+10
+
+
+--- PAGE 11 ---
+5 Conclusion
+We presented DriveMoT, a world action model for autonomous driving in which video and action experts
+jointly denoise future video latents and ego trajectories. Most existing driving WAMs supervise only their
+generated outputs and therefore do not directly constrain the scene content of the features used for planning.
+DriveMoT adds a visual expert that reads these future states and predicts semantic or geometric targets
+from a frozen teacher. This supervision requires no human annotations. Because the backbone never reads
+the visual expert, the expert shapes training without adding inference cost. Since only the planning loss of
+the action expert needs ego poses, the video and visual experts can be adapted on additional driving videos
+without trajectory supervision, and planning benefits from them. Results on NAVSIM and NAVSIM-v2,
+together with zero-shot transfer to nuScenes and HUGSIM, suggest that driving world models benefit from
+supervising their intermediate features, not only their generated outputs.
+Limitations and future work.
+Following the convention in recent video WAM works, our current
+implementation uses only a front camera, limiting coverage of side and rear traffic. We plan to extend the
+backbone and visual experts to synchronized surround-view videos, with cross-view supervision of future
+states. Combining DINO and depth supervision yields only a small additional gain. We will study whether
+a learned router, as in mixture-of-experts models, can improve upon a fixed combination of visual experts.
+The router would act only during training, leaving the inference path unchanged. Planning is trained on
+logged trajectories, without closed-loop optimization. We will also study simulator-based fine-tuning on policy
+rollouts, focusing on recovery after deviations from demonstrations while retaining video prediction and visual
+supervision.
+References
+[1] Holger Caesar, Varun Bankiti, Alex H. Lang, Sourabh Vora, Venice Erin Liong, Qiang Xu, Anush Krishnan,
+Yu Pan, Giancarlo Baldan, and Oscar Beijbom. nuScenes: A multimodal dataset for autonomous driving. In
+CVPR, 2020.
+[2] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner, Xunjiang Gu, Caojun Wang, Yakov Miron, Marco
+Aiello, Hongyang Li, Igor Gilitschenski, Boris Ivanovic, Marco Pavone, Andreas Geiger, and Kashyap Chitta.
+Pseudo-simulation for autonomous driving. In CoRL, 2025.
+[3] Hila Chefer, Patrick Esser, Dominik Lorenz, Dustin Podell, Vikash Raja, Vinh Tong, Antonio Torralba, and Robin
+Rombach. Self-supervised flow matching for scalable multi-modal synthesis. arXiv preprint arXiv:2603.06507,
+2026.
+[4] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao Yu, Katrin Renz, and Andreas Geiger. TransFuser:
+Imitation with transformer-based sensor fusion for autonomous driving. IEEE TPAMI, 45(11):12878–12895, 2023.
+[5] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo Weng, Zhiyu Huang, Zetong Yang, Hongyang Li, Igor
+Gilitschenski, Boris Ivanovic, Marco Pavone, Andreas Geiger, and Kashyap Chitta. NAVSIM: Data-driven
+non-reactive autonomous vehicle simulation and benchmarking. In NeurIPS, 2024.
+[6] Lan Feng, Yang Gao, Eloi Zablocki, Quanyi Li, Wuyang Li, Sichao Liu, Matthieu Cord, and Alexandre Alahi.
+RAP: 3D rasterization augmented end-to-end planning. In ICLR, 2026.
+[7] Jiacheng Fu, Yibo Yuan, Meng Tian, Yue Li, Jiangtong Zhu, Jianhua Han, Yueyi Zhang, Jianwu Fang, Jianru Xue,
+Hang Xu, and Zhiwei Xiong. 4D-WAM: 4D consistent world modeling for autonomous driving. arXiv preprint
+arXiv:2608.10107, 2026.
+[8] Ruiyuan Gao, Kai Chen, Enze Xie, Lanqing Hong, Zhenguo Li, Dit-Yan Yeung, and Qiang Xu. MagicDrive:
+Street view generation with diverse 3D geometry control. In ICLR, 2024.
+[9] Shenyuan Gao, Jiazhi Yang, Li Chen, Kashyap Chitta, Yihang Qiu, Andreas Geiger, Jun Zhang, and Hongyang
+Li. Vista: A generalizable driving world model with high fidelity and versatile controllability. In NeurIPS, 2024.
+[10] Jianhua Han, Meng Tian, Jiangtong Zhu, Fan He, Huixin Zhang, Sitong Guo, Dechang Zhu, Hao Tang, Pei Xu,
+Yuze Guo, Minzhe Niu, Haojie Zhu, Qichao Dong, Xuechao Yan, Siyuan Dong, Lu Hou, Qingqiu Huang, Xiaosong
+Jia, and Hang Xu. Percept-WAM: Perception-enhanced world-awareness-action model for robust end-to-end
+autonomous driving. In CVPR, 2026.
+11
+
+
+--- PAGE 12 ---
+[11] Dan Hendrycks and Thomas Dietterich. Benchmarking neural network robustness to common corruptions and
+perturbations. In ICLR, 2019.
+[12] Anthony Hu, Lloyd Russell, Hudson Yeo, Zak Murez, George Fedoseev, Alex Kendall, Jamie Shotton, and Gianluca
+Corrado. GAIA-1: A generative world model for autonomous driving. arXiv preprint arXiv:2309.17080, 2023.
+[13] Shengchao Hu, Li Chen, Penghao Wu, Hongyang Li, Junchi Yan, and Dacheng Tao.
+ST-P3: End-to-end
+vision-based autonomous driving via spatial-temporal feature learning. In ECCV, 2022.
+[14] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima, Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin,
+Wenhai Wang, Lewei Lu, Xiaosong Jia, Qiang Liu, Jifeng Dai, Yu Qiao, and Hongyang Li. Planning-oriented
+autonomous driving. In CVPR, 2023.
+[15] Minyoung Huh, Brian Cheung, Tongzhou Wang, and Phillip Isola. Position: The platonic representation hypothesis.
+In Int. Conf. Mach. Learn., 2024.
+[16] Adam Hung, Bardienus P. Duisterhof, Deva Ramanan, and Jeffrey Ichnowski. Modality-autoregressive world-action
+models. arXiv preprint arXiv:2609.17524, 2026.
+[17] Andrew Jaegle, Sebastian Borgeaud, Jean-Baptiste Alayrac, Carl Doersch, Catalin Ionescu, David Ding, Skanda
+Koppula, Daniel Zoran, Andrew Brock, Evan Shelhamer, Olivier Hénaff, Matthew M. Botvinick, Andrew Zisserman,
+Oriol Vinyals, and João Carreira. Perceiver IO: A general architecture for structured inputs & outputs. In ICLR,
+2022.
+[18] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie Chen, Helong Zhou, Qian Zhang, Wenyu Liu, Chang
+Huang, and Xinggang Wang. VAD: Vectorized scene representation for efficient autonomous driving. In ICCV,
+2023.
+[19] Dengyang Jiang, Mengmeng Wang, Liuzhuozheng Li, Lei Zhang, Haoyu Wang, Wei Wei, Guang Dai, Yanning
+Zhang, and Jingdong Wang. No other representation component is needed: Diffusion transformers can provide
+representation guidance by themselves. arXiv preprint arXiv:2505.02831, 2025.
+[20] Moo Jin Kim, Yihuai Gao, Tsung-Yi Lin, Yen-Chen Lin, Yunhao Ge, Grace Lam, Percy Liang, Shuran Song,
+Ming-Yu Liu, Chelsea Finn, and Jinwei Gu. Cosmos policy: Fine-tuning video models for visuomotor control and
+planning. In ICLR, 2026.
+[21] Ellington Kirby, Alexandre Boulch, Yihong Xu, Yuan Yin, Gilles Puy, Éloi Zablocki, Andrei Bursuc, Spyros
+Gidaris, Renaud Marlet, Florent Bartoccioni, Anh-Quan Cao, Nermin Samet, Tuan-Hung Vu, and Matthieu Cord.
+Driving on registers. In CVPR, 2026.
+[22] Jingyu Li, Junjie Wu, Dongnan Hu, Xiangkai Huang, Bin Sun, Zhihui Hao, Xianpeng Lang, Xiatian Zhu, and
+Li Zhang. SGDrive: Scene-to-goal hierarchical world cognition for autonomous driving. In CVPR, 2026.
+[23] Junnan Li, Dongxu Li, Silvio Savarese, and Steven Hoi. BLIP-2: Bootstrapping language-image pre-training with
+frozen image encoders and large language models. In Int. Conf. Mach. Learn., 2023.
+[24] Kailin Li, Zhenxin Li, Shiyi Lan, Yuan Xie, Zhizhong Zhang, Jiayi Liu, Zuxuan Wu, Zhiding Yu, and Jose M.
+Alvarez. Hydra-MDP++: Advancing end-to-end driving via expert-guided hydra-distillation. arXiv preprint
+arXiv:2503.12820, 2025.
+[25] Lin Li, Qihang Zhang, Yiming Luo, Shuai Yang, Ruilin Wang, Fei Han, Mingrui Yu, Zelin Gao, Nan Xue, Xing
+Zhu, et al. Causal world modeling for robot control. arXiv preprint arXiv:2601.21998, 2026.
+[26] Yingyan Li, Yuqi Wang, Yang Liu, Jiawei He, Lue Fan, and Zhaoxiang Zhang. End-to-end driving with online
+trajectory evaluation via BEV world model. In ICCV, 2025.
+[27] Yingyan Li, Shuyao Shang, Weisong Liu, Bing Zhan, Haochen Wang, Yuqi Wang, Yuntao Chen, Xiaoman Wang,
+Yasong An, Chufeng Tang, Lu Hou, Lue Fan, and Zhaoxiang Zhang. DriveVLA-W0: World models amplify data
+scaling law in autonomous driving. In ICLR, 2026.
+[28] Yongkang Li, Kaixin Xiong, Xiangyu Guo, Fang Li, Sixu Yan, Gangwei Xu, Lijun Zhou, Long Chen, Haiyang Sun,
+Bing Wang, Kun Ma, Guang Chen, Hangjun Ye, Wenyu Liu, and Xinggang Wang. ReCogDrive: A reinforced
+cognitive framework for end-to-end autonomous driving. In ICLR, 2026.
+[29] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying
+Zhang, Qian Zhang, and Xinggang Wang. DiffusionDrive: Truncated diffusion model for end-to-end autonomous
+driving. In CVPR, 2025.
+12
+
+
+--- PAGE 13 ---
+[30] Yiyi Liao, Jun Xie, and Andreas Geiger. KITTI-360: A novel dataset and benchmarks for urban scene understanding
+in 2D and 3D. IEEE TPAMI, 45(3):3292–3310, 2023.
+[31] Haotong Lin, Sili Chen, Junhao Liew, Donny Y. Chen, Zhenyu Li, Guang Shi, Jiashi Feng, and Bingyi Kang.
+Depth Anything 3: Recovering the visual space from any views. arXiv preprint arXiv:2511.10647, 2025.
+[32] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching for generative
+modeling. arXiv preprint arXiv:2210.02747, 2022.
+[33] Mengmeng Liu, Diankun Zhang, Jiuming Liu, Jianfeng Cui, Hongwei Xie, Guang Chen, Hangjun Ye, Michael Ying
+Yang, Francesco Nex, and Hao Cheng. DriveVA: Video action models are zero-shot drivers. In ECCV, 2026.
+[34] Yiren Lu, Xin Ye, Jiaming Liu, Philip Jacobson, Jin Yao, Yi chung Chen, Liam Merino, Dhruva Dixith Kurra,
+Min Cai, Tom Lampo, Yu Yin, Danhua Guo, and Burhan Yaman. GeoWAM: Visual geometry world action
+models for autonomous driving. arXiv preprint arXiv:2608.23486, 2026.
+[35] Fulong Ma, Daojie Peng, Wenjun Yue, Jiahang Cao, Bintao Wang, Qiang Zhang, and Jun Ma. GeoSem-WAM:
+Geometry- and semantic-aware world action models. arXiv preprint arXiv:2606.03188, 2026.
+[36] Long Nguyen, Micha Fauth, Bernhard Jaeger, Daniel Dauner, Maximilian Igl, Andreas Geiger, and Kashyap
+Chitta. LEAD: Minimizing learner-expert asymmetry in end-to-end driving. In CVPR, 2026.
+[37] NVIDIA.
+PhysicalAI-Autonomous-Vehicles.
+https://huggingface.co/datasets/nvidia/
+PhysicalAI-Autonomous-Vehicles, 2025.
+[38] Dhruv Parikh, Fengcheng Yu, Quankai Gao, Jiawei Yang, Junjie Ye, Maulik Bhatt, Thang Vu, Charles Ochoa,
+Rowan McAllister, Igor Vasiljevic, Rajgopal Kannan, Viktor Prasanna, Vitor Guizilini, and Yue Wang. PhysWAM:
+Physically consistent world action model for autonomous driving. arXiv preprint arXiv:2609.37970, 2026.
+[39] Chen Shi, Jinrui Xu, Shaoshuai Shi, Kehua Sheng, Bo Zhang, and Li Jiang. DriveWAM: Video generative priors
+enable scalable world-action modeling for autonomous driving. In NeurIPS, 2026. Accepted.
+[40] Oriane Siméoni, Huy V. Vo, Maximilian Seitzer, Federico Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov,
+Marc Szafraniec, Seungeun Yi, Michaël Ramamonjisoa, Francisco Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan
+Wang, Timothée Darcet, Théo Moutakanni, Leonel Sentana, Claire Roberts, Andrea Vedaldi, Jamie Tolan, John
+Brandt, Camille Couprie, Julien Mairal, Hervé Jégou, Patrick Labatut, and Piotr Bojanowski. DINOv3. arXiv
+preprint arXiv:2508.10104, 2025.
+[41] Wenwen Tong, Chonghao Sima, Tai Wang, Li Chen, Silei Wu, Hanming Deng, Yi Gu, Lewei Lu, Ping Luo, Dahua
+Lin, and Hongyang Li. Scene as occupancy. In ICCV, 2023.
+[42] Team Wan, Ang Wang, Baole Ai, Bin Wen, Chaojie Mao, Chen-Wei Xie, Di Chen, Feiwu Yu, Haiming Zhao,
+Jianxiao Yang, Jianyuan Zeng, Jiayu Wang, Jingfeng Zhang, Jingren Zhou, Jinkai Wang, Jixuan Chen, Kai Zhu,
+Kang Zhao, Keyu Yan, Lianghua Huang, Mengyang Feng, Ningyi Zhang, Pandeng Li, Pingyu Wu, Ruihang
+Chu, Ruili Feng, Shiwei Zhang, Siyang Sun, Tao Fang, Tianxing Wang, Tianyi Gui, Tingyu Weng, Tong Shen,
+Wei Lin, Wei Wang, Wei Wang, Wenmeng Zhou, Wente Wang, Wenting Shen, Wenyuan Yu, Xianzhong Shi,
+Xiaoming Huang, Xin Xu, Yan Kou, Yangyu Lv, Yifei Li, Yijing Liu, Yiming Wang, Yingya Zhang, Yitong Huang,
+Yong Li, You Wu, Yu Liu, Yulin Pan, Yun Zheng, Yuntao Hong, Yupeng Shi, Yutong Feng, Zeyinzi Jiang, Zhen
+Han, Zhi-Fan Wu, and Ziyu Liu. Wan: Open and advanced large-scale video generative models. arXiv preprint
+arXiv:2503.20314, 2025.
+[43] Junli Wang, Zhihua Hua, Xueyi Liu, Zebin Xing, Wei Zhang, Kun Ma, Guang Chen, Hangjun Ye, Long Chen,
+and Qichao Zhang. Beyond imitation: Learning safe end-to-end autonomous driving from hard negatives. In
+ECCV, 2026.
+[44] Wei Wu, Fangjing Wang, Fan Lu, He Sun, Shi Liu, Yunnan Wang, Yibin Yan, Yong Wang, Shuailei Ma, Xinyang
+Wang, Yibin Liu, Shuai Yang, Tianxiang Zhou, Kejia Zhang, Lei Zhou, Cheng Su, Nan Xue, Bin Tan, Han Zhang,
+Youchao Zhang, Fei Liao, Xing Zhu, Yujun Shen, and Kecheng Zheng. From foundation to application: Improving
+VLA models in practice. arXiv preprint arXiv:2607.06403, 2026.
+[45] Tianze Xia, Yongkang Li, Lijun Zhou, Jingfeng Yao, Kaixin Xiong, Haiyang Sun, Bing Wang, Kun Ma, Guang
+Chen, Hangjun Ye, Wenyu Liu, and Xinggang Wang. DriveLaW: Unifying planning and video generation in a
+latent driving world. In CVPR, 2026.
+[46] Tianze Xia, Lijun Zhou, Kaixin Xiong, Jingfeng Yao, Zhenxin Zhu, Haiyang Sun, Bing Wang, Guang Chen,
+Wenyu Liu, Hangjun Ye, and Xinggang Wang. ReWorld: Representation learning for world action models. arXiv
+preprint arXiv:2606.27504, 2026.
+13
+
+
+--- PAGE 14 ---
+[47] Jiawei Xu, Zhizhou Zhong, Zhijian Shu, Mingkai Jia, Mingxiao Li, Jia-Wang Bian, Qian Zhang, Kaicheng Zhang,
+Jin Xie, Jian Yang, and Wei Yin. EponaV2: Driving world model with comprehensive future reasoning. arXiv
+preprint arXiv:2605.14696, 2026.
+[48] Haodong Yan, Junfeng Li, Junjie He, Zhide Zhong, MingMing Yu, Wenxuan Song, Jiaguan Zhu, Yangyang Zheng,
+Yuqiao Du, Jiadi You, Yingjie Cai, Xu Yan, Guanyi Zhao, Bingbing Liu, and Haoang Li. Robust-WAM: Bridging
+generative pretraining and semantic foresight in world-action models. arXiv preprint arXiv:2608.05903, 2026.
+[49] Seonghyeon Ye, Yunhao Ge, Kaiyuan Zheng, Shenyuan Gao, Sihyun Yu, George Kurian, Suneel Indupuru,
+You Liang Tan, Chuning Zhu, Jiannan Xiang, et al. World action models are zero-shot policies. arXiv preprint
+arXiv:2602.15922, 2026.
+[50] Sihyun Yu, Sangkyung Kwak, Huiwon Jang, Jongheon Jeong, Jonathan Huang, Jinwoo Shin, and Saining Xie.
+Representation alignment for generation: Training diffusion transformers is easier than you think. In ICLR, 2025.
+[51] Shanglin Yuan, Weiheng Zhao, Xin Shi, Haoyi Jiang, Xianda Guo, Liu Liu, Wenyu Liu, Wei Sui, and Xinggang
+Wang. DreamWAM: Beyond RGB future prediction for world action models. arXiv preprint arXiv:2608.04996,
+2026.
+[52] Kaiwen Zhang, Zhenyu Tang, Xiaotao Hu, Xingang Pan, Xiaoyang Guo, Yuan Liu, Jingwei Huang, Li Yuan, Qian
+Zhang, Xiao-Xiao Long, Xun Cao, and Wei Yin. Epona: Autoregressive diffusion world model for autonomous
+driving. In ICCV, 2025.
+[53] Zhida Zhao, Talas Fu, Yifan Wang, Lijun Wang, and Huchuan Lu. From forecasting to planning: Policy world
+model for collaborative state-action prediction. In NeurIPS, 2025.
+[54] Zongchuang Zhao, Xin Zhou, Tianyang Xu, Zhengyang Sun, Kaixuan Zhou, Yu Wu, Honglin Li, Dingkang Liang,
+and Xiang Bai. SimWAM: A simple world action model for end-to-end autonomous driving. arXiv preprint
+arXiv:2608.07468, 2026.
+[55] Wenzhao Zheng, Weiliang Chen, Yuanhui Huang, Borui Zhang, Yueqi Duan, and Jiwen Lu. OccWorld: Learning
+a 3D occupancy world model for autonomous driving. In ECCV, 2024.
+[56] Wenzhao Zheng, Ruiqi Song, Xianda Guo, Chenming Zhang, and Long Chen. GenAD: Generative end-to-end
+autonomous driving. In ECCV, 2024.
+[57] Wenzhao Zheng, Zetian Xia, Yuanhui Huang, Sicheng Zuo, Jie Zhou, and Jiwen Lu.
+Doe-1: Closed-loop
+autonomous driving with large world model. arXiv preprint arXiv:2412.09627, 2024.
+[58] Hongyu Zhou, Longzhong Lin, Jiabao Wang, Yichong Lu, Dongfeng Bai, Bingbing Liu, Yue Wang, Andreas
+Geiger, and Yiyi Liao. HUGSIM: A real-time, photo-realistic and closed-loop simulator for autonomous driving.
+arXiv preprint arXiv:2412.01718, 2024.
+[59] Yang Zhou, Xiaofeng Wang, Hao Shao, Letian Wang, Guosheng Zhao, Jiangnan Shao, Jiagang Zhu, Tingdong Yu,
+Zheng Zhu, Guan Huang, and Steven L. Waslander. DriveDreamer-Policy: A geometry-grounded world-action
+model for unified generation and planning. arXiv preprint arXiv:2604.01765, 2026.
+[60] Zewei Zhou, Tianhui Cai, Seth Z. Zhao, Yun Zhang, Zhiyu Huang, Bolei Zhou, and Jiaqi Ma. AutoVLA: A
+vision-language-action model for end-to-end autonomous driving with adaptive reasoning and reinforcement
+fine-tuning. In NeurIPS, 2025.
+[61] Sicheng Zuo, Zixun Xie, Wenzhao Zheng, Shaoqing Xu, Fang Li, Hanbing Li, Long Chen, Zhi-Xin Yang, and Jiwen
+Lu. DVGT-2: Vision-geometry-action model for autonomous driving at scale. arXiv preprint arXiv:2604.00813,
+2026.
+14
+
+
+--- PAGE 15 ---
+A Additional Method Details
+This section details the transformer blocks, visual experts, training schedule, and sampler summarized in the
+main paper. Image and latent grids are written as height×width. Table 7 summarizes the main notation.
+Symbol
+Description
+Defined in
+x0, ϵ, σ
+Clean target, Gaussian noise, flow time
+Eq. (1)
+t
+Decision time
+Sec. 3.2
+w(σ)
+Weight of the flow-matching loss
+Eq. (2)
+N
+Number of observed frames
+Sec. 3.2
+st, ct
+Ego state, text instruction
+Sec. 3.2
+zH
+History latent of the observed frames
+Sec. 3.2
+z0, zσ
+Clean, noisy future-video latent
+Sec. 3.2
+a0, aσ
+Clean, noisy trajectory of K waypoints
+Sec. 3.2
+Ct
+Conditions (zH, st, ct)
+Sec. 3.2
+h, f, a
+History, future-video, action tokens
+Sec. 3.2
+dv, da
+Video, action token dimensions
+Sec. 3.2
+θv, θa
+Video, action expert parameters
+Sec. 3.2
+buv, bua
+Predicted video, trajectory velocities
+Sec. 3.2
+LFM,v, LFM,a
+Video loss, planning loss
+Sec. 3.2
+S, ℓ
+Selected backbone blocks, block index
+Eq. (4)
+f (ℓ), a(ℓ)
+Future-video, action states after block ℓ
+Eq. (4)
+k
+Visual expert index, k ∈{sem, dep}
+Eq. (4)
+Rϕk, ϕk
+Visual expert k, its parameters
+Eq. (4)
+Tk, Yk, b
+Yk
+Frozen teacher, teacher targets, predictions Eq. (4)
+R(j)
+Register states after expert block j
+Eq. (5)
+dr
+Register token dimension
+Appendix A.2
+Lvis
+Visual expert loss, Lsem or Ldep
+Sec. 3.3
+λa, λvis
+Loss weights
+Eq. (8)
+Table 7 Main notation used in the paper, with the place where each symbol is first defined.
+A.1 Unified World Action Modeling
+Each paragraph below expands the paragraph of Sec. 3.2 with the same title.
+Conditions and targets. The N ∈{1, . . . , 5} observed frames consist of the current frame and up to four
+past frames at intervals of 0.5 s. They therefore span at most 2 s. Similar to [33], we draw N at random
+during training. The ego state st contains the planar velocity ˙pt, the planar acceleration, the four most recent
+ego poses, and one of four navigation commands. All of these quantities are expressed in the ego frame at
+time t. The trajectory target a0 lists the K = 8 future waypoints, spaced 0.5 s apart over 4 s. We map each
+pose coordinate affinely to [−1, 1] with a fixed range. The ranges are [−1.57, 65.17] m and [−19.68, 22.32] m
+for the two planar coordinates, whereas the heading uses [−1.67, 1.86] rad. The frozen causal VAE of the
+backbone [42] has 48 channels with 16× spatial and 4× temporal compression. It maps each 480 × 832 frame
+to a 30 × 52 latent grid. As in [33], it encodes the observed frames into the history latent zH. For the target,
+the current frame and the eight future frames form one causal clip. We discard the first latent frame of this
+clip, which encodes the current frame alone. The remaining two latent frames form z0, each covering four
+future frames. The target z0 therefore has the same size for every N. The future frames serve only as training
+targets and are unavailable at inference. We cache all VAE latents before training.
+Input tokenization. The patch embedding Pv maps each 30 × 52 latent frame to 15 × 26 = 390 tokens of
+dimension dv = 3072. The future-video tokens f thus contain 780 tokens. We embed the velocity ˙pt and
+each noisy waypoint of aσ with separate two-layer SiLU MLPs. After layer normalization, these embeddings
+form the K + 1 = 9 action tokens a of dimension da = 768. All tokens share one temporal axis, on which the
+positions of the future tokens do not depend on N. The velocity token is placed at the position of the first
+future latent frame, whereas the eight waypoints are spaced uniformly between the positions of the two future
+latent frames. As in the backbone, video tokens use a factorized 3D rotary embedding over time, row, and
+column. Action tokens apply a one-dimensional rotary embedding of their temporal position to all frequency
+pairs. We embed the ego state st into three tokens for the ego cross-attention branch. One two-layer SiLU
+MLP encodes the velocity with the acceleration, and another encodes the four recent ego poses. A learned
+15
+
+
+--- PAGE 16 ---
+Inputs and targets
+Observed frames
+Camera
+Future video
+Trajectory
+Instruction
+1–5, every 0.5 s
+front, 480 × 832
+8 frames over 4 s
+K = 8, every 0.5 s
+umT5, 512 × 4096
+Video latents
+VAE channels
+Compression
+Latent grid
+Patch size
+Tokens per latent frame
+48
+16× spatial, 4× temporal
+30 × 52
+2 × 2
+390
+Video–action MoT
+Video expert
+Blocks
+Token dimension, video / action
+FFN dimension, video / action
+Shared attention heads
+Tokens, action / ego
+Wan2.2-TI2V-5B DiT
+30
+3072 / 768
+14336 / 3584
+24 × 128
+9 / 3
+Visual expert, semantic / geometric
+Source blocks S
+Registers
+Dimension dr
+Attention heads
+Teacher
+Target
+Prediction head
+λvis
+(11, 13, 15, 17, 21)
+3120
+1024 / 768
+16 / 12
+DINOv3 / DVGT-2
+patch features, 15 × 26
+/ depth, 288 × 512
+MLP / DPT
+1.25 / 0.75
+Training
+Flow-time sampling
+λa
+Batch size
+Steps, first / second
+Warmup, first / second
+LR (video, visual)
+LR (action)
+Schedule
+1000 values, µ = 5
+1
+512
+80k / 50k
+1k / 2k
+10−4
+5 × 10−5
+warmup, then constant
+Inference
+Sampler
+Flow-time grid
+Classifier-free guidance
+Euler, 3 steps
+(1, 10
+11 , 5
+7 , 0)
+not used
+Table 8 Implementation settings. Values separated by a slash follow the order in the column or group label. The
+VAE, text encoder, and teachers remain frozen.
+embedding encodes the navigation command. For the instruction ct, we precompute 512 × 4096 features with
+the frozen umT5 text encoder. The text MLP of the video expert maps them to 512 instruction tokens of
+dimension dv.
+Heterogeneous MoT. We use the 30 blocks of the Wan2.2-TI2V-5B DiT [42] as the video expert. Following
+the video–action modeling paradigm [33, 54], the action expert is a narrower transformer of the same depth.
+The hidden dimensions of their feed-forward layers are 14336 and 3584, respectively. In each block, both
+experts project their tokens to queries, keys, and values in a shared space of 24 heads of dimension 128.
+Each expert keeps its own projections, and the action projections lift tokens of dimension da into this head
+space. Queries and keys are RMS-normalized before the rotary embedding. One masked self-attention then
+mixes the concatenated tokens of both experts. Each expert maps its attention output back with its own
+output projection, followed by its own feed-forward layer. As in the backbone, adaptive layer normalization
+derives shifts, scales, and gates from a sinusoidal embedding of the flow time. History tokens receive flow
+time 0, whereas the future-video tokens f and action tokens a receive σ. The video tokens cross-attend to
+the instruction tokens in every block. The action expert reuses this text cross-attention through a learned
+up-projection to dv and a down-projection back to da. A separate cross-attention, without a mask or rotary
+embedding, conditions the action expert on the three ego tokens. In the joint self-attention mask, a history
+token attends only to history tokens. The future-video tokens f and action tokens a attend to all tokens.
+Under this mask, history tokens with flow time 0 depend only on zH and ct. Within one decision, we therefore
+compute their keys and values once, reusing them at every denoising step.
+Joint velocity prediction. The video head reads the future-video tokens f after the last block. As in the
+backbone, it applies adaptive layer normalization with a linear map before unpatchifying to the latent grid
+of z0. The action head applies layer normalization with a two-layer SiLU MLP to the K waypoint tokens
+of a. Both streams follow the path of Eq. (1) at one shared flow time σ, with independent noise ϵv and ϵa.
+The expectations of LFM,v and LFM,a are also taken over the frame count N. Each MSE averages over the
+2 · 48 · 30 · 52 entries of z0 or the 3K = 24 entries of a0. History latents and the velocity token are therefore
+excluded. To sample σ, we draw a base time r uniformly from a grid of 1000 values in (0, 1]. We then map it
+to σ = sµ(r) = µr/(1 + (µ −1)r) with µ = 5, as in the video backbone [42]. This shift places more samples
+near the noise end. We keep the timestep weight w(σ) of the backbone training scheduler. It subtracts the
+value at σ = 1 from exp(−2(σ −1
+2)2), normalizing the result to unit mean over the training grid. The weight
+thus peaks at σ = 1
+2 and vanishes at σ = 1.
+World action coupling. On the path of Eq. (1), the regression target ϵa −a0 of the planning loss equals
+(aσ −a0)/σ. At a fixed flow time σ > 0, the optimum in Eq. (3) thus becomes (aσ −E[a0 | zσ, aσ, σ, Ct])/σ,
+which is determined by the posterior p(a0 | zσ, aσ, Ct) of the clean trajectory. Because zσ and aσ are corrupted
+16
+
+
+--- PAGE 17 ---
+1. Visual world adaptation
+LFM,v + λvisLvis
+Video expert
+train
+Visual expert
+train
+Action expert
+unavailable
+2. World action training
+LFM,v + λaLFM,a + λvisLvis
+Video expert
+train
+Visual expert
+train
+Action expert
+train
+Inference
+Video expert
+active
+Visual expert
+optional
+Action expert
+active
+Figure 7 Training schedule and inference. The first stage (visual world adaptation) trains the video and visual
+experts without an action expert or future ego-pose supervision. Additional driving videos can therefore be used in
+this stage (Fig. 4). The second stage (world action training) adds the action expert and trains all three experts jointly.
+The visual expert is optional at inference.
+independently given (z0, a0), Bayes’ rule factorizes this posterior as
+p(a0 | zσ, aσ, Ct)
+∝p(aσ | a0) p(zσ | a0, Ct) p(a0 | Ct).
+(A.1)
+The first factor is the Gaussian corruption kernel of the trajectory, whereas the last factor is its prior. The
+middle factor weights each candidate trajectory a0 by the likelihood of the noisy future video zσ under that
+trajectory. At σ = 1, both corrupted inputs are pure noise, and the posterior reduces to the prior p(a0 | Ct).
+For σ < 1, the middle factor can vary with a0. The optimal trajectory velocity therefore depends on the
+future video zσ being generated at the same flow time.
+A.2 Semantic and Geometric Visual Experts
+The two visual experts share the expert interface of Eq. (4), whereas their targets, prediction heads, and
+losses are teacher-specific.
+Visual expert architecture. In each expert block, a feed-forward layer follows the attention of Eq. (5). As
+in the backbone, adaptive layer normalization modulates both layers with the flow time σ. Table 8 lists the
+zero-based source blocks S, the register count, and the token dimension dr of both experts.
+Semantic targets. The semantic expert predicts DINOv3 ViT-B/16 patch features [40] of the recorded
+future frames. For each future frame xt+τ at τ ∈{0.5, 1.0, . . . , 4.0} s, the native 30 × 52 feature grid of the
+480 × 832 image is average-pooled to 15 × 26,
+Ysem,τ = sg [pool(TDINO(xt+τ))] ,
+(A.2)
+where sg denotes stop-gradient. We stack the eight frames into Ysem ∈R3120×768 in the register order. The
+patch-level target retains spatial indexing rather than reducing each frame to one global embedding. CLS
+features are not used by this loss. Predicted and target features are ℓ2-normalized along the feature dimension.
+We then minimize the masked patch-wise cosine distance
+Lsem =
+1
+|B+|
+X
+b∈B+
+P
+i mbi [1 −cosim(bybi, ybi)]
+P
+i mbi
+,
+(A.3)
+where ybi denotes the i-th target row of sample b, while bybi denotes the corresponding prediction. The validity
+mask mbi marks the future frames with available teacher features, whereas B+ contains the samples with at
+least one valid target. The mask equals one on NAVSIM, where all eight future frames have teacher features.
+In Fig. 2, the PCA colors and the displayed target frames are visualization choices. The supervision uses the
+full feature dimension over the whole 4 s horizon.
+Geometric targets. The geometric expert uses the same interface and source-block indices with dr = 768.
+Its register states after the last four blocks, R(2), . . . , R(5), are linearly projected and decoded per future
+frame by a DPT head initialized from Depth Anything 3 [31], producing metric depth maps bYdep,τ. The DPT
+17
+
+
+--- PAGE 18 ---
+output is resized to the target resolution and scaled by a learned global factor. DVGT-2 [61] supplies the
+future depth targets
+Ydep,τ = sg [TDVGT(Otarget)τ] .
+(A.4)
+Here Otarget denotes the recorded frames of the training clip. Like the semantic targets, the depth targets are
+computed per future frame. Following the causal inference of DVGT-2, the target Ydep,τ depends only on
+xt+τ and the three preceding recorded frames. Neither teacher processes the generated video or serves as an
+input to the backbone. DVGT-2 also provides a confidence qi ∈[0, 1] for every target pixel i. With the target
+depth di and the prediction ˆdi at pixel i, the loss of one sample over all pixels of its eight future frames is
+ℓdep =
+P
+i ωi ρβ
+ log max( ˆdi, 10−4) −log di
+
+P
+i ωi
+,
+(A.5)
+where ρβ is the SmoothL1 penalty with β = 0.1. The weights are ωi = (ω0 + (1 −ω0)qi) I[2 ≤di ≤80], with
+ω0 = 0.25 and depths in meters. The loss of the geometric expert is
+Ldep(θ, ϕdep) = E [ℓdep] ,
+(A.6)
+where samples without valid pixels contribute zero.
+A.3 Training Objective and Schedule
+The full objective trains the three experts jointly. In practice, we optimize it in the two stages of Fig. 7. The
+first stage adapts the video and visual experts without ego-pose supervision, whereas the second stage adds
+the action expert for joint training. We train the video expert θv, including its patch embedding, text MLP,
+and output head. The trainable action expert θa includes its token embeddings, ego embeddings, and output
+head. The remaining trainable parameters ϕ = ϕk belong to the selected semantic or geometric visual expert.
+Here a visual expert denotes the trainable semantic or geometric module, not the frozen teacher that produces
+its supervision targets. The VAE, text encoder, and teachers remain frozen in both stages. The visual expert
+loss is
+Lvis = Lk,
+k ∈{sem, dep},
+(A.7)
+where k selects the semantic or geometric expert. The unweighted expert loss is scaled once by λvis > 0 in the
+training objectives below. Unlike the flow losses, neither expert loss is multiplied by w(σ). A different expert
+changes the supervision space, whereas the training stages stay the same. Since every selected source block
+has index ℓ≤21, Lvis reaches the backbone only through its embeddings and blocks 0–21. Because the two
+expert losses differ in scale from each other and from LFM,v, we set λvis by gradient magnitude rather than
+loss value. We choose it so that the gradient norms of λvisLvis and LFM,v with respect to these blocks are
+approximately equal. This gives λvis = 1.25 for the semantic expert and λvis = 0.75 for the geometric expert.
+Each value is kept in both stages. We use λa = 1 for the planning loss. A superscript (s) denotes parameters
+at the end of the s-th stage.
+First stage. Starting from the pretrained video expert, we adapt it together with the selected visual expert
+by solving
+min
+θv,ϕ LFM,v + λvisLvis.
+(A.8)
+The video loss retains future-generation supervision, while the visual expert loss makes semantic or geometric
+information readable from the intermediate future states. The action expert is absent, together with its
+ego-state input branch. No future ego poses are therefore used as supervision targets. The video expert
+remains conditioned on the instruction ct. Teacher targets are computed from the training videos without
+map annotations or additional manual scene labels. This stage can therefore use additional driving videos
+without trajectory supervision. These videos still require their recorded ego motion, from which we derive
+the navigation command and the ego speed of ct. The action expert is then introduced on top of future
+representations that are already adapted to driving scenes.
+Second stage. We initialize the video and visual experts from (θ(1)
+v , ϕ(1)). The action expert is added
+together with the action source of the visual expert, whose projections are initialized to zero. We then optimize
+18
+
+
+--- PAGE 19 ---
+all three experts jointly by solving
+min
+θv,θa,ϕ LFM,v + λaLFM,a + λvisLvis
+|
+{z
+}
+Ltotal
+.
+(A.9)
+The action expert thereby learns to plan from the adapted future representations. In the joint attention of
+Appendix A.1, the action queries read video keys and values at every block, while the future-video queries
+also attend to the action states. For one training example, let uv = ϵv −z0, ℓFM,v = w(σ) MSE(buv, uv),
+Dv = dim uv, and Jv,a = ∂buv/∂θa, with velocities flattened. Then
+∇θaℓFM,v = 2w(σ)
+Dv
+J⊤
+v,a(buv −uv).
+(A.10)
+The video loss therefore also trains the action states that support future-video prediction. The planning loss
+in turn adapts the video expert, while the video loss and the visual expert loss keep supervising its future
+representations. The same formulation applies to both the semantic and the geometric expert.
+A.4 Inference with an Optional Visual Expert
+At inference, the teachers are not required. We integrate both modalities synchronously with three explicit
+Euler steps on the grid σn = s5(1 −n/3), n = 0, . . . , 3, which gives (σ0, . . . , σ3) = (1, 10
+11, 5
+7, 0). Each step
+computes
+(buv,n, bua,n) = uθ(zσn, aσn, σn; Ct),
+zσn+1 = zσn + (σn+1 −σn) buv,n,
+aσn+1 = aσn + (σn+1 −σn) bua,n.
+(A.11)
+No classifier-free guidance is used. The history keys and values are computed once per decision. We obtain
+the plan from aσ3 by inverting the pose normalization of Appendix A.1.
+The trained visual expert, comprising its registers, expert blocks, and prediction head, is optional at inference.
+It can predict semantic features or depth, or it can be omitted to save computation. Because the backbone
+never reads the registers R or their predictions bYk, omitting the expert leaves uθ unchanged. Every state of
+Eq. (A.11) is therefore identical with or without the expert, including the returned trajectory. This equivalence
+holds for fixed trained weights, which visual expert supervision has already shaped during training. Omitting
+the expert thus removes only its own cost, while the future-video tokens f remain part of the joint attention.
+Planning does not require decoding the predicted latents to pixels.
+B Additional Experimental Details
+B.1 Additional Dataset Details
+NAVSIM. NAVSIM [5] builds a planning benchmark from real-world driving logs. Each plan covers 4 s and
+is scored in non-reactive simulation, where the other agents follow their logged motion. NAVSIM-v1 scores a
+plan with
+PDMS = NC · DAC · 5 TTC + 5 EP + 2 C
+12
+,
+(B.1)
+where NC denotes no at-fault collisions, DAC drivable-area compliance, TTC time-to-collision, EP ego
+progress, and C comfort. NAVSIM-v2 [2] refines C into history comfort (HC). It further adds driving-direction
+compliance (DDC), traffic-light compliance (TLC), lane keeping (LK), and extended comfort (EC), which
+gives
+EPDMS = NC · DAC · DDC · TLC
+· 5 TTC + 5 EP + 2 (LK + HC + EC)
+16
+.
+(B.2)
+Each term of Eq. (B.2) is set to 1 when the logged human trajectory scores zero on it. The planner is
+therefore not penalized for infractions that the human driver also commits. On navhard, a second stage
+19
+
+
+--- PAGE 20 ---
+L2 0.02 m
+L2 0.31 m
+L2 0.72 m
+L2 0.30 m
+L2 1.41 m
+L2 2.25 m
+L2 0.07 m
+L2 0.17 m
+L2 0.08 m
+L2 0.08 m
+L2 0.65 m
+L2 2.29 m
+DriveMoT-DINO
+DriveVA
+DriveMoT-DINO
+DriveVA
+Imagined future
+Ground truth
+Trajectories
++1 s
++2 s
++3 s
++3 s
+GT / Pred.
+Figure 8 Video–trajectory consistency on nuScenes. Two zero-shot scenes: a rain scene in which the logged
+vehicle turns right (top) and a slow start behind a bus through an intersection (bottom). Rows: DriveMoT-DINO
+and the released DriveVA. The first three columns show the imagined future at +1, +2, and +3 s, whereas the fourth
+column shows the recorded frame at +3 s. The last column overlays the logged trajectory (green) and the predicted
+trajectory (red) on the current frame, with a top-down view in the inset. L2 denotes the trajectory error at each
+horizon. In the top scene DriveMoT-DINO imagines the turn and plans it. DriveVA instead imagines and plans a
+straight path. In the bottom scene DriveMoT-DINO imagines the bus moving ahead and matches the logged progress.
+DriveVA, in contrast, imagines a slower scene and falls 2 m behind.
+renders follow-up scenes from shifted or rotated ego states with Gaussian splatting. The first-stage EPDMS of
+each scene is multiplied by a weighted average of the second-stage EPDMS over its follow-up scenes. Follow-up
+scenes that start closer to the end of the first-stage plan receive larger weights.
+nuScenes. nuScenes [1] contains 1,000 driving scenes of 20 s each, recorded in Boston and Singapore. We use
+its validation split for zero-shot open-loop planning. The L2 error measures the distance between planned and
+logged ego positions, whereas the collision rate is the fraction of plans whose ego box overlaps an annotated
+object. Fig. 8 shows two zero-shot examples.
+HUGSIM. HUGSIM [58] reconstructs real driving sequences with 3D Gaussian splatting for closed-loop
+evaluation. The planner observes camera views rendered at its current pose, while the simulator updates the
+states of the ego vehicle and the surrounding actors. Its 345 pre-challenge scenarios are built from four widely
+used open-loop driving datasets, such as nuScenes [1] and KITTI-360 [30]. Route completion (RC) is the
+fraction of the route driven before the episode ends. The HD-Score multiplies RC by the mean per-frame
+driving score, which combines no-collision, drivable-area compliance, time-to-collision, and comfort.
+PAI. PhysicalAI-Autonomous-Vehicles (PAI) [37] contains about 1,700 hours of 20 s clips recorded in 25
+countries, with videos from seven cameras. We use only the front wide-angle camera. As an example, the
+1,000 h set of Fig. 4 takes all 837 hours of the training split and 163 hours of the validation split, 178,930
+clips in total. The test split is untouched. Each frame is reprojected into the NAVSIM front-camera model
+at 480 × 832 and sampled at 2 Hz. A training sample is a 13-frame window with 2 s of history and 4 s of
+future. The smaller sets are built in the same way from subsets of the training clips. The trajectories for the
+planning loss, the speed, and the navigation command are derived from the recorded ego motion. The first
+stage uses only the speed and the command, which form the instruction ct. The trajectories serve as targets
+of the planning loss only in the variant of Fig. 4 that also uses the PAI ego poses. The DINOv3 targets are
+20
+
+
+--- PAGE 21 ---
+computed from the frames. No human annotation is therefore used.
+B.2 Additional Implementation Details
+Table 8 lists the architecture, training, and inference settings used in Sec. 4.
+Baselines. Baseline results are copied from published papers whenever they are reported under our protocols.
+Otherwise, we evaluate the publicly released weights with the official implementation of each method under
+the same protocols as DriveMoT. All benchmark scores are computed with the official evaluation code or
+the published protocols of Sec. 4.1. Our NAVSIM-v2 scores use the official code after the correction of its
+human-error filter. Baseline results known to predate this correction are omitted or replaced with corrected
+evaluations. Specifically, the LTF and RAP-DINO results on navhard are taken from EponaV2 [47], as is the
+human reference on navtest. The nuScenes results of DriveWAM and SimWAM are taken from SimWAM [54].
+DriveVA. DriveVA [33]1 builds on the pretrained video generation model Wan2.2-TI2V-5B [42] and decodes
+future video latents jointly with action tokens. It further uses video continuation for longer and more consistent
+rollouts. Our zero-shot evaluation on nuScenes follows its protocol.
+DriveWAM. DriveWAM [39]2 adapts a pretrained video diffusion transformer into an autoregressive video–
+action policy. Video and action tokens form one temporal sequence, which is trained with a joint flow-matching
+objective. Its scene-evolving guidance uses a frozen vision-language model to provide a semantic intent for
+each chunk of the sequence.
+SimWAM. SimWAM [54]3 co-trains a video expert initialized from Wan2.2-TI2V-5B [42] with a lightweight
+action expert, using the video branch only as training supervision. Both experts are trained with joint flow
+matching. The design supports several pretrained video backbones while the action expert scales independently.
+Method
+PAI
+Stage NC DAC DDC TLC EP TTC LK HC EC Score EPDMS
+DriveMoT-Base
+0 h
+S1
+98.0
+95.8
+99.8
+99.8 82.9
+97.3
+97.1 97.8 82.2
+85.4
+39.9
+S2
+85.8
+78.1
+88.9
+98.4 83.9
+82.1
+52.7 96.7 56.1
+47.1
+DriveMoT-DINO 0 h
+S1
+97.7
+96.1
+99.8
+99.8 83.7
+97.0
+97.4 97.8 80.7
+85.6
+41.0
+S2
+85.5
+78.5
+88.4
+98.3 84.6
+81.2
+51.4 96.7 58.9
+47.9
+DriveMoT-Base
+1,000 h S1
+97.7
+95.3
+99.4
+99.6 83.2
+97.4
+97.2 97.8 76.4
+83.9
+42.4
+S2
+86.8
+81.1
+89.1
+98.2 85.0
+82.0
+52.7 95.9 61.2
+50.2
+DriveMoT-DINO 1,000 h S1
+98.6
+96.0
+99.9
+99.7 82.7
+97.8
+97.9 97.6 79.9
+85.9
+43.9
+S2
+88.1
+80.2
+89.9
+98.4 83.7
+83.7
+52.1 95.6 64.1
+50.9
+Table 9 Sub-metrics on navhard for the scaling study of
+Fig. 4, with and without 1,000 h of additional PAI videos.
+The PAI videos are used without ego-pose supervision.
+DrivoR and HUGSIM. DrivoR [21] is an end-to-end
+planner whose pretrained ViT encoder condenses multi-
+camera features into camera-aware register tokens. One
+lightweight transformer decoder generates candidate
+trajectories, whereas a second decoder scores them with
+interpretable sub-scores trained to mimic an oracle.
+We run its official implementation4 for the episodes
+in Fig. 5 and Fig. 11. Our HUGSIM evaluations use
+the official simulator5 with the code corrections of
+DrivoR. The HUGSIM results of VAD, LTF, UniAD,
+and DrivoR are therefore copied from DrivoR, which
+evaluates them with the same corrected code.
+Visual corruptions. The corruptions in Fig. 3 and Fig. 9 are defined in the style of ImageNet-C [11]. They
+are applied only to the observed frames after resizing to 480 × 832. The ego state and the scoring therefore
+remain unchanged. Let x ∈[0, 1]H×W ×3 be an observed frame. Sensor noise adds ϵ ∼N(0, (σgray/255)2)
+independently to every pixel and color channel, where σgray denotes the standard deviation in 8-bit gray
+levels. Low light applies g xγ with γ > 1 and g < 1. Over-exposure uses the same mapping with γ < 1 and
+g > 1. Fog follows the atmospheric scattering model t x + (1 −t) A with airlight A ∈[0.805, 0.865]. Without
+depth, the transmission t(r) = 1 −β min{1, 1.6 (1 −r)} depends on the image row r ∈[0, 1], counted from
+top to bottom. The upper part of the image is therefore hazed most, whereas the road ahead stays clearest.
+Each corrupted frame is clamped to [0, 1] and converted back to an 8-bit image. Noise is redrawn for every
+frame, whereas the other three corruptions are drawn once per scene and shared by all observed frames. Every
+model therefore receives identical corrupted frames, since the draws depend only on the scene. Levels 1–5 use
+σgray ∈{1, 2, 4, 6, 9} for noise and β ∈{0.10, 0.20, 0.35, 0.50, 0.65} for fog. For low light, (γ, g) ranges from
+(1.20, 0.95) to (2.30, 0.64), whereas over-exposure ranges from (0.88, 1.08) to (0.50, 1.52).
+1https://github.com/xiaomi-mlab/DriveVA
+2https://github.com/chenshi3/DriveWAM
+3https://github.com/H-EmbodVis/SimWAM
+4https://github.com/valeoai/DrivoR
+5https://github.com/hyzhou404/HUGSIM
+21
+
+
+--- PAGE 22 ---
+C Additional Experimental Results
+C.1 Full NAVSIM Results
+Table 2 lists the NAVSIM-v1 and NAVSIM-v2 sub-metrics on navtest for all methods. PDMS follows
+Eq. (B.1), whereas EPDMS follows Eq. (B.2). For the scaling study of Fig. 4, Tab. 9 lists the navhard
+sub-metrics with and without 1,000 h of additional PAI videos.
+C.2 Inference Cost of History Reuse
+History h
+NC
+DAC
+EP
+TTC
+C
+PDMS
+Masked
+99.0
+98.3
+83.8
+98.7
+100.0
+91.5
+Bidirectional
+99.2
+98.1
+84.1
+98.9
+100.0
+91.6
+History h
+Stage NC DAC DDC TLC EP TTC LK HC EC Score EPDMS
+Masked
+S1
+98.0
+95.8
+99.8
+99.8 82.9
+97.3
+97.1 97.8 82.2
+85.4
+39.9
+S2
+85.8
+78.1
+88.9
+98.4 83.9
+82.1
+52.7 96.7 56.1
+47.1
+Bidirectional S1
+98.0
+94.4
+99.9
+99.8 83.1
+97.4
+96.8 97.8 80.6
+84.0
+40.1
+S2
+85.0
+78.7
+89.3
+98.4 84.0
+81.8
+51.9 96.6 58.8
+48.0
+Table 10 Sub-metrics of DriveMoT-Base with the history
+mask or with bidirectional attention. Top: navtest. Bot-
+tom: navhard. The mask changes PDMS and EPDMS
+by at most 0.2, while its history reuse lowers the latency
+per decision by 1.4× (Tab. 11).
+History h
+TFLOPs / step
+ms / step
+TFLOPs / decision
+ms / decision
+Recomputed
+27.4
+100.8
+82.3
+302
+Reused
+9.3
+56.5
+46.0
+216
+Reduction factor
+3.0×
+1.8×
+1.8×
+1.4×
+Table 11 Sampling cost with recomputed or reused his-
+tory keys and values. Per-step columns report the steps
+after the first, whereas per-decision columns sum all three
+steps.
+Setup. As described in Appendix A.1, the history
+tokens h do not attend to f or a, while their flow
+time stays at 0. Their keys and values therefore stay
+fixed within one decision. We compute them in the
+first Euler step. The remaining steps reuse them while
+updating only the future-video tokens f and the action
+tokens a. We measure the sampling cost of the video
+and action experts on navtest with three Euler steps.
+The measurement uses one H100 GPU at batch size 1.
+Results. Table 11 compares recomputing the history
+at every step with reusing its keys and values. Reuse
+removes 66% of the FLOPs and 44% of the latency in
+each later step. Over the three steps of one decision, it
+removes 44% of the FLOPs and 28% of the latency, a
+1.4× reduction in sampling latency. The latency gain is
+smaller than the FLOP gain because the shorter steps
+are limited by kernel launch overhead at batch size 1.
+The reused keys and values give trajectories identical
+to recomputation. History reuse therefore lowers the
+inference cost without changing the planning scores.
+History attention. Table 10 lists the sub-metrics of the history-attention ablation in the main text. These
+preliminary experiments inform the future design of streaming autoregressive inference with cached history
+keys and values for closed-loop planning.
+C.3 Prediction Quality of the Visual Experts
+Setup. Table 12 extends the single-scene values of Fig. 6 to all navtest scenes. We evaluate the visual
+experts under the default inference setting with three Euler steps. As in planning, the model receives only the
+current and past observations. The experts read their outputs from the future states at the last Euler step.
+The expert of DriveMoT-DINO predicts DINOv3 [40] patch features, and the expert of DriveMoT-Depth
+predicts metric depth, for the eight future frames from 0.5 to 4 s. Each output is compared with the recorded
+future frame at the same horizon. Note that the observed-frame rows serve as a reference without prediction.
+They repeat the DINOv3 features or the DVGT-2 depth of the frame at t0 for every horizon. Cos is the
+cosine between the predicted and teacher patch features, averaged over patches, which equals one minus the
+unweighted patch-wise cosine loss of the semantic expert. CKNNA [15] follows REPA [50] with 10 nearest
+neighbors and uses the mean of the normalized patch features of each frame. For depth, AbsRel and δ1
+compare the prediction with either the DVGT-2 teacher [61] or LiDAR returns projected into the front camera,
+without scale alignment. Only the reference depth defines the valid pixels. We exclude the 3.7% of frames
+on which most DVGT-2 depth falls outside 2–80 m, which changes the AbsRel of DriveMoT-Depth against
+LiDAR by less than 0.001.
+Results. DriveMoT-DINO reaches an average Cos of 0.938 and an average CKNNA of 0.837. The observed
+frame gives 0.861 and 0.732, respectively. The gap in Cos grows from 0.051 at 1 s to 0.106 at 4 s. DriveMoT-
+Depth reaches an AbsRel of 0.124 against LiDAR at 1 s, close to the 0.106 of DVGT-2 on the recorded future
+frame. Its AbsRel rises to 0.209 at 4 s, whereas the observed frame gives 0.242 at 1 s and 0.386 at 4 s. Both
+22
+
+
+--- PAGE 23 ---
+Prediction
++1 s
++2 s
++4 s
+Avg
+Semantic features vs. DINOv3 (Cos ↑/ CKNNA ↑)
+Observed frame
+0.900 / 0.800 0.858 / 0.726 0.816 / 0.660 0.861 / 0.732
+DriveMoT-DINO
+0.951 / 0.872 0.942 / 0.847 0.922 / 0.788 0.938 / 0.837
+Metric depth (AbsRel ↓/ δ1 ↑)
+DVGT-2 (future frame) vs. LiDAR
+0.106 / 0.901 0.107 / 0.900 0.107 / 0.900 0.107 / 0.900
+Observed frame vs. LiDAR
+0.242 / 0.732 0.311 / 0.654 0.386 / 0.585 0.309 / 0.662
+DriveMoT-Depth vs. LiDAR
+0.124 / 0.881 0.154 / 0.846 0.209 / 0.782 0.161 / 0.838
+DriveMoT-Depth vs. DVGT-2
+0.089 / 0.924 0.117 / 0.894 0.167 / 0.840 0.123 / 0.887
+Table 12 Prediction quality of the visual experts on navtest. The experts read DINOv3 features and metric
+depth of future frames from the future states. All outputs are compared on the recorded future frames. DVGT-2
+(future frame) runs on these frames and serves as a perception reference, not as a forecast. Observed frame compares
+current-frame DINOv3 features with those of each recorded future frame. Observed frame vs. LiDAR compares
+current-frame DVGT-2 depth with LiDAR depth at each future horizon. Neither comparison applies ego-motion
+compensation. Avg is the mean over all eight horizons from 0.5 to 4 s. Depth is evaluated within 2–80 m.
+experts therefore predict the future observations better than repeating the current frame. Since the observed
+frame is not compensated for ego motion, this gap includes the change of viewpoint as well as the motion of
+other agents.
+C.4 Qualitative Results
+Imagined futures under corrupted input. Fig. 9 shows the imagined future of one navtest scene under
+fog, low light, and over-exposure at degradation level 5, in the layout of Fig. 6. A box truck drives ahead
+of the ego vehicle in this scene. Only the observed frames are corrupted, whereas the teacher outputs, the
+token cosine, and the AbsRel use the clean data. Under all three corruptions, the generated video keeps the
+truck and its motion. The register attention also remains on the truck at every horizon. The token cosine to
+the clean DINOv3 teacher stays between 0.82 and 0.94, while the predicted depth still shows the truck. The
+future states therefore retain the scene structure even when the observed frames are strongly degraded.
+Closed-loop episodes in HUGSIM. Fig. 10 follows a KITTI-360 episode driven by DriveMoT-DINO
+over time. At seven moments, it shows the future video and depth predicted by DriveMoT-Depth from the
+same observations. In this scenario, a stopped vehicle is placed on the recorded route. The ego vehicle slows
+down behind the stopped vehicle before passing it on the left. It then follows the street to the end of the
+route. While the ego vehicle approaches, the predicted depth shows the stopped vehicle as the nearest region
+ahead. During the pass, this region moves toward the right image edge over the future horizons. Both variants
+are trained only on NAVSIM, whereas the observations are rendered by the simulator. The future depth of
+DriveMoT-Depth therefore tracks the obstacle throughout the maneuver, although the simulated scenes lie
+outside the training data.
+Fig. 11 shows four medium and two hard scenarios of Tab. 4 in which DriveMoT-DINO completes the route
+while a baseline collides. The four medium scenarios contain a stopped or slow vehicle ahead. In these
+scenarios, DriveMoT-DINO adapts to the other vehicle. It passes the stopped vehicle at a safe distance, or it
+slows down and follows the slow vehicle. SimWAM, DriveWAM, and DrivoR instead keep accelerating until
+they collide. The two hard scenarios contain an adversarial vehicle approaching from behind, or an oncoming
+vehicle in the ego lane. In the first, DriveMoT-DINO stays ahead of the adversarial vehicle, whereas DriveVA
+stops and is hit. In the second, DriveMoT-DINO steers around the oncoming vehicle, whereas DrivoR drives
+into it. These episodes illustrate the higher medium scores of DriveMoT-DINO in Tab. 4, since this level
+requires reacting to the motion of other vehicles.
+23
+
+
+--- PAGE 24 ---
+t0
+on car 52 % (area 15 %)
++0.5 s
+on car 51 % (area 17 %)
++1 s
+on car 67 % (area 24 %)
++2 s
+on car 64 % (area 27 %)
++3 s
+on car 72 % (area 28 %)
++4 s
+DINOv3 teacher
+cos 0.86
+cos 0.90
+cos 0.94
+cos 0.93
+cos 0.90
+DVGT-2 teacher
+AbsRel 0.54
+AbsRel 0.21
+AbsRel 0.14
+AbsRel 0.15
+AbsRel 0.20
+on car 47 % (area 15 %)
+on car 40 % (area 17 %)
+on car 70 % (area 24 %)
+on car 45 % (area 27 %)
+on car 68 % (area 28 %)
+DINOv3 teacher
+cos 0.82
+cos 0.87
+cos 0.89
+cos 0.88
+cos 0.83
+DVGT-2 teacher
+AbsRel 0.49
+AbsRel 0.23
+AbsRel 0.20
+AbsRel 0.26
+AbsRel 0.60
+on car 46 % (area 15 %)
+on car 42 % (area 17 %)
+on car 66 % (area 24 %)
+on car 52 % (area 27 %)
+on car 75 % (area 28 %)
+DINOv3 teacher
+cos 0.83
+cos 0.88
+cos 0.91
+cos 0.89
+cos 0.85
+DVGT-2 teacher
+AbsRel 0.54
+AbsRel 0.21
+AbsRel 0.18
+AbsRel 0.21
+AbsRel 0.29
+Fog, level 5
+10 m
+PDMS=100
+Low light, level 5
+10 m
+PDMS=100
+Over-exposure, level 5
+10 m
+PDMS=100
+human
+DINO plan
+Depth plan
+car
+lead vehicle (t0)
+lead vehicle at +4 s
+pedestrian
+2
+5
+10
+20
+40
+80
+depth (m)
+Fog, level 5
+Low light, level 5
+Over-exposure, level 5
+Plan (BEV)
+Figure 9 Imagined futures under corrupted input. One navtest scene with a box truck ahead of the ego vehicle,
+under fog, low light, and over-exposure at degradation level 5. Each block shows the panels of Fig. 6, and the bottom
+row gives the plans of the three conditions over the map. The frame at t0 is the corrupted input the models receive,
+while the teacher outputs, the token cosine, and the AbsRel use the clean data. The models are the DriveMoT-DINO
+and DriveMoT-Depth checkpoints of the robustness study in Fig. 3.
+24
+
+
+--- PAGE 25 ---
+10 m
+10 m
+10 m
+10 m
+10 m
+10 m
+10 m
+human route
+driven path
+DINO plan
+Depth plan
+ego
+car
+drivable ground
+obstacles
+2
+5
+10
+20
+40
+80
+depth (m)
+t0
++0.5 s
++1 s
++1.5 s
++2 s
++2.5 s
++3 s
++4 s
+t = 1.25 s
+t = 2.25 s
+t = 6 s
+t = 9.75 s
+t = 15.75 s
+t = 34.75 s
+t = 43.75 s
+Figure 10 Imagined futures along a closed-loop HUGSIM episode. A KITTI-360 scenario in which a stopped
+vehicle is placed on the recorded route. Each block is one moment of the episode. Left: the observed front camera
+above the bird’s-eye view, which shows the drivable ground, the reconstructed obstacles, the human route, the driven
+path, and the plans of both variants. Right: the future video and depth predicted by DriveMoT-Depth from the same
+observations, from +0.5 to +4 s. The ego vehicle slows down behind the stopped vehicle, passes it on the left, and then
+follows the street to the end of the route. Best viewed zoomed in.
+25
+
+
+--- PAGE 26 ---
+Ego vehicle
+Other vehicle
+Other vehicle (every 1 s)
+Driven path (DriveMoT-DINO)
+Driven path (baseline)
+Route complete (ours)
+Collision (baseline)
+Drivable area
+complete
+collision
+10 m
+t0
+1.5 s
+3 s
+4.5 s
+12 s
+19.75 s
+complete
+collision
+10 m
+t0
+1.75 s
+3.5 s
+5.25 s
+12 s
+18.75 s
+complete
+collision
+10 m
+t0
+2.25 s
+4.25 s
+6.5 s
+30 s
+53.25 s
+complete
+collision
+10 m
+t0
+1 s
+2.25 s
+3.25 s
+12 s
+21 s
+complete
+collision
+10 m
+t0
+2.75 s
+5.5 s
+8.25 s
+11 s
+17 s
+complete
+collision
+10 m
+t0
+1.25 s
+2.5 s
+3.75 s
+7 s
+10.5 s
+HUGSIM-PandaSet scene-028, medium: stopped vehicle in the lane  (vs SimWAM)
+DriveMoT-DINO
+HD 99 · route complete
+SimWAM
+HD 8 · collision
+HUGSIM-PandaSet scene-038, medium: slow vehicle ahead  (vs DriveWAM)
+DriveMoT-DINO
+HD 99 · route complete
+DriveWAM
+HD 11 · collision
+HUGSIM-KITTI-360 scene-3600–3800, medium: slow vehicle ahead, long route  (vs SimWAM)
+DriveMoT-DINO
+HD 95 · route complete
+SimWAM
+HD 3 · collision
+HUGSIM-nuScenes scene-0167, medium: stopped vehicle in a narrow street  (vs DrivoR)
+DriveMoT-DINO
+HD 99 · route complete
+DrivoR
+HD 4 · collision
+HUGSIM-nuScenes scene-0010, hard: adversarial vehicle approaching from behind  (vs DriveVA)
+DriveMoT-DINO
+HD 99 · route complete
+DriveVA
+HD 27 · collision
+HUGSIM-nuScenes scene-0528, hard: oncoming vehicle in the ego lane  (vs DrivoR)
+DriveMoT-DINO
+HD 88 · route complete
+DrivoR
+HD 6 · collision
+Figure 11 Closed-loop episodes in HUGSIM. Four medium and two hard scenarios of Tab. 4 on which DriveMoT-
+DINO completes the route while a baseline collides. Left: the bird’s-eye view of the drivable area with the reconstructed
+curbs and buildings. It also shows the driven paths of both methods, the other vehicles every second, the end of
+our route, and the baseline’s collision. Right: the front camera at six time points, with the ego speed in each frame.
+Gray panels mark time points after the end of an episode. With a stopped or slow vehicle ahead, DriveMoT-DINO
+passes it at a safe distance or slows down and follows it. SimWAM, DriveWAM, and DrivoR instead keep accelerating,
+colliding within 7 s. In the hard scenarios, DriveMoT-DINO stays ahead of the adversarial vehicle and steers around
+the oncoming vehicle. DriveVA, in contrast, stops and is hit, whereas DrivoR drives into the oncoming vehicle.
+26
