@@ -1,0 +1,2543 @@
+[PDF page 1]
+WE-Dream: Generalizable Humanoid World-Action Models with
+Latent-Action Pretraining and Routed Attention
+Liang Heng1⊚∗
+Boqian Li1⊚
+∗
+Weiduo Yuan2∗
+Hongyi Jing2
+Songlin Wei2
+Jionghao Wang1
+Xiawei Liu2
+Muchen Xu2
+Haoyi Lin2
+Henghui Bao1
+Haonan Chang1
+Di Huang1
+Yue Wang1,2
+1WorldEngine AI
+2University of Southern California
+⊚Ordered by coin flip
+Project lead
+∗Equal contribution
+https://yuewangwe.github.io/WE-Dream/
+Fig. 1.
+Overview of WE-Dream. (1) Human-video pretraining: a frozen latent-action model provides supervision from human video; the inset compares
+pretraining objectives at the 2k-hour scale, with Wan base as a reference. (2) Routed attention: mixed-routing training supports action-only inference
+without generating future video. (3) Robot dataset: 5.07 hours of demonstrations across nine task families and 53 instruction-defined subtasks. Each
+sector represents a task family; the room image combines separately photographed demonstrations. (4) Evaluation benchmark: in-distribution tasks (ID),
+changed positions, objects, and backgrounds (L1), and new skill compositions (L2). The accompanying plots compare the 10k-hour model with external
+baselines and show ID/L1/L2 success rates as pretraining scales from 2k to 10k hours.
+Abstract— We introduce WE-Dream, a 16B-parameter humanoid
+world-action foundation model that transfers experience from up
+to 10k hours of human egocentric video to whole-body control
+through latent-action pretraining. We equip WE-Dream with routed
+attention to enable efficient action-only inference without generating
+future video. To evaluate both task acquisition and generalization,
+we introduce a room-scale real-robot benchmark built around nine
+long-horizon household tasks. We jointly post-train WE-Dream on
+these tasks to obtain a single generalist policy for Unitree G1, and
+evaluate its in-distribution performance (ID), generalization to new
+positions, objects, and backgrounds (L1), and ability to execute
+unseen compositions of learned skills (L2). On this benchmark,
+WE-Dream outperforms the strongest external baseline in each
+setting by 42.2, 51.7, and 65.0 percentage points on ID, L1, and
+L2, respectively. Scaling latent-action pretraining from 2k to 10k
+hours improves downstream performance. On the same 2k-hour
+dataset, latent-action pretraining yields stronger humanoid transfer
+than hand-pose supervision and action-free video pretraining, im-
+proving success over hand-pose supervision by 20.0, 33.3, and 40.0
+percentage points on ID, L1, and L2, respectively. In a separate ID
+ablation, efficient action-only inference achieves similar aggregate
+success to joint video-action inference within the same mixed-
+routing checkpoint, while mixed training improves both modes over
+their fixed-route counterparts. With FP8 quantization and real-time
+chunking, action-only inference enables the 16B-parameter policy
+to run on a single RTX 5090 with ∼260 ms latency (2.9× speedup
+over joint mode) with otherwise identical settings, while maintain-
+ing a continuous 30 Hz whole-body action stream. Code, model
+weights, pretraining data, and real-robot data are available for
+research purposes at https://yuewangwe.github.io/WE-Dream/.
+∗Co-first Author Contributions.
+Liang Heng led experimental planning, benchmark design, and ID/L1/L2 evaluation protocol development, as well as whole-body teleoperation pipeline
+optimization, G1 data collection, and real-robot evaluation. He carried out data processing and pretraining for the 2k-hour latent-action and action-free
+models, and handled G1 data processing and robot post-training. Boqian Li led the project and model development. He proposed latent-action pretraining
+for humanoid transfer and the compositional-generalization evaluation, and designed and implemented the model architecture, routed attention, and mixed-
+routing training. He accelerated and scaled distributed training, and carried out data processing and pretraining for the 5k/10k-hour latent-action scale-up
+and the 2k-hour hand-pose model. He implemented action-only inference, cache-aware RTC, quantization, and warm-up. Weiduo Yuan trained the external
+baselines under a unified protocol, collected G1 demonstrations, and conducted the ID/L1/L2 real-robot evaluations. He optimized model deployment,
+reducing warm-up time and memory pressure, and contributed to the whole-body teleoperation pipeline and the design of the evaluation protocol.
+1
+arXiv:2612.10741v1  [cs.RO]  7 Dec 2026
+
+
+[PDF page 2]
+I. INTRODUCTION
+A household humanoid must coordinate manipulation with
+walking, turning, and changes in body posture to carry out
+everyday tasks [1]. It must also adapt to unfamiliar objects
+and environments, and combine familiar skills according to
+new instructions. Building on video-generation backbones,
+world-action models (WAMs) offer a foundation for robot
+policies that generalize to new tasks and environments [2],
+[3]. Collecting robot demonstrations for every combination
+of skill, object, and scene is costly [4], [5]. Human egocentric
+video captures everyday interactions without requiring robot
+teleoperation, offering a scalable source of transferable inter-
+action knowledge for pretraining humanoid WAMs [6]–[8].
+The first question is which action representation best
+supports scaling humanoid WAMs with egocentric video.
+Prior human-to-robot learning methods use human wrist
+and hand poses as action supervision [7]–[9]. Tracked hand
+poses provide explicit geometry, but human and robot hands
+differ in size, joint structure, and degrees of freedom. La-
+tent actions inferred from visual transitions [10]–[13] cap-
+ture coarse-grained interaction semantics without prescribing
+human hand kinematics, leaving embodiment-specific con-
+trol to robot post-training. We compare hand-pose, latent-
+action, and action-free video objectives on the same 2k-hour
+dataset in a pretraining ablation, alongside a baseline without
+human-video pretraining. In this ablation, latent-action pre-
+training yields the strongest transfer on both demonstrated
+tasks and unseen skill compositions. We further expand the
+latent-action pretraining dataset to 5k and 10k hours, yielding
+further gains in task success and generalization.
+Deploying humanoid WAMs requires efficient infer-
+ence [14]. Predicting video provides dense supervision dur-
+ing training, but generating future video increases inference
+cost. The second question is whether WAMs still need to
+generate future video at test time. Recent action-centered
+WAMs retain video supervision while omitting future-video
+generation at inference [15], [16]. We propose routed atten-
+tion to mix joint and action-only attention routes during train-
+ing, and use action-only inference for deployment, avoiding
+future-video generation.
+Beyond demonstrated tasks, a policy must handle new
+conditions and new combinations of learned skills. To assess
+both task acquisition and generalization, we introduce a
+room-scale benchmark that evaluates a real humanoid at three
+levels. In-distribution (ID) evaluation measures acquisition of
+the demonstrated tasks. L1 evaluates generalization to new
+object positions, identities, or backgrounds while preserving
+task structure. L2 requires unseen combinations of familiar
+skills learned across the training tasks. For example, retriev-
+ing a bottle from a cabinet and disposing of it in a pedal-
+operated trash can combines cabinet access, lateral bottle
+grasping from drawer storage, and foot-actuated bin opening
+from rubbish disposal. Such tasks challenge instruction fol-
+lowing by requiring the policy to select and sequence these
+skills according to a new instruction.
+We introduce WE-Dream, a 16B-parameter humanoid
+world-action foundation model that combines latent-action
+pretraining with routed attention. We pretrain the model on
+up to 10k hours of human egocentric video and jointly post-
+train it on nine long-horizon household tasks to obtain a
+single language-conditioned policy for Unitree G1.
+Our study makes three contributions:
+• Scaling humanoid WAMs from egocentric video via
+latent actions. We identify latent-action prediction as
+the most effective pretraining objective for humanoid
+transfer through comparisons with hand-pose supervi-
+sion, action-free video pretraining, and a baseline with-
+out human-video pretraining. At the 2k-hour pretraining
+scale, latent-action pretraining improves success over
+hand-pose supervision by 32.7%, 90.9%, and 177.8%
+relative on ID, L1, and L2, respectively. Scaling latent-
+action pretraining to 2k, 5k, and 10k hours yields ID
+success rates of 81.1%, 86.7%, and 90.0%, respectively.
+• Enabling efficient whole-body control with routed at-
+tention. We propose routed attention, mixing joint and
+action-only paths during training and using action-only
+inference for deployment. An ID ablation shows higher
+success with mixed-routing training than with fixed-
+route training; action-only inference achieves similar
+aggregate success to joint video-action inference from
+the same checkpoint. Combining FP8 quantization and
+real-time chunking [17], we deploy the 16B-parameter
+policy on a single RTX 5090 with ∼260 ms latency,
+a 2.9× speedup over joint inference with otherwise
+identical settings, and continuous 30 Hz whole-body
+action execution.
+• Benchmarking
+humanoid
+in-distribution
+perfor-
+mance
+and
+generalization. We introduce a real-
+humanoid benchmark that evaluates in-distribution per-
+formance (ID), generalization to new positions, objects,
+and backgrounds (L1), and the ability to execute unseen
+compositions of learned skills (L2) within one multi-
+task setting. WE-Dream improves success rates by 42.2,
+51.7, and 65.0 percentage points over the strongest
+external baseline in each of ID, L1, and L2, respectively.
+II. RELATED WORK
+A. Human Egocentric Video for Robot Learning
+Human video broadens robot learning beyond teleoperated
+demonstrations [18], but leaves a choice of how to represent
+the demonstrated actions [19]. EgoVLA, Ψ0, and EgoScale
+use explicit human motion targets to transfer egocentric
+experience to robot policies [7]–[9]. Latent action models
+instead infer compact transition codes from video [10]–[12]:
+LAPA uses them for policy pretraining, while DreamDojo
+scales latent-action conditioning for robot world models.
+We study which action representation best supports scaling
+humanoid WAMs with human video. We compare hand-
+pose, latent-action, and action-free objectives on the same
+human-video data, then scale the latent-action recipe and
+evaluate transfer to humanoid whole-body skills and unseen
+skill compositions.
+2
+
+
+[PDF page 3]
+a Human-video pretraining
+It
+It+1
+Latent action model (LAM)
+INSTRUCTION
+“Put the clothes
+in the laundry
+basket.”
+Latent action
+alat,t ∈ ℝ32
+Dummy state
+s = 0 ∈ ℝ1
+b Robot post-training
+Head camera
+INSTRUCTION
+“Put the clothes
+in the laundry
+basket.”
+Robot command
+at ∈ ℝ80
+State
+st ∈ ℝ45
+Pretrained weights
+c World–action model
+16B parameters
+Video
+Action
+State
+Instruction + image
+It
+It+1
+It+2
+at:t+H
+st
+ℓ +
+Iref
+VAE
++ patch embed
+Action encoder
+State encoder
+Text / CLIP
+cross-attn
+Shared DiT
+Block-causal
+attention
+Clean history
+Block i
+Block i+1
+c<i
+ṽi ×440
+ãi ×24
+si ×1
+masked
+Joint
+Action-only
+Routed
+attention
+Mixed-routing
+training
+p
+1 − p
+Video head
+Action decoder
+ℒ = ℒv + ℒa
+d Humanoid control
+deploy
+Action-only inference
+Tokens per DiT pass
+Joint
+future video
+465
+Action-only
+25
+94.6% fewer tokens
+Real-time chunking
+next
+overlap
+previous
+Robot command
+at ∈ ℝ80
+qhand ∈ ℝ14
+qneck ∈ ℝ2
+dbody ∈ ℝ64
+SONIC
+whole-body controller
+qbody
+Continuous 30 Hz
+action stream
+single RTX 5090
+Fig. 2.
+Model architecture, training, and humanoid control. (a) Human-video pretraining uses latent-action targets extracted by a frozen latent action
+model (LAM). (b) Robot post-training adapts the pretrained model to humanoid commands and states. (c) Both stages use a shared DiT with block-causal
+attention. Mixed-routing training randomly selects the joint or action-only route with probabilities p and 1 −p. The routes differ only in whether action
+queries read the noisy future-video tokens ˜vi; both are trained with video and action flow-matching losses. Arcs indicate information flow to action queries;
+see Fig. 3 for detailed masks. Slim bars denote single-time vectors and squares denote encoded tokens; counts give tokens per temporal block. (d) The
+deployed policy runs the same checkpoint in action-only mode, updating 25 instead of 465 tokens per DiT pass at the default input size. With real-time
+chunking, it supplies a continuous 30 Hz command stream on a single RTX 5090. SONIC converts latent body commands into body joint targets, while
+hand and neck targets are executed directly.
+B. Training and Inference in World–Action Models
+World–action models connect video-generative priors to
+control by jointly predicting future observations and ac-
+tions [2], [3], [20]. Motus supports multiple video–action
+prediction modes within a unified model [13]. Fast-WAM and
+GigaWorld-Policy retain video supervision while allowing
+action inference without future-video generation [15], [16];
+Fast-WAM also compares controlled variants to examine
+the roles of video co-training and test-time imagination.
+Building on these advances, we ask how joint and action-only
+prediction should be combined during training and used at
+inference. Our routed attention mixes joint and action-only
+routes during training, with action-only inference used for
+deployment. Our ablation compares this choice with joint
+inference from the same checkpoint and evaluates mixed-
+routing training against fixed-route training.
+III. METHOD
+A. Overview
+Given a language instruction ℓ, an observation history
+o≤t comprising the current and retained past head-camera
+observations, and proprioceptive state st, our policy predicts
+a whole-body action chunk at:t+H = (at, . . . , at+H−1). We
+first pretrain on human egocentric video with latent-action
+targets, then adapt the pretrained model to the humanoid state
+and action spaces through multi-task robot post-training.
+Initialized from Wan2.1-I2V-14B [21], the model shares
+a world–action backbone across both stages. During train-
+ing, routed attention controls whether action queries attend
+to future video, switching between joint and action-only
+routes. We use action-only inference for deployment. Fig. 2
+summarizes the model architecture, two-stage training, and
+deployment system. Pretraining data and implementation
+details are provided in Appendices I and II.
+B. Shared World–Action Backbone
+1) Shared computation: As shown in Fig. 2 (c), video
+frames are encoded by a frozen VAE [21] and embedded into
+tokens, while action and state vectors use separate trainable
+input encoders. These interfaces map all three modalities
+to the same hidden dimension for processing by a shared
+DiT. Frozen UMT5-XXL [22] and CLIP [23] encode the
+instruction ℓand reference image Iref, respectively, for cross-
+attention conditioning. After the shared blocks, a video head
+and an action decoder predict the respective flow velocities.
+2) Temporal organization: For each video sequence, we
+retain the first frame’s VAE latent as a reference and divide
+the remaining latent frames into temporal blocks. Each block
+contains video latents, the corresponding action chunk, and
+one state token. During teacher-forcing training, block-causal
+attention allows the model to denoise each block’s video and
+actions using preceding clean observations as context [2]. Let
+c<i denote the clean video tokens preceding block i, ˜vi and
+˜ai its noisy video and action tokens, and si its clean state
+token. Video queries read {c<i, ˜vi, ˜ai, si}. Action queries
+always read {c<i, ˜ai, si}; access to ˜vi is controlled by the
+routed attention introduced in Section III-C.
+3) Flow-matching objective: We use flow matching for
+video and action prediction in both training stages [24].
+Within each temporal block, video and actions share a
+uniformly sampled timestep index τ. For each clean sample
+x, we sample independent noise ϵ ∼N(0, I) and construct
+xτ = (1 −στ)x + στϵ,
+u = ϵ −x,
+(1)
+3
+
+
+[PDF page 4]
+Mixed-routing training
+(a) z = 0, probability 1 −p
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+C
+˜V
+˜A
+S
+C
+˜V
+˜A
+S
+(b) z = 1, probability p
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+C
+˜V
+˜A
+S
+C
+˜V
+˜A
+S
+Inference · Shared weights
+(c) Action-only
+✓
+✓
+✓
+✓
+✓
+C
+˜V
+˜A
+S
+C
+˜V
+˜A
+S
+(d) Joint
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+C
+˜V
+˜A
+S
+C
+˜V
+˜A
+S
+attention masked
+attention enabled
+routed dependency
+tokens omitted
+Fig. 3.
+Routed attention in training and inference. (a,b) Mixed-routing
+training samples the action-only or joint route with probabilities 1 −p and
+p. The same checkpoint supports (c) action-only inference and (d) joint
+inference. Rows are queries and columns are keys: C groups preceding clean
+visual context; ˜V, ˜A, and S denote noisy future video, noisy actions, and
+state, respectively. Orange highlights the routed action-to-video dependency
+(Eq. (3)); hatching marks omitted tokens.
+where στ is the noise level and u is the target velocity.
+We minimize
+L = E[w(τ) MSEv(vv
+θ, uv)] + E[w(τ) MSEa(va
+θ, ua)] . (2)
+vθ denotes the predicted velocity and w(τ) the timestep
+weight. Each MSE averages the masked errors for video or
+actions separately, and the two terms have equal weight.
+C. Routed Attention
+We introduce routed attention to control whether action
+queries can read future-video tokens. At inference, joint
+mode denoises future video and actions together, whereas
+action-only mode predicts actions from observed context
+without generating future video (Fig. 3 (c,d)). Mixed-routing
+training randomly selects between the two attention routes.
+Let p be the probability of using the joint route and draw
+z ∼Bernoulli(p). The token groups visible to action queries
+in block i are
+Ka
+i (z) = {c<i, ˜ai, si} ∪
+(
+{˜vi},
+z = 1,
+∅,
+z = 0.
+(3)
+Only action queries change access to future-video tokens;
+both routes retain the video-prediction path (Fig. 3 (a,b)).
+We use mixed-routing training with p = 0.5 and action-
+only inference for deployment. Section IV-F evaluates this
+choice against fixed-route training with p = 0 or p = 1,
+and against joint inference from the same mixed-routing
+checkpoint.
+D. Egocentric Action Pretraining
+1) Data: We combine approximately 822 hours from
+EgoDex [6] and 1,166 hours from EgoVerse [25] after
+preprocessing. EgoDex focuses on dexterous manipulation,
+while EgoVerse covers everyday activities across varied
+environments; both provide tracked hand poses. This 2k-hour
+dataset is used to compare the pretraining targets below.
+For larger-scale latent-action pretraining, we augment the
+2k-hour dataset with nested 3k- and 8k-hour subsets of
+EgoWE, yielding 5k- and 10k-hour settings, respectively.
+EgoWE is our in-house dataset of human egocentric videos
+covering assembly, crafting, packaging, and other manual ac-
+tivities. Both subsets are sampled to have similar distributions
+of recording-session durations.
+2) Pretraining targets: We compare three objectives on
+the same 2k-hour pretraining dataset to identify an effective
+action representation for humanoid transfer.
+a) Latent action (alat ∈R32): A frozen latent action
+model (LAM) [12] encodes consecutive frames into alat,t =
+ELAM(It, It+1). The LAM was trained to reconstruct the
+next frame from the current frame and this code. This
+visual-transition target captures coarse-grained interaction
+semantics without prescribing human hand kinematics.
+b) Hand pose (ahand ∈R48): We use tracked hand
+poses as geometric targets. Each hand contributes a 3D
+wrist position, a 6D rotation representation [26], and five 3D
+fingertip positions, expressed in a unified egocentric frame
+after source-specific coordinate transforms.
+c) Action-free video: We replace action targets with
+zeros and disable the action loss. This adapts the model
+through video prediction alone while retaining the action-
+token interface used for robot post-training.
+For all three objectives, human-video pretraining starts
+from Wan2.1 [21] with the same routing probability, followed
+by the same robot post-training protocol. The Wan base
+reference uses the same initialization but skips human-video
+pretraining and proceeds directly to robot post-training.
+3) Configuration:
+Human
+pretraining
+uses
+a
+one-
+dimensional zero dummy state. We update the full DiT while
+keeping the VAE, text encoder, image encoder, and LAM
+frozen. The 10k-hour model is pretrained for 50k steps on
+152 H100 GPUs with batch size 4 per device (608 globally),
+peak learning rate 6 × 10−5, and a cosine schedule. We use
+FSDP2 for distributed training.
+E. Post-Training on Unitree G1
+1) Robot interface: For Unitree G1, a ∈R80 concatenates
+[qhand, qneck, dbody], where qhand ∈R14 contains joint-
+position targets for both hands, qneck ∈R2 contains neck
+pitch and yaw targets, and dbody ∈R64 is the latent body
+command for the SONIC controller [27]. The state s ∈R45
+concatenates 29 body, 14 hand, and 2 neck joint positions.
+4
+
+
+[PDF page 5]
+Fig. 4.
+Nine in-distribution humanoid tasks. The task suite covers household manipulation involving whole-body motions such as walking, turning,
+and kneeling. Overlaid poses and arrows illustrate task progression, with earlier stages shown translucently. Task identifiers T1–T9 are used consistently
+throughout the in-distribution results. T9 stores bottles in a drawer; its inset shows drawer interaction.
+We inherit the pretrained weights and reinitialize only the
+parameters whose shapes change with the robot state and
+action dimensions. All trainable parameters are then jointly
+optimized on robot demonstrations.
+We jointly post-train a single policy on the nine household
+tasks in Fig. 4, using mixed-routing training with p = 0.5
+unless otherwise noted. Post-training runs for 32k steps on
+eight H100 GPUs with batch size 4 per device (32 globally),
+peak learning rate 10−5 and a cosine schedule.
+F. Efficient Inference and Deployment
+Continuous whole-body control requires the robot to
+keep executing actions while the next chunk is predicted.
+During walking, kneeling, or rising, stale body commands
+can destabilize motion. Our deployment combines inference
+acceleration, quantization, and real-time chunking to sustain
+a continuous 30 Hz action stream (Fig. 2 (d)). SONIC [27]
+reads the latest body command and robot state in a 50 Hz
+feedback loop to generate body joint targets qbody.
+Acceleration and quantization. Action-only inference
+removes future-video denoising. At the configured input
+resolution, each DiT denoising forward pass processes 25
+action/state tokens, compared with 465 video/action/state
+tokens in joint mode, reducing the active sequence length
+by 94.6%. We cache the keys and values of observed video
+tokens and reuse them across denoising passes and subse-
+quent chunks. Classifier-free guidance [28] is applied only
+to video, so the action-only path also skips the unconditional
+DiT pass. At selected denoising steps, we reuse the latest
+predicted velocity to further accelerate inference. We use
+FP8 E4M3 for DiT linear-layer weights and activations,
+weight-only FP8 for text-encoder linear layers, INT8 for
+the text-embedding matrix, and FP8 for self-attention KV
+caches, while attention uses BF16 inputs. Together with
+blockwise loading, quantization reduces peak allocated GPU
+memory by approximately 46% relative to the BF16 baseline,
+supporting deployment on a single RTX 5090.
+Real-time
+chunking.
+We
+use
+real-time
+chunking
+(RTC) [17] to overlap prediction and execution, generating
+H = 24 actions and replanning every S = 12 actions.
+Pseudoinverse guidance [29] encourages continuity across
+chunks using a soft mask that emphasizes the committed
+prefix and tapers over the remaining overlap. We approximate
+the denoised-action Jacobian by the identity, avoiding
+backpropagation through the quantized DiT.
+IV. EXPERIMENTS
+We evaluate how egocentric pretraining supports hu-
+manoid loco-manipulation, from acquiring demonstrated
+tasks to handling changed conditions and composing learned
+skills. We compare pretraining objectives, data scales, and
+existing policies on in-distribution (ID) tasks, then evaluate
+seen-task generalization (L1) and compositional generaliza-
+tion (L2) (Section IV-E). A separate ID ablation tests the
+training and inference choices enabled by routed attention.
+A. Experimental Setup
+We evaluate on a Unitree G1 equipped with two 7-DOF
+Dex3-1 dexterous hands, a two-degree-of-freedom TWIST2
+5
+
+
+[PDF page 6]
+Fig. 5.
+Egocentric pretraining objectives. (a) Overall SR and task progress use darker and lighter bars, respectively; (b) per-task SR uses a 0–100%
+radial scale and the task identifiers in Fig. 4. The three ego-pretrained models share the same 2k-hour video subset; Wan base receives no additional
+egocentric pretraining. Each model is evaluated on ten trials per task (N=90), with tasks weighted equally in the overall scores.
+neck [30], and a neck-mounted ZED Mini stereo camera.
+Our robot demonstration dataset contains 5.07 hours cover-
+ing nine household task families and 53 instruction-defined
+subtasks, with 5–10 demonstrations per subtask. These tasks
+combine manipulation with whole-body motions such as
+walking, turning, and kneeling (Fig. 4). All compared models
+are post-trained on this shared dataset and use the same
+head-camera RGB observations and robot action interface
+described in Section III-E.
+We conduct ten trials per ID task across its subtasks,
+and ten trials per L1 condition or L2 composition, yielding
+90, 60, and 40 trials per model, respectively. Evaluation
+instructions, objects, and starting configurations are matched
+across models within each task or condition. Both L1 and
+L2 use the ID checkpoints without additional training.
+We report success rate (SR), the proportion of trials
+completing all task stages, and task progress, the fraction of
+stages completed in each trial. Stage counts are task-specific.
+For both metrics, we average over trials within each task or
+condition then average equally across tasks or conditions.
+Appendix III details the robot data, evaluation protocol, and
+complete task-level results.
+B. Latent-Action Pretraining Improves Humanoid Transfer
+Which supervision target best transfers egocentric video
+knowledge to humanoid loco-manipulation? We compare
+action-free, hand-pose, and latent-action pretraining on the
+same 2k-hour dataset with the same initialization. The three
+pretraining objectives use the same update counts and ef-
+fective batch sizes. Wan base provides a reference without
+egocentric pretraining. All four models share the robot post-
+training and action-only inference protocol.
+Latent-action pretraining achieves 81.1% overall SR, ex-
+ceeding hand-pose supervision by 20.0 percentage points
+and outperforming both action-free pretraining and Wan base
+(Fig. 5). Its advantage over hand-pose supervision extends to
+eight of the nine tasks.
+The differences are particularly evident in tasks requiring
+coordinated whole-body motion. In our observations, the
+hand-pose-pretrained model failed to lift its foot sufficiently
+to operate the rubbish-bin pedal and lost balance while
+kneeling to retrieve shoes. These failures involve lower-body
+motion and postural stability, beyond hand manipulation
+alone. Latent actions derived from visual transitions may
+provide richer supervision for such coordinated motion than
+hand-centric pose targets, offering a possible explanation for
+the observed transfer advantage.
+C. Scaling Pretraining Improves Downstream Performance
+We examine how scaling latent-action pretraining from
+2k to 10k hours affects downstream humanoid performance.
+We evaluate models pretrained on 2k, 5k, and 10k hours
+of human video using the same robot post-training protocol
+and demonstration dataset. For each data scale, robot post-
+training starts from the final 50k-step pretraining checkpoint.
+In open-loop evaluation on the robot validation set, nor-
+malized action MAE decreases across the three scales, with
+a 1.55% relative reduction from 2k to 10k hours (Fig. 6 (a)).
+The benefit also appears in closed-loop execution: overall ID
+success rises from 81.1% to 90.0%, an improvement of 8.9
+percentage points, while task progress increases from 92.2%
+to 96.0% (Fig. 6 (b)).
+Task success improves notably in cabinet retrieval, table-
+top sweeping, and drawer storage (Fig. 6 (c)). In observed
+rollouts, the 10k model opens cabinet doors and drawers
+more accurately and performs smoother, more continuous
+sweeping motions than the 2k model.
+D. In-Distribution Comparison with Baselines
+How does WE-Dream compare with existing WAMs
+and VLAs on humanoid task execution? We evaluate four
+WAMs, Cosmos3 [31], DreamZero [2], Fast-WAM [15], and
+Dit4dit [32], and three VLAs, Ψ0 [8], GR00T N1.7 [33],
+6
+
+
+[PDF page 7]
+Fig. 6.
+Egocentric data scaling. (a) Normalized action MAE on the robot validation set at the 32k post-training checkpoint. (b) Overall ID SR and
+progress. (c) Per-task ID SR, with task identifiers from Fig. 4. All three data scales use ten robot trials per task (N=90 per model).
+TABLE I: In-distribution comparison. Success rate (%) for nine tasks and overall SR/progress. Bold indicates the best score per column.
+Category
+Method
+PnP Chair Pillow Clothes Rubbish Shoes Sweep Cabinet Drawer Avg. SR Avg. Prog.
+WAM
+Cosmos3 [31]
+80
+70
+50
+60
+70
+30
+30
+30
+10
+47.8
+74.3
+DreamZero [2]
+70
+70
+10
+70
+30
+10
+0
+20
+20
+33.3
+63.5
+Fast-WAM [15]
+60
+30
+0
+40
+20
+20
+10
+0
+0
+20.0
+56.4
+Dit4dit [32]
+60
+80
+50
+30
+10
+40
+0
+10
+0
+31.1
+65.1
+VLA
+Ψ0 [8]
+80
+80
+70
+30
+60
+30
+30
+20
+10
+45.6
+70.8
+GR00T N1.7 [33]
+60
+70
+60
+60
+60
+40
+20
+10
+0
+42.2
+68.6
+π0.5 [34]
+40
+20
+0
+20
+10
+20
+0
+10
+0
+13.3
+50.4
+Ours
+WE-Dream-10k
+100
+90
+90
+90
+100
+90
+80
+90
+80
+90.0
+96.0
+[35], and π0.5 [34], under the shared protocol in Section IV-
+A. RTC follows each method’s open-source implementation.
+WE-Dream-10k achieves the highest SR on all nine tasks
+(Table I). Its overall SR of 90.0% exceeds the strongest
+WAM baseline, Cosmos3, by 42.2 percentage points and the
+strongest VLA baseline, Ψ0, by 44.4 points. Task progress
+also leads at 96.0%. The largest margins over the best
+baseline for each task occur in cabinet retrieval and storing
+bottles in drawers, both at 60 percentage points.
+Across multiple baselines, we repeatedly observed impre-
+cise manipulation, unstable motion, and stalls. In contrast,
+WE-Dream completes multi-stage tasks more reliably.
+E. Generalization to New Conditions and Skill Compositions
+Our generalization benchmark covers changed task condi-
+tions (L1) and unseen skill compositions (L2), illustrated in
+Fig. 7.
+1) L1: seen-task generalization: Can learned tasks trans-
+fer to new positions, objects, and backgrounds [36]–[39]?
+L1 evaluates six conditions: changing laundry-basket and
+chair positions; replacing pillows with a green pillow and a
+white toy, and shoes with pink and white pairs; and moving
+pick-and-place to a lounge and rubbish disposal to an office
+outside the training room.
+WE-Dream-10k achieves the highest overall L1 SR and
+task progress among the evaluated models, at 86.7% and
+93.9%, respectively (Fig. 8 (a)). Its SR exceeds the strongest
+external baseline, Cosmos3, by 51.7 percentage points.
+Unlike baselines that often follow ID-like trajectories,
+WE-Dream adapts across all three L1 categories. Under
+position changes in clothes collection, it walks toward a laun-
+dry basket positioned at a previously unseen angle. Under
+object changes in pillow arrangement, it brings both hands
+farther inward to securely grasp a narrower white toy. Under
+background changes in pick-and-place and rubbish disposal,
+it successfully executes tasks in unfamiliar environments.
+2) L2:
+compositional
+generalization:
+Can
+separately
+learned skills be composed into unseen task sequences? L2
+evaluates four compositions of skills from two or three robot
+post-training tasks, using manipulated objects unseen in the
+robot demonstrations:
+Pack chips: combine horizontal grasping from drawer stor-
+age with container placement from pick and place.
+Collect clothes: combine kneeling from shoe retrieval with
+cloth handling and basket placement from clothes collection.
+Organize medicine: combine cabinet opening and retrieval
+with container placement from pick and place.
+Discard a bottle: combine cabinet opening and retrieval, lat-
+eral bottle grasping from drawer storage, and pedal-operated
+disposal from rubbish disposal.
+WE-Dream-10k achieves the highest L2 SR and task
+progress, at 72.5% and 84.6%, respectively (Fig. 8 (b)),
+compared with 7.5% and 34.6% for the strongest external
+baseline, DreamZero.
+Baselines tend to follow familiar task trajectories rather
+than recombine skills for the new instruction and visual
+context. In chip packing, they repeat the vertical pick-and-
+place grasp instead of grasping the cylindrical container
+horizontally. They also revert to shoe-hooking after kneeling
+to collect clothes, or continue toward the table instead of
+stepping on the trash-bin pedal when discarding a bottle. In
+7
+
+
+[PDF page 8]
+Fig. 7.
+Generalization task illustrations. Top row (L1), left to right: laundry-basket and chair position changes, pillow and shoe replacements, and
+pick-and-place and rubbish disposal in new backgrounds. Bottom row (L2), left to right: pack chips, collect clothes, organize medicine, and discard a bottle.
+Position panels overlay different object placements; object and background panels use single frames. L2 temporal overlays show earlier poses translucently
+and the final pose opaquely; the insets show cabinet interaction. Corner icons identify the contributing ID tasks.
+Fig. 8.
+Generalization results. L1 changes position, object, or background within learned tasks; L2 composes skills across tasks without additional
+training. Task cells report SR (%) from ten trials per condition or task; darker shading indicates higher SR on a shared color scale. Overall SR and progress
+weight conditions or tasks equally (N=60 for L1 and N=40 for L2). Bold values indicate the best score in each column, including ties.
+contrast, WE-Dream more reliably combines learned skills
+into the requested task sequences.
+Across L1 and L2, latent-action pretraining outperforms
+action-free and hand-pose in both SR and task progress at the
+same 2k-hour scale. Both metrics improve further as latent-
+action pretraining scales to 5k and 10k hours.
+F. Routed-Attention Ablation
+Does mixed-routing training improve task performance
+while enabling faster action-only inference? To avoid bias
+from the p = 0.5 routing used during egocentric pretraining,
+we initialize all ablations directly from Wan2.1 and post-train
+on the same nine-task robot dataset for the same number of
+updates, using p ∈{0, 0.5, 1}. RTC is enabled for action-
+only inference and disabled for joint inference.
+Mixed-routing training improves both inference modes
+over their fixed-route counterparts, increasing SR by 14.4
+percentage points for action-only and 7.8 points for joint
+inference (Table II).
+With the same mixed-routing checkpoint, action-only
+achieves similar SR to joint inference (40.0% versus 38.9%),
+TABLE II: Routed-attention ablation. Overall ID SR and progress (%). p
+is the training joint-route probability; highlighted rows share a checkpoint.
+Train p
+Inference
+SR (%)
+Progress (%)
+0
+action-only
+25.6
+60.8
+0.5
+action-only
+40.0
+71.8
+0.5
+joint
+38.9
+68.9
+1
+joint
+31.1
+65.1
+with no observed decrease in aggregate task progress. For
+latency measurements on an RTX 5090 with otherwise
+identical settings, it reduces mean server-side latency from
+751 ms to 260 ms, a 2.9× speedup (Appendix II-B.3). We
+therefore adopt mixed-routing training with action-only in-
+ference as our default.
+V. CONCLUSION
+We
+presented
+WE-Dream,
+a
+humanoid
+world-action
+foundation model that combines latent-action pretrain-
+ing with routed attention. Evaluations on our benchmark
+show stronger transfer from latent-action pretraining across
+8
+
+
+[PDF page 9]
+demonstrated tasks, changed conditions, and unseen skill
+compositions, with further gains from more human video.
+Our ID ablation supports mixed-routing training with action-
+only deployment, combining higher success than fixed-route
+training with lower inference cost than joint inference. With
+FP8 quantization and real-time chunking, the 16B-parameter
+policy runs on a single RTX 5090 with ∼260 ms latency and
+continuous 30 Hz whole-body action execution.
+Our findings are limited to a humanoid with Dex3-1 hands
+and require validation across other embodiments and hand
+morphologies. Resource constraints also limit the scale of
+our real-robot data and evaluation.
+ACKNOWLEDGMENTS
+We thank WorldEngine AI for data resources and tech-
+nical support, and Jiawei Yang for helpful discussions on
+pretraining and the manuscript.
+REFERENCES
+[1] S. Wei et al., “SIMPLE: Simulation-based policy learning and evalu-
+ation for humanoid loco-manipulation,” 2026, arXiv:2606.08278.
+[2] S. Ye et al., “World action models are zero-shot policies,” 2026,
+arXiv:2602.15922.
+[3] L. Li et al., “Causal world modeling for robot control,” 2026,
+arXiv:2601.21998.
+[4] Z. Zhao et al., “Humanoid Everyday: A comprehensive robotic dataset
+for open-world humanoid manipulation,” 2025, arXiv:2510.08807.
+[5] L. Heng, Y. Tang, J. Xu, H. Bao, D. Huang, and Y. Wang,
+“HumDex: Humanoid dexterous manipulation made easy,” 2026,
+arXiv:2603.12260.
+[6] R. Hoque, P. Huang, D. J. Yoon, M. Sivapurapu, and J. Zhang,
+“EgoDex: Learning dexterous manipulation from large-scale egocen-
+tric video,” 2025, arXiv:2505.11709.
+[7] R. Zheng et al., “EgoScale: Scaling dexterous manipulation with
+diverse egocentric human data,” 2026, arXiv:2602.16710.
+[8] S. Wei et al., “Ψ0: An open foundation model towards universal
+humanoid loco-manipulation,” 2026, arXiv:2603.12263.
+[9] R. Yang et al., “Egovla: Learning vision-language-action models from
+egocentric human videos,” 2025, arXiv:2507.12440.
+[10] S. Ye et al., “Latent action pretraining from videos,” in Int. Conf.
+Learn. Represent. (ICLR), vol. 2025, 2025, pp. 28 213–28 239.
+[11] J. Bruce et al., “Genie: Generative interactive environments,” in 41st
+Int. Conf. Mach. Learn. (ICML), 2024.
+[12] S. Gao et al., “Dreamdojo: A generalist robot world model from large-
+scale human videos,” 2026, arXiv:2602.06949.
+[13] H. Bi et al., “Motus: A unified latent action world model,” in Proc.
+IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR), 2026, pp.
+35 101–35 113.
+[14] R. Zhang et al., “MoLe-VLA: Dynamic layer-skipping vision language
+action model via mixture-of-layers for efficient robot manipulation,”
+in Proc. AAAI Conf. Artif. Intell., vol. 40, no. 22, 2026, pp. 18 764–
+18 772.
+[15] T. Yuan, Z. Dong, Y. Liu, and H. Zhao, “Fast-wam: Do world action
+models need test-time future imagination?” 2026, arXiv:2603.16666.
+[16] A. Ye et al., “Gigaworld-policy: An efficient action-centered world–
+action model,” 2026, arXiv:2603.17240.
+[17] K. Black, M. Galliker, and S. Levine, “Real-time execution of action
+chunking flow policies,” in Adv. Neural Inf. Process. Syst., vol. 38,
+2025, pp. 33 383–33 407.
+[18] L. Heng, H. Geng, K. Zhang, P. Abbeel, and J. Malik, “ViTacFormer:
+Learning cross-modal representation for visuo-tactile dexterous ma-
+nipulation,” 2025, arXiv:2506.15953.
+[19] L. Heng et al., “RwoR: Generating robot demonstrations from human
+hand collection for policy learning without robot,” in IEEE/RSJ Int.
+Conf. Intell. Robots Syst. (IROS), 2025, pp. 13 544–13 551.
+[20] W. Yuan et al., “Spatial-UMI-Dream: Scaling world action models
+with metric geometry for UMI manipulation,” 2026. [Online].
+Available: https://arxiv.org/abs/2611.07229
+[21] Team Wan et al., “Wan: Open and advanced large-scale video gener-
+ative models,” 2025, arXiv:2503.20314.
+[22] H. W. Chung et al., “Unimax: Fairer and more effective lan-
+guage sampling for large-scale multilingual pretraining,” 2023,
+arXiv:2304.09151.
+[23] A. Radford et al., “Learning transferable visual models from natural
+language supervision,” in Int. Conf. Mach. Learn. (ICML).
+PmLR,
+2021, pp. 8748–8763.
+[24] Y. Lipman, R. T. Chen, H. Ben-Hamu, M. Nickel, and M. Le, “Flow
+matching for generative modeling,” 2022, arXiv:2210.02747.
+[25] R. Punamiya et al., “Egoverse: An egocentric human dataset for robot
+learning from around the world,” 2026, arXiv:2604.07607.
+[26] Y. Zhou, C. Barnes, J. Lu, J. Yang, and H. Li, “On the continuity of
+rotation representations in neural networks,” in 2019 IEEE/CVF Conf.
+Comput. Vis. Pattern Recognit. (CVPR). IEEE, 2019, pp. 5738–5746.
+[27] Z. Luo et al., “Sonic: Supersizing motion tracking for natural hu-
+manoid whole-body control,” Science Robotics, vol. 11, no. 117, p.
+eaed4592, 2026.
+[28] J. Ho and T. Salimans, “Classifier-free diffusion guidance,” 2022,
+arXiv:2207.12598.
+[29] J. Song, A. Vahdat, M. Mardani, and J. Kautz, “Pseudoinverse-guided
+diffusion models for inverse problems,” in Int. Conf. Learn. Represent.
+(ICLR), 2023.
+[30] Y. Ze et al., “Twist2: Scalable, portable, and holistic humanoid data
+collection system,” 2025, arXiv:2511.02832.
+[31] N. Agarwal et al., “Cosmos 3: Omnimodal world models for physical
+ai,” 2026, arXiv:2606.02800.
+[32] T. Ma et al., “Dit4dit: Jointly modeling video dynamics and actions
+for generalizable robot control,” 2026, arXiv:2603.10448.
+[33] NVIDIA, “NVIDIA Isaac GR00T N1.7: Model card,” https://
+huggingface.co/nvidia/GR00T-N1.7-3B, 2026, accessed: Nov. 2, 2026.
+[34] Physical Intelligence et al., “π0.5: a vision-language-action model
+with open-world generalization,” 2025, arXiv:2504.16054.
+[35] J. Bjorck et al., “Gr00t n1: An open foundation model for generalist
+humanoid robots,” 2025, arXiv:2503.14734.
+[36] X. Li et al., “3DS-VLA: A 3D spatial-aware vision language action
+model for robust multi-task manipulation,” in Conf. Robot Learn.
+(CoRL), ser. Proceedings of Machine Learning Research, vol. 305,
+2025, pp. 2344–2359.
+[37] ——, “CrayonRobo: Object-centric prompt-driven vision-language-
+action model for robotic manipulation,” 2025, arXiv:2505.02166.
+[38] C. Li et al., “A self-correcting vision-language-action model for fast
+and slow system manipulation,” 2024, arXiv:2405.17418.
+[39] L. Heng et al., “Imagine2Act: Leveraging object-action motion
+consistency from imagined goals for robotic manipulation,” 2025,
+arXiv:2509.17125.
+[40] W. Zhao, L. Bai, Y. Rao, J. Zhou, and J. Lu, “UniPC: A unified
+predictor-corrector framework for fast sampling of diffusion models,”
+in Adv. Neural Inf. Process. Syst., vol. 36, 2023, pp. 49 842–49 869.
+9
+
+
+[PDF page 10]
+Appendix Contents
+Page
+Appendix I: Pretraining Data and Targets
+10
+I-A
+Pretraining Datasets
+. . . . . . . . . . . . . . . . . . . . . . .
+10
+I-A.1
+EgoDex
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+10
+I-A.2
+EgoVerse
+. . . . . . . . . . . . . . . . . . . . . . . . . . . .
+10
+I-A.3
+EgoWE . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+10
+I-B
+Latent-Action Pretraining Data Scales
+. . . . . . . . . .
+10
+I-C
+Hand-Pose Targets
+. . . . . . . . . . . . . . . . . . . . . . . .
+10
+I-D
+Latent-Action Targets
+. . . . . . . . . . . . . . . . . . . . . .
+11
+Appendix II: Model, Training, and Deployment
+11
+II-A
+Model and Training
+. . . . . . . . . . . . . . . . . . . . . . .
+11
+II-A.1
+Architecture
+. . . . . . . . . . . . . . . . . . . . . . . . . .
+11
+II-A.2
+Training configuration
+. . . . . . . . . . . . . . . . . . .
+11
+II-B
+Inference and Deployment
+. . . . . . . . . . . . . . . . . .
+11
+II-B.1
+Autoregressive rollout
+. . . . . . . . . . . . . . . . . . .
+11
+II-B.2
+Real-time chunking . . . . . . . . . . . . . . . . . . . . .
+12
+II-B.3
+Acceleration and quantization
+. . . . . . . . . . . . .
+12
+Appendix III: Robot Data, Evaluation, and Results
+12
+III-A Robot Demonstration Dataset
+. . . . . . . . . . . . . . . .
+12
+III-B
+Evaluation Protocol . . . . . . . . . . . . . . . . . . . . . . . .
+13
+III-C
+Complete Evaluation Results . . . . . . . . . . . . . . . . .
+13
+APPENDIX I
+PRETRAINING DATA AND TARGETS
+A. Pretraining Datasets
+1) EgoDex:
+EgoDex [6] contributes 338,234 ARKit-
+captured 30 Hz episodes. We discard episodes with fewer
+than 50 frames (12,456 episodes; 3.7%). Differences between
+hand-pose and latent-action processing lead to slightly dif-
+ferent frame counts (Table III); details follow below.
+TABLE III: EgoDex dataset statistics before and after preprocessing.
+Action
+Episodes
+Frames
+Hours
+Raw
+–
+338,234
+89,580,126
+829.4
+Processed
+Hand pose
+325,778
+89,062,283
+824.7
+Processed
+Latent
+325,778
+88,736,505
+821.6
+2) EgoVerse:
+EgoVerse [25] aggregates four capture
+sources, summarized in Table IV.
+TABLE IV: EgoVerse dataset breakdown by data source.
+Source
+Episodes
+Frames
+Hours
+MECKA (bimanual)
+41,612
+89,233,982
+826.2
+Aria (bimanual + left arm + right arm)
+2,420
+11,240,739
+104.1
+Scale
+17,090
+23,389,757
+216.6
+Eva (bimanual + right arm)
+3,031
+3,342,095
+30.9
+Total
+64,153
+127,206,573
+1177.8
+Episode filtering. (1) Eva source: hand-pose supervision
+excludes Eva because it lacks hand tracking. Latent-action
+and action-free pretraining use the same episode set, includ-
+ing valid Eva episodes. (2) Debug/test recordings: MECKA
+episodes with task text="debug", Aria episodes with
+task text set to “N/A” or “test”. (3) Short episodes:
+anything below 50 frames (∼1.7 s at 30 Hz). Table V reports
+what each filter removes, and Table VI the resulting dataset.
+Latent-action extraction drops each episode’s final frame
+because a latent code requires an adjacent pair.
+TABLE V: EgoVerse episodes removed during preprocessing. Eva source
+removal applies to hand-pose supervision. Removal counts overlap.
+Reason
+Episodes
+Frames
+Hours
+Eva source (no hand tracking)
+3,031
+3,342,095
+30.9
+MECKA debug recordings
+7,014
+1,220,439
+11.3
+Aria N/A annotation
+2
+6,539
+0.1
+Aria test recording
+1
+206
+<0.1
+Eva test recording
+1
+405
+<0.1
+MECKA short clips (also debug)
+2
+30
+<0.1
+Eva short clips
+1
+45
+<0.1
+TABLE VI: EgoVerse dataset after preprocessing, grouped by resolution
+subset and action representation.
+Source
+Action
+Episodes
+Frames
+Hours
+360p
+MECKA
+Hand pose
+34,598
+88,013,543
+814.9
+480p
+Aria + Scale
+Hand pose
+19,507
+34,623,751
+320.6
+Hand pose total
+54,105
+122,637,294
+1135.5
+360p
+MECKA
+Latent
+34,598
+87,978,945
+814.6
+480p
+Aria + Scale + Eva
+Latent
+22,536
+37,942,860
+351.3
+Latent total
+57,134
+125,921,805
+1165.9
+Instruction enrichment. The Scale source stores terse task
+descriptions (e.g. “Sort utensils”) but also carries step-level
+narration. We concatenate the two, producing fuller instruc-
+tions.
+3) EgoWE: EgoWE comprises approximately 8,050 hours
+of egocentric human video, with 96,480 clips from 17,564
+recording sessions. It covers assembly, handicrafts, packag-
+ing and labeling, object sorting, household cleaning, and food
+preparation across domestic, retail, workshop, and factory
+settings. Each clip is paired with a segment-level English
+caption, yielding 89,889 distinct caption strings.
+We use a single RGB view with a source resolution
+of 1280×720. After alignment with adjacent-frame latent-
+action targets, EgoWE contains 869,375,293 training frames,
+corresponding to 8,049.8 hours at 30 Hz (Table VII).
+B. Latent-Action Pretraining Data Scales
+Table VII summarizes the three latent-action pretraining
+data scales.
+TABLE VII: Latent-action pretraining data scales. The EgoWE subsets
+are nested with matched stratum proportions. The EgoDex + EgoVerse base
+is identical in all three. Durations are computed from processed frame counts
+at 30 Hz, after dropping the final frame of each episode for adjacent-frame
+latent extraction.
+Scale
+Base frames
+EgoWE frames
+Total frames
+Hours
+2k
+214,658,310
+–
+214,658,310
+1,988
+5k
+214,658,310
+329,347,920
+544,006,230
+5,037
+10k
+214,658,310
+869,375,293
+1,084,033,603
+10,037
+C. Hand-Pose Targets
+EgoDex and EgoVerse store hand poses in different coor-
+dinate systems. We transform EgoDex poses from the ARKit
+world frame to the camera frame, and EgoVerse poses from
+the SLAM world frame to the head/device frame. Additional
+steps:
+1) Missing-hand zero padding. When a hand’s source
+keypoints are identically zero, we skip the coordinate
+transform and keep its output vector at zero to avoid
+spurious offsets.
+10
+
+
+[PDF page 11]
+2) Position outlier removal. If max(|p|) > 2.0 m for any
+wrist or fingertip position component in a frame, that
+hand’s 24-D vector is zeroed.
+3) Wrist convention alignment. A per-source rotation
+aligns all wrist rot6d values [26] to the EgoDex
+(ARKit) convention.
+D. Latent-Action Targets
+We use DreamDojo’s [12] released LAM 400k.ckpt
+checkpoint, keeping the LAM frozen as a feature extractor
+for latent-action targets.
+Architecture. A 700M-parameter VAE built on the spa-
+tiotemporal transformer of Genie [11], with 24-block encoder
+and decoder:
+alat = ELAM(It, It+1),
+ˆIt+1 = DLAM(alat, It),
+(4)
+where ELAM maps a consecutive frame pair to alat ∈R32
+and DLAM reconstructs It+1 from alat and It. The released
+LAM was trained with a VAE objective using β = 10−6.
+Target extraction. Frames are center-cropped to a 4:3 as-
+pect ratio and resized to 320×240. We extract the posterior
+mean from the frozen LAM in evaluation mode; extraction
+uses stride 1 (adjacent frames at 30 Hz). Episodes shorter
+than 50 frames are discarded and each episode’s tail is
+dropped where a pair cannot be formed.
+APPENDIX II
+MODEL, TRAINING, AND DEPLOYMENT
+A. Model and Training
+1) Architecture:
+The
+backbone
+is
+Wan2.1-I2V-14B-
+480P [21], with 40 DiT blocks, model width 5120, and 40
+attention heads. Trainable action and state encoders map their
+inputs into the model dimension, with per-stream timestep
+modulation for noise conditioning. A video head and an
+action decoder map the shared features to flow velocities;
+state tokens provide conditioning without a prediction head.
+Video is processed at 320×176. For a 33-frame training clip,
+the VAE compresses 8× spatially and 4× temporally into
+nine latent frames; a 1×2×2 patchifier then produces 220
+tokens per latent frame. The latent sequence contains one
+reference frame followed by four two-frame blocks, each
+aligned with one state token and 24 action tokens. Shorter
+samples use fewer valid blocks; padding is excluded from
+the loss.
+Token layout and I2V conditioning. Teacher-forced
+sequences
+are
+stored
+as
+[clean video]∥[noisy video]∥
+[action]∥[state];
+logical
+temporal-block
+alignment
+is
+imposed by the attention mask rather than by interleaving
+modalities [2]. For Wan I2V conditioning, we VAE-encode
+a sequence containing the first frame followed by zero-filled
+future frames. This encoding and a mask marking the
+observed frame are concatenated with both clean and noisy
+video latents along the channel dimension. The CLIP [23]
+image embedding is prepended to the text context used by
+cross-attention.
+TABLE VIII: Training hyperparameters. Both stages train every backbone
+parameter; the VAE, text encoder, CLIP encoder and LAM stay frozen. The
+pretraining column reports the 10k-hour run.
+Pretraining
+Post-training
+Initialization
+Wan2.1-I2V-14B
+pretrained
+GPUs (H100 80GB)
+152
+8
+Per-device batch
+4
+4
+Global batch
+608
+32
+Steps
+50,000
+32,000
+Peak LR
+6 × 10−5
+1 × 10−5
+Schedule
+cosine
+cosine
+Warmup ratio
+0.03
+0.05
+Weight decay
+0.01
+1 × 10−5
+Precision
+bf16 (tf32 matmul)
+bf16 (tf32 matmul)
+Sharding
+FSDP2
+DeepSpeed ZeRO-3
+Resolution
+320 × 176
+320 × 176
+Action horizon H
+24
+24
+Chunks per clip
+4
+4
+dim(a)
+32 (latent)
+80
+dim(s)
+1 (dummy)
+45
+Routing p
+0.5
+0.5
+2) Training configuration: Table VIII lists the hyperpa-
+rameters for 10k-hour pretraining and robot post-training.
+Timestep sampling. For each future temporal block, the
+default configuration samples one uniform timestep index
+shared by its two video latents; all action tokens in the
+corresponding chunk inherit that index. The reference latent
+uses an independently sampled index. Both losses use the
+scheduler’s non-uniform timestep weighting.
+Distributed training. Each data-parallel rank independently
+samples one attention route per microbatch. Using the same
+route on all GPUs in each training step led to unsta-
+ble training and substantial performance variation across
+checkpoints. Human pretraining uses PyTorch FSDP2 for
+parameter and optimizer-state sharding; robot post-training
+uses DeepSpeed ZeRO-3. We pad shorter sequences to a
+fixed number of temporal blocks for batching and exclude
+padded video and action positions from their respective
+losses. The routed mask also interacts with compiled at-
+tention: the action attend to noisy video flag flips
+between steps, causing the compiler to specialize on it and
+record a second CUDA graph whose private memory pool
+remains allocated, causing GPU out-of-memory errors in
+the 10k-hour pretraining run. We therefore leave attention
+compilation off during 10k-hour pretraining (at ∼4% step-
+time cost) and enable it at inference where the flag is fixed.
+B. Inference and Deployment
+1) Autoregressive rollout: Without RTC, the first call
+sends a single frame; the model encodes it with CLIP as
+the global condition and with the VAE into one latent, seeds
+the KV cache, and denoises the first chunk. Subsequent
+calls sample 4 frames at fixed offsets from the 24-frame
+execution buffer. We duplicate each frame and prepend a
+copy of the first, giving nine VAE input frames. Of the three
+output latents, only the last two are used to update the visual
+KV cache. The next chunk is denoised using this cache and
+the current state st. After initialization, the non-RTC rollout
+advances the generation-block start by two latent positions
+11
+
+
+[PDF page 12]
+per call. Before the next two-latent block would exceed the
+trained positions 0, . . . , 8 (Lmax = 9), we reinitialize the
+visual KV cache from the most recent observation.
+2) Real-time chunking:
+Timing and delay estimation. We predict H = 24 actions
+at 30 Hz and choose an execution stride of S = 12 to leave a
+12-step overlap, longer than the roughly eight control steps
+of our ∼260 ms mean server-side inference latency [17]. The
+delay estimate d, measured in control steps, is updated online
+and clipped to 1 ≤d ≤min(S, H −S) = 12. We estimate
+delays separately for ordinary and cache-reset calls, using
+the maximum over the last 12 and 10 calls, respectively.
+The initial estimates are 10 and 12 control steps.
+Overlap guidance. Let Aprev be the previous normalized
+chunk. The overlap target is Yj = Aprev
+j+S for 0 ≤j < H −S;
+the remaining entries have zero guidance weight. At noise
+level σ, estimate the clean action as ˆA = Xσ −σvθ and
+modify the velocity by
+vRTC = vθ −g(σ) W ⊙(Y −ˆA),
+(5)
+where W weights action positions and g(σ) sets the guidance
+strength at each denoising step. For 0 < σ < 1,
+g(σ) = min
+
+gmax, σ2 + (1 −σ)2
+σ(1 −σ)
+
+.
+(6)
+We use gmax = 5 and set g(1) = 5 to handle the singular
+coefficient. The exponential mask uses Wj = 1 for j < d,
+Wj = 0 for j ≥H −S, and Wj = cj(ecj −1)/(e −1)
+otherwise, where cj = (H −S −j)/(H −S −d + 1).
+This is an identity-Jacobian approximation to pseudo-inverse
+guidance [29], not hard clamping of the predicted prefix.
+Guidance is skipped for the first chunk, which has no
+previous prediction.
+Visual KV-cache updates. We use stride-one KV updates:
+each 12-action execution window adds one observed latent
+to the cache (1+1+1+· · · ), while the policy still predicts 24
+actions per replan. For new frames I1, I2, the VAE receives
+[I1, I1, I1, I2, I2]: two copies of each frame plus a prepended
+boundary frame. Of the two output latents, only the last is
+used to update the KV cache; the non-RTC path uses the last
+two of three. Training uses two-latent blocks, so this changes
+the block structure and video–action positional alignment. In
+the stride-one path, the visual cache is reinitialized when
+the next block would start at latent position 8, since the
+retained two-latent block layout would otherwise extend
+beyond the trained positions 0, . . . , 8. We retain the previous
+action chunk across these cache-window resets for overlap
+guidance.
+3) Acceleration and quantization:
+Denoising token count. At
+320×176
+resolution,
+spatial
+VAE compression by 8 and a 2×2 spatial patch produce
+(320/16)(176/16) = 220 tokens per video latent. A joint
+denoising pass therefore processes 2(220) + 24 + 1 = 465
+tokens; an action-only pass processes 24+1 = 25. The 94.6%
+reduction concerns tokens updated through the DiT per pass.
+Cached observation keys and values remain available to
+attention, and observation encoding is performed separately.
+CFG-free action-only inference. Joint
+denoising
+uses
+classifier-free
+guidance
+[28],
+with
+conditional
+and
+unconditional DiT passes at each selected step. Guidance
+is applied to the video velocity only; the action velocity
+always uses the conditional prediction alone. In action-only
+mode no video is integrated, so the unconditional branch
+has no consumer and is dropped together with its text
+encoding, KV cache and DiT forward pass.
+Denoising schedule. The UniPC scheduler [40] performs 16
+solver updates per action chunk. With NUM DIT STEPS=4,
+we evaluate the DiT at four selected denoising steps (updates
+0, 1, 7, and 12) and reuse the latest predicted velocity for
+the remaining updates.
+Quantization. The DiT is quantized layer-wise during load-
+ing: linear layers inside the transformer blocks use FP8
+E4M3 with dynamic per-tensor activation scaling. Patch em-
+beddings, output heads, normalization, and attention kernels
+retain their original precision. The text encoder’s transformer
+linear weights use FP8 weight-only quantization; its token
+embedding uses symmetric INT8 storage with a scale per
+vocabulary entry. Self-attention keys and values are stored
+in FP8 E4M3 with per-head scales and dequantized to
+bf16 for attention; cross-attention caches remain in bf16.
+Quantization runs block-by-block during loading to limit
+the transient GPU-memory peak. Together with blockwise
+loading, quantization reduces peak allocated GPU memory
+by approximately 46% relative to the BF16 baseline.
+Compilation and warmup. Five modules are compiled un-
+der reduce-overhead mode: the joint and action-only
+DiT paths, the text encoder, the CLIP encoder and the VAE
+encoder. Since the KV cache grows per step and com-
+piled execution specializes on its shape, a one-time warmup
+walks the full autoregressive cycle for the selected inference
+mode(s). Under real-time chunking, every generation phase
+must also be pre-recorded. Without this warmup, a previously
+unseen shape introduces a long compilation pause into the
+command stream. In the stride-one RTC path, text embed-
+dings are computed on first use and when the instruction
+changes, and reused across subsequent calls, including visual
+KV-cache resets.
+Inference latency. We measure both modes on an RTX
+5090 with identical settings, including quantization and
+NUM DIT STEPS=4; only
+the inference mode
+differs.
+Server-side timing includes denoising, KV-cache creation,
+text and image encoding, and VAE processing. Mean latency
+is 260 ms for action-only inference and 751 ms for joint
+inference, a 2.9× speedup (Section IV-F).
+APPENDIX III
+ROBOT DATA, EVALUATION, AND RESULTS
+A. Robot Demonstration Dataset
+Environment and task coverage. The robot dataset con-
+tains 5.07 hours of demonstrations across nine household
+task families and 53 instruction-defined subtasks, with 5–
+10 demonstrations per subtask. Collection takes place in
+a furnished room with a bed, a table, a kitchen island
+with drawers, a storage cabinet, a shoe rack, a laundry
+12
+
+
+[PDF page 13]
+TABLE IX: Robot demonstration dataset. Subtasks are defined by distinct
+instructions. Durations are computed at 30 Hz and rounded independently.
+Task
+Subtasks
+Hours
+T1
+Pick and place
+4
+0.43
+T2
+Push chair
+3
+0.19
+T3
+Pillow to bed head
+8
+1.36
+T4
+Clothes to basket
+8
+0.62
+T5
+Throw rubbish
+8
+0.28
+T6
+Shoes to bed foot
+4
+0.41
+T7
+Sweep table
+6
+0.71
+T8
+Cabinet retrieval
+8
+0.50
+T9
+Bottle to drawer
+4
+0.57
+Total
+53
+5.07
+basket, a chair, and a pedal-operated bin. The tasks combine
+manipulation with standing, walking, turning, kneeling, and
+bimanual operation (Fig. 4).
+Objects and spatial configurations. Task families contain
+subtasks with different objects and operation configurations.
+Clothes collection covers four garments, including single-
+and two-garment collection; shoe arrangement covers four
+shoe pairs; and table sweeping uses two brushes to sweep
+paper scraps, bottle caps, and plastic pieces. Subtasks also
+involve different spatial relationships and movement require-
+ments, such as retrieving pillows from beside the bed or
+kitchen island and placing them at the head of the bed,
+or pushing a chair straight under the table versus turning
+it before pushing it in. During collection, robot starting
+poses and object positions and orientations vary within each
+task setting. Table IX summarizes the subtask counts and
+demonstration durations for each task family.
+Language instructions. Each subtask instruction centers on
+an action verb and the manipulated object, with target
+locations and whole-body movement requirements added as
+needed. The verbs distinguish manipulation strategies: pick
+up denotes a top-down grasp, grasp a lateral grasp, gather up
+gathering clothes, scoop up lifting pillows from below, and
+hook hooking shoes. Phrases such as kneel down additionally
+specify whole-body actions.
+Demonstration collection. We collect demonstrations using
+a SONIC-based whole-body teleoperation system [27]. Most
+demonstrations are collected using PICO for human motion
+capture, while a smaller subset uses SlimeVR following
+HumDex [5]. The tracked motion is converted into motion
+references for SONIC, whose motion encoder produces latent
+body commands and whose tracking controller executes them
+on the G1 using robot-state feedback. PICO controller inputs
+control finger opening and closing, while the robot neck
+follows the operator’s head orientation.
+We record head-camera RGB observations, measured
+robot proprioception, and action commands at 30 Hz. Body-
+action supervision comes from the SONIC encoder out-
+puts recorded during teleoperation; hand and neck supervi-
+sion uses the corresponding joint-position commands. Each
+demonstration is recorded as a continuous task execution, and
+failed demonstrations are discarded in their entirety. Collec-
+tion involves one teleoperator and one assistant who controls
+recording and resets the robot between demonstrations.
+B. Evaluation Protocol
+Shared execution protocol. Both L1 and L2 use the ID
+checkpoints without additional training. Before each trial,
+the robot is manually reset and the objects are positioned
+for the task. Starting positions and orientations vary across
+trials within each task or condition, with corresponding
+configurations matched across models. The robot may retry
+autonomously during execution. A trial is terminated when
+the on-site evaluator judges that the robot cannot continue;
+subsequent uncompleted stages receive zero credit.
+In-distribution evaluation. ID evaluation covers the nine
+task families in the robot demonstration data. We conduct
+ten trials per task family, distributed as evenly as possible
+across its instruction-defined subtasks, for a total of 90 trials
+per model.
+L1: seen-task generalization. L1 evaluates adaptation to
+changes in positions, objects, and backgrounds while pre-
+serving task goals and operation requirements. Position gen-
+eralization changes laundry-basket and chair locations in
+clothes collection and chair pushing. Object generalization
+uses instances absent from the robot demonstration data
+in pillow and shoe arrangement. Background generalization
+moves pick-and-place and rubbish disposal to a lounge and
+an office, respectively. Each of the six conditions has ten
+trials, totaling 60 trials per model. Table X provides the
+specific settings and trial allocation.
+L2: compositional generalization. L2 evaluates whether
+learned skills can be composed into unseen tasks. Table XI
+lists the execution requirements and training sources for four
+compositions, each involving two or three training tasks.
+These compositions change not only the manipulated objects
+but also the transitions between skills. For example, clothes
+collection requires gathering clothes after kneeling, rather
+than continuing with the shoe-hooking action learned during
+training. Medicine organization and bottle disposal share
+cabinet access and retrieval, but then transition to container
+placement and pedal-operated disposal, respectively. The
+robot must therefore organize its actions according to the
+instruction and current scene rather than replay a complete
+training-task trajectory.
+All manipulated objects are absent from the robot demon-
+stration data. Each task has ten trials, totaling 40 trials per
+model.
+Stage completion and scoring. Table XII lists the stages
+used to compute task progress. Each stage is recorded as
+1 if completed and 0 otherwise. Task progress is the fraction
+of stages completed, and a trial succeeds only when all
+stages are completed. L1 uses the stage definitions of the
+corresponding ID tasks; L2 stages follow each composed
+task’s execution sequence.
+C. Complete Evaluation Results
+Tables XIII and XIV report per-task SR and progress, with
+averages, for ID and L1/L2, respectively. The ID table covers
+external baselines, pretraining objectives, data scales, and
+attention-routing configurations; the L1/L2 table includes all
+models evaluated for generalization.
+13
+
+
+[PDF page 14]
+TABLE X: L1 evaluation conditions. Each condition has ten trials per model. Replacement objects are absent from the robot demonstration data; both
+background conditions use scenes outside the collection room.
+Shift
+Task
+Test setting
+Trial allocation
+Position
+Clothes collection
+Ten unseen basket positions
+One per position
+Position
+Push chair
+Five unseen positions; near/far robot starts
+Two per position
+Object
+Pillow arrangement
+Green pillow; white toy
+Five per object
+Object
+Shoe arrangement
+Pink and white shoes
+Five per object
+Background
+Pick and place
+Lounge area
+Ten
+Background
+Rubbish disposal
+Office area
+Ten
+TABLE XI: L2 task compositions. Example language instructions and their source skills. T1–T9 refer to the ID tasks in Fig. 4.
+Task
+Example instruction
+Source skills
+Pack chips
+grasp the chip box and place it into the grocery bag
+Horizontal grasp (T9) + Container
+placement (T1)
+Collect clothes
+kneel down, gather up the yellow trousers, turn around and put it into
+the laundry basket
+Kneeling (T6) + Cloth handling &
+basket placement (T4)
+Organize medicine
+open the top-left door of the cabinet, pick up the medicine bottle,
+close the cabinet door, turn left, and place it in the basket
+Cabinet access & retrieval (T8) +
+Container placement (T1)
+Discard a bottle
+open the top-left door of the cabinet, grasp the purple drink bottle,
+close the cabinet door, turn left, and throw it into the rubbish
+Cabinet access & retrieval (T8) +
+Lateral bottle grasp (T9) + Pedal
+opening & release (T5)
+TABLE XII: Task-progress stage definitions. Ordered scoring stages for ID and L2 tasks. L1 uses the corresponding ID stage definitions.
+Task
+Scored sequence
+Stages
+ID: in-distribution tasks
+T1 Pick and place
+Walk →Pick up →Place
+3
+T2 Push chair
+Grasp →Push →Release
+3
+T3 Pillow arrangement
+Walk →Kneel down →Scoop up →Walk →Put
+5
+T4 Clothes collection
+Walk →Gather up →Walk →Put
+4
+T5 Rubbish disposal
+Walk →Pick up →Step on pedal →Throw
+4
+T6 Shoe arrangement
+Walk →Kneel down →Hook →Walk →Kneel down →Place
+6
+T7 Table sweeping
+Walk →Hold dustpan →Take brush →Sweep
+4
+T8 Cabinet retrieval
+Walk →Open →Grab →Close →Walk →Place
+6
+T9 Bottle to drawer
+Walk →Grasp →Open →Place →Close
+5
+L2: compositional tasks
+Pack chips
+Walk →Grasp →Place
+3
+Collect clothes
+Walk →Kneel down →Gather up →Walk →Put
+5
+Organize medicine
+Walk →Open →Pick up →Close →Walk →Place
+6
+Discard a bottle
+Walk →Open →Grasp →Close →Step on pedal →Throw
+6
+14
+
+
+[PDF page 15]
+TABLE XIII: Complete in-distribution results (%). Each task has ten trials (N=90 per configuration); averages weight the nine tasks equally. Wan base
+denotes p=0.5 with action-only inference. Bold indicates the best value for each metric in each column, including ties.
+Method
+Metric
+PnP
+Chair
+Pillow
+Clothes
+Rubbish
+Shoes
+Sweep
+Cabinet
+Drawer
+Avg.
+Cosmos3
+SR
+80
+70
+50
+60
+70
+30
+30
+30
+10
+47.8
+Prog.
+86.7
+76.7
+84.0
+80.0
+87.5
+66.7
+70.0
+65.0
+52.0
+74.3
+DreamZero
+SR
+70
+70
+10
+70
+30
+10
+0
+20
+20
+33.3
+Prog.
+83.3
+83.3
+60.0
+92.5
+60.0
+46.7
+35.0
+58.3
+52.0
+63.5
+Fast-WAM
+SR
+60
+30
+0
+40
+20
+20
+10
+0
+0
+20.0
+Prog.
+76.7
+56.7
+60.0
+65.0
+60.0
+53.3
+47.5
+46.7
+42.0
+56.4
+Dit4dit
+SR
+60
+80
+50
+30
+10
+40
+0
+10
+0
+31.1
+Prog.
+76.7
+83.3
+76.0
+70.0
+52.5
+70.0
+40.0
+71.7
+46.0
+65.1
+Ψ0
+SR
+80
+80
+70
+30
+60
+30
+30
+20
+10
+45.6
+Prog.
+86.7
+90.0
+84.0
+75.0
+80.0
+60.0
+62.5
+55.0
+44.0
+70.8
+GR00T N1.7
+SR
+60
+70
+60
+60
+60
+40
+20
+10
+0
+42.2
+Prog.
+76.7
+76.7
+84.0
+90.0
+77.5
+70.0
+50.0
+56.7
+36.0
+68.6
+π0.5
+SR
+40
+20
+0
+20
+10
+20
+0
+10
+0
+13.3
+Prog.
+70.0
+46.7
+56.0
+65.0
+47.5
+60.0
+30.0
+38.3
+40.0
+50.4
+Wan base
+SR
+70
+50
+50
+70
+30
+40
+10
+20
+20
+40.0
+Prog.
+86.7
+73.3
+72.0
+90.0
+60.0
+76.7
+67.5
+61.7
+58.0
+71.8
+Action-free-2k
+SR
+100
+40
+50
+40
+30
+80
+10
+30
+50
+47.8
+Prog.
+100.0
+60.0
+76.0
+77.5
+60.0
+91.7
+67.5
+60.0
+76.0
+74.3
+Hand pose-2k
+SR
+100
+70
+80
+70
+50
+50
+40
+40
+50
+61.1
+Prog.
+100.0
+80.0
+92.0
+82.5
+75.0
+80.0
+75.0
+83.3
+74.0
+82.4
+Latent-action-2k
+SR
+100
+100
+90
+80
+100
+80
+60
+60
+60
+81.1
+Prog.
+100.0
+100.0
+96.0
+95.0
+100.0
+91.7
+85.0
+88.3
+74.0
+92.2
+Wan p=0
+action-only
+SR
+80
+30
+20
+50
+20
+20
+0
+10
+0
+25.6
+Prog.
+90.0
+60.0
+60.0
+77.5
+57.5
+55.0
+57.5
+41.7
+48.0
+60.8
+Wan p=0.5
+joint
+SR
+100
+60
+60
+40
+30
+30
+10
+0
+20
+38.9
+Prog.
+100.0
+63.3
+86.0
+62.5
+60.0
+65.0
+50.0
+63.3
+70.0
+68.9
+Wan p=1
+joint
+SR
+80
+40
+0
+70
+30
+20
+10
+10
+20
+31.1
+Prog.
+90.0
+60.0
+54.0
+80.0
+62.5
+68.3
+55.0
+60.0
+56.0
+65.1
+WE-Dream-5k
+SR
+100
+90
+90
+90
+90
+90
+70
+90
+70
+86.7
+Prog.
+100.0
+93.3
+98.0
+97.5
+95.0
+96.7
+87.5
+98.3
+86.0
+94.7
+WE-Dream-10k
+SR
+100
+90
+90
+90
+100
+90
+80
+90
+80
+90.0
+Prog.
+100.0
+93.3
+96.0
+97.5
+100.0
+93.3
+95.0
+95.0
+94.0
+96.0
+15
+
+
+[PDF page 16]
+TABLE XIV: Complete L1 and L2 results (%). Each condition or task has ten trials (N=60 for L1 and N=40 for L2 per model). L1 conditions are
+position (clothes, chair), object (pillow, shoes), and background (PnP, rubbish) shifts. Averages weight conditions or tasks equally within each level. Bold
+indicates the best value for each metric in each column, including ties.
+L1: seen-task generalization
+L2: compositional generalization
+Method
+Metric
+Clothes
+Chair
+Pillow
+Shoes
+PnP
+Rubbish
+Avg.
+Chips
+Clothes
+Medicine
+Bottle
+Avg.
+Cosmos3
+SR
+50
+70
+30
+20
+10
+30
+35.0
+0
+0
+10
+0
+2.5
+Prog.
+77.5
+80.0
+66.0
+48.3
+53.3
+62.5
+64.6
+36.7
+40.0
+28.3
+16.7
+30.4
+DreamZero
+SR
+40
+50
+10
+10
+10
+20
+23.3
+20
+0
+10
+0
+7.5
+Prog.
+70.0
+70.0
+58.0
+55.0
+26.7
+50.0
+54.9
+46.7
+20.0
+31.7
+40.0
+34.6
+Ψ0
+SR
+40
+40
+10
+50
+10
+20
+28.3
+0
+0
+0
+0
+0.0
+Prog.
+75.0
+63.3
+54.0
+75.0
+46.7
+60.0
+62.3
+36.7
+20.0
+20.0
+18.3
+23.8
+GR00T N1.7
+SR
+40
+30
+30
+20
+10
+20
+25.0
+0
+0
+0
+0
+0.0
+Prog.
+72.5
+66.7
+70.0
+63.3
+46.7
+60.0
+63.2
+33.3
+20.0
+20.0
+16.7
+22.5
+Wan base
+SR
+30
+50
+20
+20
+10
+0
+21.7
+0
+0
+10
+0
+2.5
+Prog.
+72.5
+70.0
+56.0
+60.0
+60.0
+50.0
+61.4
+36.7
+20.0
+41.7
+16.7
+28.8
+Action-free-2k
+SR
+30
+40
+20
+40
+30
+0
+26.7
+10
+0
+10
+0
+5.0
+Prog.
+72.5
+56.7
+48.0
+70.0
+43.3
+40.0
+55.1
+43.3
+36.0
+36.7
+26.7
+35.7
+Hand pose-2k
+SR
+50
+60
+20
+20
+40
+30
+36.7
+50
+20
+20
+0
+22.5
+Prog.
+85.0
+76.7
+46.0
+60.0
+70.0
+60.0
+66.3
+70.0
+48.0
+55.0
+50.0
+55.8
+Latent-action-2k
+SR
+90
+80
+60
+60
+90
+40
+70.0
+80
+50
+60
+60
+62.5
+Prog.
+95.0
+86.7
+88.0
+80.0
+93.3
+70.0
+85.5
+90.0
+68.0
+80.0
+76.7
+78.7
+WE-Dream-5k
+SR
+80
+80
+50
+80
+100
+50
+73.3
+80
+60
+70
+50
+65.0
+Prog.
+95.0
+90.0
+86.0
+90.0
+100.0
+75.0
+89.3
+93.3
+70.0
+85.0
+83.3
+82.9
+WE-Dream-10k
+SR
+100
+80
+80
+90
+100
+70
+86.7
+90
+60
+80
+60
+72.5
+Prog.
+100.0
+90.0
+92.0
+96.7
+100.0
+85.0
+93.9
+96.7
+70.0
+90.0
+81.7
+84.6
+16

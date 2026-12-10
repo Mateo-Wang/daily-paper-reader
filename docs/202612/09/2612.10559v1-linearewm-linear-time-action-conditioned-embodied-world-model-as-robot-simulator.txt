@@ -1,0 +1,2125 @@
+[PDF page 1]
+LinearEWM: Linear-Time Action-Conditioned Embodied World Model
+as Robot Simulator
+Hongyu Yan1,3,4, Jiahang Cao2,3,4, Hang Lai3,4, Hangjun Ye3,4, Tao Kong3,4, Xinghang Li3,4†, Yadong Mu1†
+1Peking University
+2Shanghai Jiao Tong University
+3Xiaomi Corporation
+4Beijing Key Laboratory of Intelligent Driving Foundation Models and Simulation
+†Corresponding authors
+Abstract
+Robot policy learning requires extensive interaction, yet ex-
+ploration on physical hardware is costly and poses safety
+risks. A substantial sim-to-real gap limits the transfer of
+policies trained in physics-based simulators. To address
+these challenges, we introduce LinearEWM, a video world
+model that acts as a fast, closed-loop simulator for robot
+manipulation. Given a sequence of end-effector poses and
+gripper states, it predicts what the head camera and the
+two wrist cameras will see next. Our robot action posi-
+tional embedding (RPE) encodes dual-wrist poses using
+per-token ray-coordinate transforms with linear complex-
+ity. Multiview Pl¨ucker encodes robot actions as dense ray
+fields aligned with the head and wrist views and injects the
+resulting features as per-token residuals. Together, these
+encodings form Unified Robot Action Encoding (URAE), a
+lightweight adapter (∼0.2× the backbone parameters) that
+conditions a pretrained video transformer on robot actions.
+Furthermore, LinearEWM pairs the hybrid-attention Sana
+Video 2.0 backbone with four-step distillation for closed-loop
+video generation. On the official TriWorldBench benchmark
+for video generation quality, LinearEWM achieves the state-
+of-the-art score. We also validate LinearEWM as a simulator
+for improving downstream robot policies. Policies trained
+on its generated videos gain 26.5 points on RoboTwin (from
+71.5% to 98.0%) and 8.7 points on LIBERO (from 88.1% to
+96.8%) over their SFT baselines. Finally, real-robot exper-
+iments show that a policy trained on LinearEWM rollouts
+achieves improvements comparable to one trained on real-
+robot data.
+1. Introduction
+Robot policy learning needs a large amount of interaction.
+Collecting it on physical hardware is slow, costly, and risky,
+while policies trained in physics-based simulators must over-
+come a sim-to-real gap. Action-conditioned video models
+offer another option: they predict what a robot would see
+after it executes a proposed action. Because modern policies
+already act on images, such a model can serve as a visual
+simulator without reproducing a full physics engine. The
+policy proposes an action, receives the predicted images,
+and acts again. We introduce LinearEWM, a video world
+model that provides this closed-loop interface for bimanual
+manipulation (Fig. 1). Given end-effector poses and gripper
+states, it predicts synchronized views from the head camera
+and both wrist cameras for the policy’s next decision.
+Building such a simulator raises two problems. The first
+is keeping three views consistent. The head camera shows
+the whole scene, while the two wrist cameras move with
+the arms and show contacts that the head camera may miss.
+Each arm action changes both the scene and the pose of one
+wrist camera. Camera-control methods such as CameraCtrl
+II [10], UCPE [41], and SANA-WM [49] control a single
+moving camera with Pl¨ucker rays or relative ray geometry,
+and LingBot-World [30] supports camera control in open-
+world scenes. Embodied world models such as BWM [29],
+WoVR [15], DreamDojo [8], and ABot-PhysWorld [3] condi-
+tion on robot actions, but they do not explicitly tie each arm’s
+motion to its wrist camera while keeping all three views syn-
+chronized. The second problem is speed and accuracy. A
+policy queries the simulator after every action, so slow gener-
+ation makes closed-loop experiments impractical, and wrong
+action outcomes make policy training and comparison unre-
+liable. Yet world models for policy learning are often judged
+only by video metrics or imagined rewards [15, 48], and
+direct comparisons between policies trained on generated
+and on real robot videos remain rare [35].
+LinearEWM solves the first problem with an efficient
+way to condition on actions and the second with a fast video
+backbone. Its Unified Robot Action Encoding (URAE) is
+a lightweight adapter, with about 0.2× as many parameters
+as the backbone, that conditions a pretrained video trans-
+former on robot actions without adding video tokens. URAE
+encodes actions at two time scales. RPE uses one pose per la-
+tent and ties each arm’s motion to its wrist-camera geometry
+through per-token ray-coordinate transforms with linear com-
+1
+arXiv:2612.10559v1  [cs.RO]  7 Dec 2026
+
+
+[PDF page 2]
+(a) RoboTwin Action -> LinearEWM Rollout
+Policy-interactive robot simulators 
+0s
+11s
+18s
+24s
+31s
+left-arm projected action
+right-arm projected action
+0
+1
+2
+3
+4
+5
+6
+0
+20
+40
+60
+80
+Denoising latency (s / clip)
+URAE ✓ + Full-attention 
+URAE ✓ + Linear-attention 
+URAE ❌ + Linear-attention 
+Future frames
+2.80× at 40
+38.98
+51.72
+65.39
+65.54
+67.63
+35
+45
+55
+65
+88.05%
+71.50%
+5.00%
+96.80%
+98.00%
+48.00%
+0
+50
+100
+LIBERO
+RoboTwin
+Real robot
+Mean policy success rate
++26.5 %
++8.75 %
++43 %
+TriWorld Benchmark
+Ctrl-World
+DreamDojo WoVR Plus
+BWM
+LinearEWM
+ LinearEWM
+DUAL-WRIST RPE
+L
+R
+z1
+z2
+z3
+z4
+z5
+Head View
+L wrist
+R wrist
+video token sequence
+MULTIVIEW PLÜCKER
+(b) Real-World Action -> LinearEWM Rollout
+40
+480p
+1.0 s
+frames
+resolution
+denoising
+PRECISE MULTIVIEW
+ACTION CONTROL
+◷
+REAL-TIME GENERATION
+Policy Environments
+Figure 1. Linear-time action-conditioned world simulation. Given one observation and a policy action sequence, LinearEWM predicts
+synchronized tri-view futures in RoboTwin (a) and with π0.5 (b), returning generated observations to the policy for closed-loop interaction.
+Colored dots mark projected left- and right-arm actions. RPE and Multiview Pl¨ucker encode robot motion and head/wrist camera geometry.
+The center summarizes latency, official TriWorldBench video quality [32], and policy success: LinearEWM achieves state-of-the-art video
+quality and improves policies in LIBERO, RoboTwin, and physical-robot experiments.
+plexity. Multiview Pl¨ucker computes dense camera rays for
+the head and both wrist views in every video frame and adds
+them to the tokens as residuals, so the motion inside each
+compressed latent is kept. Together, the two paths keep the
+three views consistent with the arm motion without length-
+ening the sequence. To keep closed-loop queries fast, we
+build on the hybrid-attention Sana Video 2.0 backbone [1], in
+which most blocks use linear attention and periodic softmax
+blocks mix information globally. With four-step distillation,
+LinearEWM generates a 40-frame 480p clip in about 1 s on
+a single RTX 4090.
+We evaluate LinearEWM both as a video model and as a
+simulator for policy learning. On the official TriWorldBench
+test set, it achieves the state-of-the-art TWB-Score among
+robot simulators built for policy interaction (67.63, versus
+65.54 for BWM and 65.39 for WoVR+), and leads them by
+9.00 points in temporal consistency and 4.25 points in trajec-
+tory accuracy (Table 2). Policies trained with LinearEWM
+also improve over their references in every setting we test:
+mean success rises from 71.5% to 98.0% on RoboTwin (Ta-
+ble 1) and from 88.1% to 96.8% on LIBERO (Table 4). On
+three physical-robot tasks, we post-train the policy on Lin-
+earEWM rollout samples which is more efficient. It matches
+the Human DAgger baseline in mean success (48%) and
+achieves higher mean task progress (85% vs. 73%, Table 5).
+Our contributions are threefold:
+• We present URAE, an action encoding that represents
+dual-arm motion as per-token camera geometry for syn-
+chronized head and wrist views and conditions a pretrained
+video transformer without lengthening the video sequence.
+• We combine URAE with a hybrid linear-attention back-
+bone and four-step distillation, which reduces the denois-
+ing cost of repeated closed-loop queries.
+• We evaluate the model on video quality and on policy
+learning in simulation and on a physical robot.
+2. Related Work
+Interactive and embodied world models. General inter-
+active video models such as Cosmos-Predict2.5 [23] and
+LingBot-World [30] use large video priors to predict futures
+under text, camera, or navigation controls. Embodied mod-
+els add robot actions and state: ABot-PhysWorld [3], Ctrl-
+World [9], DreamDojo [8], BWM [29], Interactive World
+Simulator [35], and CausalWM [38] explore spatial action
+features, latent actions, temporal state, consistency mod-
+els, or causal variables. These works establish the value
+of action-conditioned prediction. Our focus is the comple-
+mentary problem of a fast, explicit geometry interface for
+synchronized head and wrist views.
+Policy learning in world models. World models such as
+DayDreamer [36], WMPO [48], WoVR [15], and World-
+Gymnast [28] support policy learning through latent imag-
+ination or generated pixel rollouts. WoVR+ [46] further
+improves long-horizon optimization with proprioceptive up-
+dates, stage resets, and local rewards. These methods mainly
+improve the learning protocol around a simulator.
+Lin-
+earEWM instead improves the visual simulator itself. We
+2
+
+
+[PDF page 3]
+(a) Closed-loop Multi-View Simulation
+multi-view observation o≤t
+Action chunk at:t+H−1
+Scene Prompt Text ℓ
+VAE
+Encoder
+LinearEWM DiT blocks
+Linear
+Block
+Linear
+Block
+Linear
+Block
+Soft-
+max
+URAE + text + state
+VAE
+Decoder
+predicted multi-view future ot+1:t+F
+VLA
+policy
+Policy Rollout
+(b) URAE-Conditioned DiT Block
+(c1) RPE: Robot Action Positional Embedding
+(c2) Multiview Plücker: Raw-Frame Ray Residual
+video tokens
+Self-attention
+RPE Attention
++
+Gate & proj.
+Plücker Residual
+Cross-attention
+Action a
+Text
+state
+video tokens
+Q, K, V
+RoPE
+RPE
+wrist pose ΔA ∈ SE(3)
+L
+R
+L heads
+R- heads
+self-attention
+Head
+R
+L
+Robot Action 
+per-pixel Plücker ray
+tiled 3 views
+video tokens
+Ray Encoder
+1×1×1
+...
+...
+RPE as a matrix product
+PnT ⊙
+Q
+=
+Q̃
+⊙
+KV
+=
+K̃Ṽ
+Pn−1
+Figure 2. LinearEWM architecture. (a) The denoiser repeats three gated linear-attention blocks and one softmax block. In closed loop,
+the policy proposes an action chunk and LinearEWM generates the next synchronized views. (b) In each DiT block, RPE runs beside
+self-attention, followed by the Multiview Pl¨ucker and gripper residual and the text/state cross-attention. (c) URAE encodes the action
+geometry once per latent slice with RPE (c1) and for every video frame with Multiview Pl¨ucker (c2).
+test its rollouts through policy success in an external simu-
+lator and on a physical robot, rather than treating imagined
+reward as the final evidence.
+Geometric control of generated video. CameraCtrl II [10]
+conditions video diffusion on dense Pl¨ucker rays; UCPE [41]
+uses relative ray geometry and absolute orientation; and
+SANA-WM [49] combines UCPE on latent tokens with
+Pl¨ucker features from every video frame. SolarWM [12] in-
+stead transforms attention features with camera poses and in-
+trinsics. These methods control one moving camera. URAE
+extends geometric control to robot actions and synchronized
+head and dual-wrist observations, both per latent slice and
+per video frame.
+Efficient generation and evaluation. Softmax attention
+scales quadratically with the token count. SANA [37] uses
+linear attention for efficient image synthesis, while SANA-
+WM [49] mixes linear-time recurrent blocks with occasional
+softmax blocks for long video. LinearEWM adopts the same
+hybrid principle for robot simulation and reports measured
+end-to-end latency. For evaluation, TriWorldBench [31] mea-
+sures synchronized head and wrist video quality, whereas
+WorldArena [25] and WorldArena 2.0 [26] test whether gen-
+erated experience improves policies. We report both visual
+quality and policy success outside the learned simulator.
+3. LinearEWM
+LinearEWM predicts future tri-view robot video from past
+observations and a dual-arm action sequence (Fig. 2). We
+first define the prediction task and its training windows
+(Sec. 3.1). Because the video VAE compresses several video
+frames into each latent slice, we condition the pretrained
+backbone with URAE, which encodes the action geometry
+both per latent slice and per video frame (Sec. 3.2). Sec. 3.3
+gives the training objective, and Sec. 4.1 gives the backbone
+details.
+3.1. Problem Formulation
+Observations and actions. At control step t, the observation
+ot consists of the RGB images from the head, left-wrist, and
+right-wrist cameras, the robot end-effector state st ∈R14 in
+the EE14 format defined below, and the text (an instruction
+or scene description). Before video encoding, the three views
+are tiled into a single picture-in-picture (PIP) canvas: the
+left- and right-wrist views are resized to half the width and
+height of the head view and placed to its right, at the top
+and bottom, respectively. The action is absolute end-effector
+control of both arms, provided as a separate conditioning
+stream:
+at = [ al
+t, ar
+t ] ∈R14,
+(1)
+where av
+t ∈R7 holds the position, axis–angle orientation,
+and gripper command of arm v ∈{l, r}. We call this 14-
+dimensional format EE14. Policies with other action for-
+mats are converted to EE14 at the simulator boundary; for
+example, a 20-dimensional policy action that uses 6D ro-
+tations [47] is converted to axis–angle and mapped to the
+simulator frame.
+Transition. Given the episode anchor o0 (the first obser-
+vation), the K most recent observations, and the next H
+actions, the world model predicts the H future frames that
+these actions produce,
+ˆyt+1:t+H = M(o0, ot−K+1:t, at:t+H−1),
+(2)
+3
+
+
+[PDF page 4]
+where ˆy is a future PIP video that is split back into syn-
+chronized head and wrist observations. The model does not
+predict the robot state, so in closed-loop rollout we use the
+last commanded action at+H−1 as the robot state st+H for
+the next query.
+Training windows. Training items are cut from episodes
+whose RGB frames, actions, robot state, view identifiers,
+timestamps, and text are aligned to one frame index. Each
+item is organized around the latest observed frame ot as
+Wt = [o0, ot−K+1:t, ot+1:t+H].
+(3)
+The prefix holds the anchor o0 and the K history frames,
+and the remaining H frames are prediction targets. Each
+entry pairs a PIP frame with the action, robot state, view,
+and text records at the same frame index. Missing history
+is left-padded with o0, and future frames past the episode
+end repeat the final valid observation. A causal video VAE
+encodes Wt into a sequence of latent slices on a spatial latent
+grid. We index the slices by τ = 0, 1, 2, . . . and let Sτ be the
+frame positions in slice τ, counted within the packed window
+from position 0 at the anchor. Slice 0 encodes the anchor,
+slice 1 the history, and slices τ ≥2 the future frames.
+3.2. Unified Robot Action Encoding
+Overview. URAE has two geometry paths, per-slice RPE
+and per-frame Multiview Pl¨ucker, and two auxiliary signals,
+the gripper command and the robot state. Each enters the
+DiT block at a different point (Fig. 2b). RPE runs as an
+attention branch in parallel with self-attention, and the two
+outputs are summed before the backbone’s output gate and
+projection. The Multiview Pl¨ucker and gripper features are
+then added as residuals, before cross-attention to the text and
+robot state. These inputs do not depend on the backbone,
+and Wan2.2-TI2V [34] uses the same URAE (Sec. 4). We
+describe the implementation on Sana Video 2.0 [1] below.
+Per-slice RPE (robot action positional embedding). Let
+jτ = max Sτ. For arm v ∈{l, r}, write av
+τ for its action at
+packed position jτ, and let
+∆Av
+τ = T (av
+0)−1T (av
+τ) ∈SE(3)
+(4)
+be its pose relative to the arm’s anchor frame Ev
+0, where
+T converts the position and orientation of an action into a
+rigid transform. The gripper command goes to the gripper
+branch. We use the end-effector pose as the wrist-camera
+pose and unproject a ray through each PIP token n. The ray
+origin c, its unit direction d, and the camera’s y axis define
+a local frame with d as its third axis. P v
+τ,n ∈R4×4 maps Ev
+0
+coordinates to this ray frame. Each head group uses its arm’s
+transform for all video tokens, while Multiview Pl¨ucker sup-
+plies the view-specific ray fields. Following UCPE [41],
+RPE splits each head’s dh channels into dg = dh/2 geo-
+metric channels and the remaining RoPE channels. With
+Pn = P v
+τ,n, let Gn = Idg/4 ⊗Pn repeat the ray transform
+over four-channel groups. Let Rn be the orthogonal RoPE
+rotation on the remaining channels and Dn = Gn ⊕R−1
+n .
+RPE transforms the projected query, key, and value at each
+token as follows.
+˜qn = D⊤
+n qn,
+˜kn = D−1
+n kn,
+˜vn = D−1
+n vn,
+hn = Dn Attn
+  ˜Q, ˜K, ˜V
+
+n,
+(5)
+where ˜Q, ˜K, and ˜V stack ˜qn, ˜kn, and ˜vn over all tokens.
+The branch uses scaled dot-product attention over the full
+sequence. The operator ⊕forms a block-diagonal matrix.
+Each geometric group contributes to the score through the
+relative transform PnP −1
+n′ , where n′ indexes the key token.
+The output transform maps the aggregated geometric values
+to the query’s ray frame.
+The RPE branch has its own QKV projections at half the
+token width D. Both head groups run in a single attention
+call. At fixed width, the per-token ray transforms add linear
+work in the number of video tokens.
+Per-frame Multiview Pl¨ucker geometry. RPE sees one
+pose per latent slice. To recover the motion inside a slice,
+we use dense ray fields computed for every video frame.
+For a ray with origin c and unit direction d, the Pl¨ucker
+coordinates are
+ρ(c, d) = [d, c × d] ∈R6.
+(6)
+Each view uses its own anchor reference. Head poses are
+relative to the initial head camera, and wrist poses are relative
+to the corresponding end-effector anchor Ev
+0. For each frame
+j, we align the three ray fields to their PIP tiles on the latent
+grid, giving the six-channel map ρj. Let b be the VAE
+temporal stride and Jτ the list of b frame indices used for
+the ray encoder. For τ > 0, we use the frames of Sτ in
+chronological order. For τ = 0, the list starts with the
+anchor and continues with the earliest history frames. Short
+lists repeat the final frame. We concatenate the maps along
+channels,
+Φτ = Concatj∈Jτ ρj.
+(7)
+A shared Xavier-initialized 1×1×1 ray encoder maps Φτ to
+the token width D. Each DiT block adds the result through
+its own projection.
+Gripper and robot state. For each latent slice, the gripper
+command of each arm at the last frame of the slice, as in RPE,
+is concatenated with a left/right one-hot code and passed
+through a shared MLP, so the MLP can respond differently
+to the two grippers. The two features are summed, broadcast
+over the tokens of that slice, and added to the video tokens
+through a per-block projection. The current robot state st is
+encoded as one additional cross-attention context token next
+to the text tokens.
+4
+
+
+[PDF page 5]
+3.3. Training Objective
+We train the world model with flow matching [19]. For each
+future slice τ ≥2, we draw a flow time στ ∈[0, 1] and noise
+ϵτ ∼N(0, I). Given clean latent zτ, the denoiser input and
+velocity target are
+zin
+τ = (1 −στ)zτ + στϵτ,
+˙z⋆
+τ = ϵτ −zτ.
+(8)
+The prefix uses σ0 = σ1 = 0, with zin
+0 = z0 and zin
+1 = z1+η
+for η ∼N(0, 0.052I). Let zin and σ stack the slice inputs
+and times. The per-example loss averages over future latent
+entries.
+L = MSE
+ [fθ(zin, σ, C)]τ≥2, [ ˙z⋆]τ≥2
+
+,
+(9)
+Here fθ is the denoiser and C collects the text, robot state,
+RPE, Multiview Pl¨ucker, and gripper conditions.
+Action-control parameters. For L blocks of token width
+D with all three control branches (RPE, Multiview Pl¨ucker,
+and gripper) enabled, let r be the ratio of token width to
+RPE width (r = 2 in our model). The RPE QKV and
+output projections cost 4D2/r per block, and the per-block
+Multiview Pl¨ucker and gripper projections cost D2 each, so
+the dominant parameter cost is
+Nctrl ≈LD2
+
+2 + 4
+r
+
+.
+(10)
+At fixed r, the cost grows linearly with depth and quadrati-
+cally with width. Only the RPE term scales inversely with r.
+The shared encoders add a one-time cost.
+8
+24
+40
+56
+72
+88
+Future frames per clip
+0.0
+0.5
+1.0
+1.5
+2.0
+Denoising latency (s / clip)
+LinearEWM
+w/o RPE
+w/o Multiview Plücker
+Figure 3. Inference-time scaling on one RTX 4090. Denoising
+latency versus the number of future frames for the full model and
+for the model without RPE or without Multiview Pl¨ucker, measured
+at 480p with four-step DMD.
+4. Experiments
+We compare the generation quality of action-conditioned
+world models on RoboTwin and LIBERO. We then use Lin-
+earEWM as a robot simulator and evaluate whether its gen-
+erated experience improves policies in RoboTwin, LIBERO,
+and the real world.
+4.1. Setup
+Implementation details.
+Our primary model uses the
+hybrid linear-attention backbone of Sana Video 2.0 [1]. It
+keeps the first frame of the episode as a fixed anchor and uses
+the eight most recent frames as context to predict the next
+40. The Wan2.2-TI2V variant [34] uses the same URAE
+with Wan’s softmax-attention backbone, native VAE, and a
+five-frame conditioning prefix. We train a four-step Sana
+student with distribution matching distillation (DMD) [39,
+40], matching the frozen teacher’s distribution over future
+video latents under the same visual and action conditions.
+Inference speed. Figure 3 reports the denoising latency of
+the four-step model at 480p on one RTX 4090 with batch
+size one as the number of future frames grows. The two
+ablations measure the change in latency from removing RPE
+or Multiview Pl¨ucker individually. The geometric operations
+scale linearly with the number of video tokens at fixed width.
+The RPE branch also runs scaled dot-product attention with
+quadratic token-pair cost (Appendix C.5).
+Evaluation protocol. Ablations use the official 100-episode
+validation set of TriWorldBench [31] (val100), and public
+results use its 500-episode test set. Policy success is al-
+ways measured outside LinearEWM, in RoboTwin 2.0 [2],
+LIBERO [20], or on hardware.
+Table 1. RoboTwin downstream policy success (%). Each syn-
+thetic method generates 25 trajectories per task, and π0.5 is evalu-
+ated on 100 clean RoboTwin trials per task. Reference results are
+from BWM [29].
+Policy training source
+Adjust bottle
+Click bell
+Avg.
+π0.5 zero-shot [13]
+2.00
+5.00
+3.50
+Real demonstrations
+77.00
+66.00
+71.50
+Genie Envisioner [18]
+7.00
+21.00
+14.00
+TesserAct [43]
+1.00
+35.00
+18.00
+RoboMaster [7]
+7.00
+68.00
+37.50
+Vidar [6]
+13.00
+53.00
+33.00
+WoW synthetic [4]
+45.00
+71.00
+58.00
+Wan2.2 synthetic [34]
+15.00
+41.00
+28.00
+BWM synthetic [29]
+98.00
+91.00
+94.50
+LinearEWM
+99.00
+97.00
+98.00
+4.2. RoboTwin and TriWorldBench
+TriWorldBench generation quality. TriWorldBench is built
+on RoboTwin episodes. Given the initial head and wrist ob-
+servations and a reference dual-arm action sequence, each
+model generates the future head and wrist videos, which
+are scored on seven dimensions; the TWB-Score aggregates
+their 19 metrics (Table 2). On the official test split, Lin-
+earEWM obtains 67.63 TWB-Score, the highest among the
+listed systems. It is 2.09 and 2.24 points above BWM and
+WoVR+, the two world models also used for policy learning,
+and 1.59 points above CausalWM. The gains come mainly
+5
+
+
+[PDF page 6]
+Table 2. TriWorldBench generation and validation ablations. The top block lists public scores on the 500-episode test set from the
+official leaderboard [32]; the bottom block lists our runs on the official 100-episode validation set. Except for the Wan-based variant, all
+validation variants use Sana Video 2.0. TWB-Score aggregates 19 metrics. All scores range from 0 to 100, and higher is better.
+Model
+TWB-Score
+Tri-View
+Consistency
+Task
+Alignment
+Physical and
+3D Coherence
+Motion
+Quality
+Temporal
+Consistency
+Visual
+Quality
+Trajectory
+Accuracy
+Ctrl-World [9]
+38.98
+57.42
+43.72
+34.67
+29.28
+46.17
+16.64
+6.09
+DreamDojo [8]
+51.72
+69.63
+56.24
+43.84
+27.96
+60.84
+21.02
+16.61
+Fysiverse-Video [32]
+63.62
+79.65
+80.04
+58.02
+40.13
+64.88
+29.90
+37.40
+XiaomiAutoWM [45]
+63.94
+81.28
+80.68
+53.97
+42.29
+64.06
+29.07
+42.85
+WoVR+ [46]
+65.39
+82.37
+82.80
+57.13
+43.68
+64.10
+31.14
+45.27
+BWM [29]
+65.54
+81.87
+86.05
+60.40
+41.29
+62.81
+31.42
+41.97
+CausalWM [38]
+66.04
+81.99
+84.70
+61.21
+42.33
+63.46
+34.50
+42.98
+LinearEWM (Sana, official test)
+67.63
+81.84
+83.49
+59.34
+46.01
+73.10
+33.75
+49.52
+Official validation set (100 episodes; separate from the public test leaderboard)
+All variants below are Sana-based except LinearEWM (Wan-based).
+LinearEWM w/o anchor scene
+60.21
+77.88
+75.20
+50.43
+38.10
+62.59
+24.12
+32.68
+LinearEWM w/o text
+63.56
+81.46
+79.89
+54.59
+41.71
+62.46
+28.77
+41.95
+LinearEWM w/o RPE
+58.80
+75.12
+72.65
+48.96
+37.63
+63.33
+23.90
+31.46
+LinearEWM w/o Multiview Pl¨ucker
+62.83
+79.92
+78.47
+50.93
+44.67
+62.71
+27.44
+46.57
+LinearEWM (Wan-based)
+65.00
+80.77
+82.15
+57.97
+44.68
+62.94
+32.54
+48.98
+LinearEWM
+65.00
+81.98
+82.17
+57.72
+43.48
+62.35
+31.85
+47.42
+from the dimensions that depend on action control: temporal
+consistency (+8.22 points over the next-best result), trajec-
+tory accuracy (+4.25), and motion quality (+2.33). Tempo-
+ral consistency measures whether the video stays coherent
+across frames, and trajectory accuracy measures how closely
+the predicted end-effector motion follows the commanded
+trajectory. These are the properties that RPE and Multiview
+Pl¨ucker target, because both encode the commanded poses
+as explicit camera geometry. LinearEWM is close to the best
+result on tri-view consistency (within 0.53 points) and visual
+quality, and trails BWM on task alignment and CausalWM
+on physical and 3D coherence.
+Conditioning ablations. On the official validation set, the
+full Sana and Wan variants both reach 65.00 TWB-Score.
+The same URAE design thus conditions 5B-class video back-
+bones with hybrid linear attention (Sana) and with softmax
+attention (Wan). Their profiles differ slightly: Sana scores
+higher on tri-view consistency, and Wan on trajectory accu-
+racy. The Sana ablations separate the contribution of each
+condition. Removing RPE causes the largest drop, 6.20
+points on TWB-Score and 15.96 points on trajectory accu-
+racy, and also lowers tri-view consistency and physical and
+3D coherence. Without the per-slice wrist-camera geometry,
+the model loses track of where each arm moves. Removing
+the anchor scene costs 4.79 TWB points and 14.74 trajectory
+points, because the model can no longer recover the scene
+layout once the robot moves away from its initial view. Re-
+moving Multiview Pl¨ucker costs 2.17 TWB points but only
+0.85 trajectory points; its main effect is on tri-view consis-
+tency and physical and 3D coherence, which matches its role
+of adding per-frame geometry for all three views within each
+slice. Removing the scene-layout text has the smallest effect
+(1.44 TWB points), mostly through lower visual quality.
+Downstream policy success. Following the WorldArena
+data-engine protocol [25, 29], we use 25 trajectories per task
+from each world model to fine-tune a separate head-view
+π0.5 policy [13] for 10,000 updates. We evaluate each policy
+on 100 clean RoboTwin trials per task (Table 1). Training
+on LinearEWM rollouts yields 98.0% mean success, 26.5
+percentage points above the real-demonstration baseline and
+3.5 points above BWM. The largest gain over BWM is on
+Click bell (97% vs. 91%).
+Ground Truth
+CrossAttn + AdaLN
+LinearEWM
+BWM
+WoVR
+Figure 4. LinearEWM action conditioning. BWM (top) [29] and
+WoVR (bottom) [15] feed action embeddings to cross-attention and
+modulate denoising features through timestep-conditioned normal-
+ization (AdaLN); red boxes mark their failures. Given the same
+initial observations and actions, LinearEWM more closely matches
+the reference gripper pose and object placement in these examples.
+6
+
+
+[PDF page 7]
+Table 3. LIBERO rollout fidelity and throughput. Each fidelity triplet reports results for 128, 256, and 512 generated frames, in that order.
+WoVR and LinearEWM both generate at 256 × 256. FPS counts newly generated frames per second. Baseline values come from Table 1 of
+WoVR [15].
+Method
+FPS ↑
+LPIPS ↓
+FID ↓
+FVD ↓
+FloLPIPS ↓
+EVAC [14]
+1.35
+0.106 / 0.130 / 0.146
+44.337 / 49.153 / 46.528
+423.132 / 354.983 / 345.818
+0.166 / 0.192 / 0.205
+Cosmos-Predict2 [22]
+3.50
+0.164 / 0.226 / 0.315
+77.555 / 106.324 / 165.862
+304.456 / 203.853 / 275.737
+0.281 / 0.306 / 0.265
+OpenSora (WMPO) [44, 48]
+7.00
+0.069 / 0.082 / 0.105
+33.413 / 33.577 / 38.478
+111.643 / 94.998 / 89.391
+0.113 / 0.122 / 0.156
+WoVR [15]
+23.0
+0.047 / 0.063 / 0.091
+18.553 / 24.378 / 34.252
+39.047 / 50.041 / 68.011
+0.079 / 0.102 / 0.154
+LinearEWM
+72.7
+0.035 / 0.045 / 0.063
+7.085 / 7.794 / 9.777
+23.525 / 23.990 / 26.281
+0.081 / 0.093 / 0.116
+4.3. LIBERO
+Long-horizon video quality. Table 3 compares video fi-
+delity over 128-, 256-, and 512-frame rollouts. LinearEWM
+achieves the lowest LPIPS [42], FID [11], and FVD [33] at
+every horizon, and its quality degrades far more slowly as
+the rollout grows: from 128 to 512 frames, its FVD rises by
+12%, compared with 74% for WoVR. The motion-sensitive
+FloLPIPS [5] favors WoVR only at 128 frames, by a small
+margin, and favors LinearEWM at longer horizons. Lin-
+earEWM therefore stays faithful over the long rollouts that
+policy RL requires. It also reaches 72.7 FPS at 256 × 256,
+3.16× WoVR’s throughput at the same resolution and 10.4×
+the reported throughput of OpenSora.
+Policy success after simulator RL. Starting from full-
+trajectory SFT of OpenVLA-OFT, RL in LinearEWM raises
+mean success in LIBERO from 88.1% to 96.8% (Table 4),
+with gains on all four suites and the largest on Object and
+Long. The post-trained policy reaches the highest mean
+among the listed methods and matches or exceeds WoVR
+on three of the four suites. Because success is measured in
+LIBERO itself, these gains show that rollouts generated by
+LinearEWM are useful for policy learning.
+Table 4. LIBERO policy optimization. Success rate (%) in
+LIBERO on the four ten-task suites, starting from full-trajectory
+SFT. Avg. is the unweighted mean over suites. Baseline scores are
+from Table 2 of WoVR [15] and use their own training data and
+rollout settings.
+SFT regime
+Method
+Spatial
+Object
+Goal
+Long
+Avg.
+Full trajectory
+OpenVLA-OFT SFT [17]
+93.6
+83.0
+90.0
+85.6
+88.1
+Online GRPO [27]
+94.6
+86.2
+92.2
+85.8
+89.7
+WMPO [48]
+95.0
+94.8
+92.8
+87.0
+92.4
+WoVR [15]
+98.8
+98.8
+94.8
+91.4
+96.0
+LinearEWM simulator RL
+98.8
+98.4
+96.2
+93.8
+96.8
+Qualitative comparison. Figure 4 compares two selected
+frames from rollouts with matched initial observations and
+actions. BWM and WoVR inject actions through cross-
+attention and AdaLN, and the red boxes mark where they
+fail: the gripper misses the commanded pose. Given the
+same actions, LinearEWM keeps the gripper pose and object
+placement close to the reference, which shows more precise
+action following during manipulation.
+4.4. Physical-Robot Evaluation
+Setup and post-training pipeline. We use LinearEWM as
+an interactive simulator in a real-world VLA post-training
+pipeline on three contact-rich bimanual tasks: Pack phone,
+Pack box, and Refill printer. The base π0.5 policy (SFT Init)
+is trained on about 125 hours of demonstrations, roughly 40
+hours per task. Starting from real observations, LinearEWM
+generates trajectories driven by π0.5 or recorded robot com-
+mands. We retain trajectories after review and use them for
+policy post-training.
+Human DAgger [16, 24] uses 4.5 hours of demonstrations
+and human takeover data on the robot. LinearEWM DAgger
+uses 4.5 hours of reviewed simulator rollouts. LinearEWM
+DAgger+ expands the rollout pool by editing backgrounds,
+objects, and lighting in the initial images and retaining an-
+other 6 hours of screened rollouts. Appendix B.3 gives the
+screening and mixing details.
+Policy post-training objective.
+SFT Init reports the
+demonstration-trained π0.5 baseline. We fine-tune the ac-
+tor with offline flow-matching behavior cloning. The target
+for each observation is its aligned action chunk. For simu-
+lated episodes, these targets are the logged commands that
+drove the rollout. The actor minimizes the mean per-sample
+flow-matching loss ℓi(θ) over the sampled batch B,
+Lactor(θ) = 1
+|B|
+X
+i∈B
+ℓi(θ).
+(11)
+Post-training rules.
+Human DAgger follows HG-
+DAgger [16, 24]. Its DAgger pool contains human demon-
+strations and takeover segments on the physical robot. Lin-
+earEWM DAgger uses rollouts retained after human review.
+LinearEWM DAgger+ adds the VLM-screened rollouts
+to that pool. Each variant samples action chunks in equal
+proportions from the original SFT demonstrations and its
+DAgger pool.
+Physical-robot policy success. Table 5 reports task progress
+and terminal success. Mean success rises from 5% for SFT
+Init to 43% with LinearEWM DAgger and 48% with Lin-
+7
+
+
+[PDF page 8]
+Table 5. Physical-robot task progress and success. Phone, Box, and Printer denote Pack phone, Pack box, and Refill printer. Means are
+over the three tasks shown. Bold marks the best value.
+Condition
+Task progress
+Task success
+Phone
+Box
+Printer
+Mean
+Phone
+Box
+Printer
+Mean
+SFT Init
+0.32
+0.69
+0.24
+0.42
+0.00
+0.15
+0.00
+0.05
+Human DAgger
+0.62
+0.91
+0.66
+0.73
+0.30
+0.70
+0.45
+0.48
+LinearEWM DAgger
+0.82
+0.80
+0.74
+0.79
+0.35
+0.60
+0.35
+0.43
+LinearEWM DAgger+
+0.88
+0.87
+0.80
+0.85
+0.35
+0.60
+0.50
+0.48
+Physical
+robot
+Execution time
+LinearEWM
+Inference time
+Refill printer
+Episode start
+Interaction
+Outcome
+0.0 s
+21.0 s
+33.0 s
+0 s
+9.1 s
+15.0 s
+Pack box
+Episode start
+Interaction
+Outcome
+0.0 s
+34.0 s
+73.0 s
+0 s
+9.7 s
+28.0 s
+Pack phone
+Episode start
+Interaction
+Outcome
+0.0 s
+69.0 s
+81.0 s
+0 s
+17.3 s
+21.4 s
+Figure 5. Paired physical and simulated rollouts. Each task shows the start, interaction, and outcome of a successful physical recording
+(top) and a successful LinearEWM rollout from the same episode (bottom). Times in the physical row come from robot timestamps or the
+30 Hz capture. Inference time in the bottom row is the estimated cumulative LinearEWM sampler time for four-step denoising.
+earEWM DAgger+. With the same 4.5 hours of data, Lin-
+earEWM DAgger reaches higher mean task progress than
+Human DAgger (79% vs. 73%) and slightly lower mean suc-
+cess (43% vs. 48%), without any human intervention on the
+robot. Adding 6 hours of generated rollouts raises success to
+48%, matching Human DAgger, and task progress to 85%;
+the gain in success comes from Refill printer (35% to 50%).
+LinearEWM DAgger+ is higher on Pack phone and Refill
+printer and lower on Pack box. These results cover three
+tasks without uncertainty estimates across trials and seeds.
+Progress versus success. Task progress credits each com-
+pleted stage, whereas success requires the whole task. The
+LinearEWM policies reach later stages more often than Hu-
+man DAgger, but the gap shrinks for success; on Pack phone,
+LinearEWM DAgger+ reaches 88% progress but 35% suc-
+cess. The remaining failures often occur in the final contact-
+rich steps, which LinearEWM cannot capture through con-
+tact forces and which human operators correct directly on
+the robot.
+Speed and parallelism. Human DAgger needs a robot and
+an operator for every episode. LinearEWM rollouts run
+faster than physical execution (e.g., 28.0 s vs. 73.0 s on Pack
+box in Fig. 5) and in parallel across GPUs, which makes the
+extra 6 hours in LinearEWM DAgger+ cheap to produce.
+Paired rollout examples. Figure 5 pairs successful phys-
+ical and generated episodes. The generated rollouts repro-
+duce each task stage, with small differences in arm pose. It
+shows that LinearEWM captures flexible paper handling in
+Refill printer and precise manipulation in Pack box. The
+long-horizon Pack phone rollout maintains coherent task
+progression through completion, illustrating the reliability
+of LinearEWM across these manipulation settings.
+5. Limitations and Broader Impact
+Limitations. The physical-robot evaluation covers three
+tasks without uncertainty estimates across trials and seeds,
+and generalization to other objects, horizons, and robot plat-
+forms remains open. LinearEWM predicts RGB observa-
+tions, not contact forces or robot states, so plausible videos
+can hide failed grasps or collisions, and these errors may
+accumulate in closed loop. RPE and Multiview Pl¨ucker also
+require synchronized views and accurate camera calibration.
+Broader impact. By reducing physical data collection and
+risky exploration, LinearEWM may lower the cost and hard-
+ware burden of robot-policy development.
+6. Conclusion
+We presented LinearEWM, an interface-level route from
+heterogeneous video generators to a tri-view robot simula-
+tor. URAE combines RPE attention and temporally packed
+Multiview Pl¨ucker fields. These encodings and robot state
+retain common physical semantics while entering Sana and
+Wan at their native block locations. On TriWorldBench, Lin-
+earEWM leads the listed methods in temporal consistency,
+motion quality, and trajectory accuracy. Generated experi-
+ence improves external policy success over the reference
+policies on RoboTwin and LIBERO. LinearEWM DAgger+
+and Human DAgger both reach 48% mean success on the
+three hardware tasks.
+8
+
+
+[PDF page 9]
+References
+[1] Junsong Chen, Jincheng Yu, Yitong Li, Shuchen Xue, Haozhe
+Liu, Jingyu Xin, Yuyang Zhao, Tian Ye, Zhangjie Wu, Zian
+Wang, et al. Sana-video 2.0: Hybrid linear attention with at-
+tention residuals for efficient video generation. arXiv preprint
+arXiv:2607.21553, 2026.
+[2] Tianxing Chen, Zanxin Chen, Baijun Chen, Zijian Cai, Yibin Liu,
+Zixuan Li, Qiwei Liang, Xianliang Lin, Yiheng Ge, Zhenyu Gu,
+et al. Robotwin 2.0: A scalable data generator and benchmark
+with strong domain randomization for robust bimanual robotic
+manipulation. arXiv preprint arXiv:2506.18088, 2025.
+[3] Yuzhi Chen, Ronghan Chen, Dongjie Huo, Yandan Yang, Dekang
+Qi, Haoyun Liu, Tong Lin, Shuang Zeng, Junjin Xiao, Xinyuan
+Chang, et al. Abot-physworld: Interactive world foundation
+model for robotic manipulation with physics alignment. arXiv
+preprint arXiv:2603.23376, 2026.
+[4] Xiaowei Chi, Peidong Jia, Chun-Kai Fan, Xiaozhu Ju, Weishi Mi,
+Kevin Zhang, Zhiyuan Qin, Wanxin Tian, Kuangzhi Ge, Hao Li,
+et al. Wow: Towards a world omniscient world model through
+embodied interaction. arXiv preprint arXiv:2509.22642, 2025.
+[5] Duolikun Danier, Fan Zhang, and David Bull. Flolpips: A be-
+spoke video quality metric for frame interpolation. In 2022 Pic-
+ture Coding Symposium (PCS), pages 283–287. IEEE, 2022.
+[6] Yao Feng, Hengkai Tan, Xinyi Mao, Chendong Xiang, Guodong
+Liu, Shuhe Huang, Hang Su, and Jun Zhu. Vidar: Embodied
+video diffusion model for generalist manipulation. arXiv preprint
+arXiv:2507.12898, 2025.
+[7] Xiao Fu, Xintao Wang, Xian Liu, Jianhong Bai, Runsen Xu,
+Pengfei Wan, Di Zhang, and Dahua Lin. Learning video genera-
+tion for robotic manipulation with collaborative trajectory control.
+In International Conference on Learning Representations, pages
+144128–144142, 2026.
+[8] Shenyuan Gao, William Liang, Kaiyuan Zheng, Ayaan Malik,
+Seonghyeon Ye, Sihyun Yu, Wei-Cheng Tseng, Yuzhu Dong,
+Kaichun Mo, Chen-Hsuan Lin, et al. Dreamdojo: A generalist
+robot world model from large-scale human videos. arXiv preprint
+arXiv:2602.06949, 2026.
+[9] Yanjiang Guo, Lucy Shi, Jianyu Chen, and Chelsea Finn. Ctrl-
+world: A controllable generative world model for robot manipu-
+lation. In International Conference on Learning Representations,
+pages 6121–6138, 2026.
+[10] Hao He, Ceyuan Yang, Shanchuan Lin, Yinghao Xu, Meng Wei,
+Liangke Gui, Qi Zhao, Gordon Wetzstein, Lu Jiang, and Hong-
+sheng Li. Cameractrl ii: Dynamic scene exploration via camera-
+controlled video diffusion models. In 2025 IEEE/CVF Inter-
+national Conference on Computer Vision (ICCV), pages 13416–
+13426. IEEE, 2025.
+[11] Martin Heusel, Hubert Ramsauer, Thomas Unterthiner, Bernhard
+Nessler, and Sepp Hochreiter. Gans trained by a two time-scale
+update rule converge to a local nash equilibrium. Advances in
+neural information processing systems, 30, 2017.
+[12] Junchao Huang, Guian Fang, Shengju Qian, Xianghao Kong,
+Zhuoran Zhao, Wei Huang, Yihua Du, Zixin Zhang, Justin
+Cui, Yuchao Gu, et al.
+Solarwm: Open data and scalable
+training for long-horizon video world models. arXiv preprint
+arXiv:2609.02886, 2026.
+[13] Physical Intelligence, Kevin Black, Noah Brown, James
+Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, et al. π0.5: A vision-
+language-action model with open-world generalization. arXiv
+preprint arXiv:2504.16054, 2025.
+[14] Yuxin Jiang, Shengcong Chen, Siyuan Huang, Liliang Chen,
+Pengfei Zhou, Yue Liao, Xindong He, Chiming Liu, Hongsheng
+Li, Maoqing Yao, et al. Enerverse-ac: Envisioning embodied envi-
+ronments with action condition. arXiv preprint arXiv:2505.09723,
+2025.
+[15] Zhennan Jiang, Shangqing Zhou, Yutong Jiang, Zefang Huang,
+Mingjie Wei, Yuhui Chen, Tianxing Zhou, Zhen Guo, Hao Lin,
+Quanlu Zhang, et al.
+Wovr: World models as reliable sim-
+ulators for post-training vla policies with rl.
+arXiv preprint
+arXiv:2602.13977, 2026.
+[16] Michael Kelly, Chelsea Sidrane, Katherine Driggs-Campbell,
+and Mykel J Kochenderfer. Hg-dagger: Interactive imitation
+learning with human experts. In 2019 International Conference
+on Robotics and Automation (ICRA), pages 8077–8083. IEEE,
+2019.
+[17] Moo Jin Kim, Chelsea Finn, and Percy Liang. Fine-tuning vision-
+language-action models: Optimizing speed and success. arXiv
+preprint arXiv:2502.19645, 2025.
+[18] Yue Liao, Pengfei Zhou, Siyuan Huang, Donglin Yang, Sheng-
+cong Chen, Yuxin Jiang, Yue Hu, Si Liu, Jianlan Luo, Liliang
+Chen, et al. Genie envisioner: A unified world foundation plat-
+form for robotic manipulation. In International Conference on
+Learning Representations, pages 88446–88463, 2026.
+[19] Yaron Lipman, Ricky TQ Chen, Heli Ben-Hamu, Maximilian
+Nickel, and Matt Le. Flow matching for generative modeling.
+arXiv preprint arXiv:2210.02747, 2022.
+[20] Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke
+Zhu, and Peter Stone. Libero: Benchmarking knowledge transfer
+for lifelong robot learning. Advances in Neural Information
+Processing Systems, 36:44776–44791, 2023.
+[21] MiniMax. MiniMax H3: An open model breaking the boundaries
+between tasks and modalities, 2026.
+URL https://www.
+minimax.io/blog/minimax-h3.
+[22] NVIDIA. Cosmos-predict2: World simulation model for physical
+ai, 2025.
+[23] NVIDIA, Arslan Ali, Junjie Bai, Maciej Bala, Yogesh Balaji,
+Aaron Blakeman, Tiffany Cai, Jiaxin Cao, Tianshi Cao, Eliza-
+beth Cha, Yu-Wei Chao, Prithvijit Chattopadhyay, Mike Chen,
+Yongxin Chen, Yu Chen, Shuai Cheng, Yin Cui, Jenna Diamond,
+Yifan Ding, Jiaojiao Fan, Linxi Fan, Liang Feng, Francesco Fer-
+roni, Sanja Fidler, Xiao Fu, Ruiyuan Gao, Yunhao Ge, Jinwei Gu,
+Aryaman Gupta, Siddharth Gururani, Imad El Hanafi, Ali Hassani,
+Zekun Hao, Jacob Huffman, Joel Jang, Pooya Jannaty, Jan Kautz,
+Grace Lam, Xuan Li, Zhaoshuo Li, Maosheng Liao, Chen-Hsuan
+Lin, Tsung-Yi Lin, Yen-Chen Lin, Huan Ling, Ming-Yu Liu,
+Xian Liu, Yifan Lu, Alice Luo, Qianli Ma, Hanzi Mao, Kaichun
+Mo, Seungjun Nah, Yashraj Narang, Abhijeet Panaskar, Lindsey
+Pavao, Trung Pham, Morteza Ramezanali, Fitsum Reda, Scott
+Reed, Xuanchi Ren, Haonan Shao, Yue Shen, Stella Shi, Shuran
+Song, Bartosz Stefaniak, Shangkun Sun, Shitao Tang, Sameena
+Tasmeen, Lyne Tchapmi, Wei-Cheng Tseng, Jibin Varghese, An-
+drew Z. Wang, Hao Wang, Haoxiang Wang, Heng Wang, Ting-
+Chun Wang, Fangyin Wei, Jiashu Xu, Dinghao Yang, Xiaodong
+Yang, Haotian Ye, Seonghyeon Ye, Xiaohui Zeng, Jing Zhang,
+Qinsheng Zhang, Kaiwen Zheng, Andrew Zhu, and Yuke Zhu.
+World simulation with video foundation models for physical ai.
+arXiv preprint arXiv:2511.00062, 2025.
+[24] St´ephane Ross, Geoffrey Gordon, and Drew Bagnell. A reduc-
+tion of imitation learning and structured prediction to no-regret
+online learning. In Proceedings of the fourteenth international
+conference on artificial intelligence and statistics, pages 627–635.
+JMLR Workshop and Conference Proceedings, 2011.
+[25] Yu Shang, Zhuohang Li, Yiding Ma, Weikang Su, Xin Jin, Ziyou
+Wang, Lei Jin, Xin Zhang, Yinzhou Tang, Haisheng Su, et al.
+9
+
+
+[PDF page 10]
+Worldarena: A unified benchmark for evaluating perception and
+functional utility of embodied world models. AI Open, 7:208–226,
+2026.
+[26] Yu Shang, Yinzhou Tang, Yiding Ma, Zhuohang Li, Lei Jin,
+Weikang Su, Xin Jin, Zhaolu Wang, Ziyou Wang, Xin Zhang,
+et al. Worldarena 2.0: Extending embodied world model bench-
+marking on modality, functionality and platform. arXiv preprint
+arXiv:2605.17912, 2026.
+[27] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song,
+Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li, Yang Wu,
+et al. Deepseekmath: Pushing the limits of mathematical reason-
+ing in open language models. arXiv preprint arXiv:2402.03300,
+2024.
+[28] Ansh Kumar Sharma, Yixiang Sun, Ninghao Lu, Yunzhe Zhang,
+Jiarao Liu, and Sherry Yang. World-gymnast: Training robots
+with reinforcement learning in a world model. arXiv preprint
+arXiv:2602.02454, 2026.
+[29] BWM Team et al. Bwm: A low-cost high-fidelity world simulator
+for robot learning. arXiv preprint arXiv:2607.29302, 2026.
+[30] Robbyant Team, Zelin Gao, Qiuyu Wang, Yanhong Zeng, Jiapeng
+Zhu, Ka Leong Cheng, Yixuan Li, Hanlin Wang, Yinghao Xu,
+Shuailei Ma, et al. Advancing open-source world models. arXiv
+preprint arXiv:2601.20540, 2026.
+[31] TriWorldBench. TriWorldBench: A benchmark evaluating triple-
+view embodied world models.
+https://github.com/
+TriWorldBench/TriWorldBench, 2026. GitHub repos-
+itory.
+[32] TriWorldBench Team.
+TriWorldBench official leaderboard.
+https://www.triworldbench.com/, 2026. Accessed
+November 2026.
+[33] Thomas Unterthiner, Sjoerd Van Steenkiste, Karol Kurach,
+Raphael Marinier, Marcin Michalski, and Sylvain Gelly. Towards
+accurate generative models of video: A new metric & challenges.
+arXiv preprint arXiv:1812.01717, 2018.
+[34] Team Wan, Ang Wang, Baole Ai, Bin Wen, Chaojie Mao, Chen-
+Wei Xie, Di Chen, Feiwu Yu, Haiming Zhao, Jianxiao Yang, et al.
+Wan: Open and advanced large-scale video generative models.
+arXiv preprint arXiv:2503.20314, 2025.
+[35] Yixuan Wang, Rhythm Syed, Fangyu Wu, Mengchao Zhang,
+Aykut Onol, Jose Barreiros, Hooshang Nayyeri, Tony Dear, Huan
+Zhang, and Yunzhu Li. Interactive world simulator for robot
+policy training and evaluation. arXiv preprint arXiv:2603.08546,
+2026.
+[36] Philipp Wu, Alejandro Escontrela, Danijar Hafner, Pieter Abbeel,
+and Ken Goldberg. Daydreamer: World models for physical
+robot learning. In Conference on robot learning, pages 2226–
+2240. PMLR, 2023.
+[37] Enze Xie, Junsong Chen, Junyu Chen, Han Cai, Haotian Tang,
+Yujun Lin, Zhekai Zhang, Muyang Li, Ligeng Zhu, Yao Lu,
+et al. Sana: Efficient high-resolution image synthesis with linear
+diffusion transformers. arXiv preprint arXiv:2410.10629, 2024.
+[38] Ziming Xu, Shuang Liang, Ruobing Han, Ziqiao Xi, Mingxing
+Rao, Kun Zhou, Zijun Zhang, Yuchen Yan, Yufan Wei, Junbo
+Huang, Yifei Shao, Fang Nan, and Biwei Huang. Causalwm:
+Causal chain-of-thought reasoning for embodied world model,
+2026.
+[39] Tianwei Yin, Micha¨el Gharbi, Taesung Park, Richard Zhang,
+Eli Shechtman, Fredo Durand, and William T Freeman. Im-
+proved distribution matching distillation for fast image synthesis.
+Advances in neural information processing systems, 37:47455–
+47487, 2024.
+[40] Tianwei Yin, Micha¨el Gharbi, Richard Zhang, Eli Shechtman,
+Fredo Durand, William T Freeman, and Taesung Park. One-
+step diffusion with distribution matching distillation. In 2024
+IEEE/CVF Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), pages 6613–6623. IEEE, 2024.
+[41] Cheng Zhang, Boying Li, Meng Wei, Yan-Pei Cao, Camilo Gam-
+bardella, Dinh Phung, and Jianfei Cai. Unified camera positional
+encoding for controlled video generation. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recogni-
+tion, pages 38027–38037, 2026.
+[42] Richard Zhang, Phillip Isola, Alexei A Efros, Eli Shechtman, and
+Oliver Wang. The unreasonable effectiveness of deep features as
+a perceptual metric. In 2018 IEEE/CVF conference on computer
+vision and pattern recognition, pages 586–595. IEEE, 2018.
+[43] Haoyu Zhen, Qiao Sun, Hongxin Zhang, Junyan Li, Siyuan Zhou,
+Yilun Du, and Chuang Gan. Tesseract: learning 4d embodied
+world models. arXiv preprint arXiv:2504.20995, 2025.
+[44] Zangwei Zheng, Xiangyu Peng, Tianji Yang, Chenhui Shen,
+Shenggui Li, Hongxin Liu, Yukun Zhou, Tianyi Li, and Yang
+You. Open-sora: Democratizing efficient video production for all.
+arXiv preprint arXiv:2412.20404, 2024.
+[45] Lijun Zhou, Hongcheng Luo, Zhenxin Zhu, Cheng Chi, Mingfei
+Tu, Kaixin Xiong, Lei Gong, Zhanqian Wu, Zehan Zhang,
+Fangzhen Li, et al. Xiaomi auto world model: A joint world
+model integrating reconstruction and generation for autonomous
+driving. arXiv preprint arXiv:2605.18137, 2026.
+[46] Shangqing Zhou, Zhennan Jiang, Ning Ma, Xin Fu, Yupeng
+Zheng, Shuai Tian, Huangrui Li, Jiahao Liu, Chao Yu, Zhongpu
+Xia, et al. Wovr+: World model as reliable simulator for versatile
+vla policy optimization with rl. arXiv preprint arXiv:2610.17922,
+2026.
+[47] Yi Zhou, Connelly Barnes, Jingwan Lu, Jimei Yang, and Hao Li.
+On the continuity of rotation representations in neural networks.
+In 2019 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 5738–5746. IEEE, 2019.
+[48] Fangqi Zhu, Zhengyang Yan, Zicong Hong, Quanxin Shou, Xiao
+Ma, and Song Guo. Wmpo: World model-based policy opti-
+mization for vision-language-action models. In International
+Conference on Learning Representations, pages 62486–62502,
+2026.
+[49] Haoyi Zhu, Haozhe Liu, Yuyang Zhao, Tian Ye, Junsong Chen,
+Jincheng Yu, Tong He, Song Han, and Enze Xie. Sana-wm: Effi-
+cient minute-scale world modeling with hybrid linear diffusion
+transformer. arXiv preprint arXiv:2605.15178, 2026.
+10
+
+
+[PDF page 11]
+Appendix
+A. Inference Speed and Generation Quality
+A.1. Throughput and Video Quality
+Model / backbone
+Resolution
+FPS ↑
+TWB
+Tri-view
+consist.
+Task
+align.
+Physical /
+3D coher.
+Motion
+quality
+Temporal
+consist.
+Visual
+quality
+Trajectory
+accuracy
+MiniMax H3 33B
+Single-stream DiT
+480 × 960
+0.3
+63.40
+79.63
+79.27
+53.43
+44.04
+63.31
+30.07
+52.54
+Wan2.2-TI2V-5B
+Dense softmax DiT
+480 × 960
+1.5
+62.82
+80.35
+78.75
+52.32
+42.90
+62.75
+26.79
+45.36
+Wan2.2-TI2V-5B
+Dense softmax DiT
+736 × 1280
+0.7
+65.00
+80.77
+82.15
+57.97
+44.68
+62.94
+32.54
+48.98
+Sana Video 2.0 5B
+Hybrid linear/softmax DiT
+736 × 1280
+2.4
+65.00
+81.98
+82.17
+57.72
+43.48
+62.35
+31.85
+47.42
+Sana DMD (4 steps)
+Hybrid linear/softmax DiT
+736 × 1280
+18.3
+63.63
+80.87
+78.44
+55.90
+41.85
+63.19
+30.75
+46.01
+Table S1. Backbone throughput and TriWorldBench scores. TriWorldBench [31] results use 100 validation episodes. TWB averages 19
+scores on a 0–100 scale. FPS counts newly generated frames per second under each reported setting. Bold marks the best value for each
+metric.
+TriWorldBench quality and throughput. At 736 × 1280,
+the 30-step Sana and Wan variants both score 65.00 TWB,
+with the throughput of 2.4 and 0.7 FPS, respectively (Ta-
+ble S1). Four-step Sana DMD reaches 18.3 FPS, 7.6× the
+throughput of the 30-step Sana variant, with a 1.37-point
+drop in TWB.
+A.2. Backbone Architectures
+We adapt Sana Video 2.0 5B [1], Wan2.2-TI2V-5B [34], and
+MiniMax H3 33B [21]. Each variant encodes the head and
+two wrist views as one picture-in-picture video. The robot
+action positional embedding (RPE) encodes wrist poses in
+parallel with self-attention, and a residual adds multiview
+Pl¨ucker features after attention. VAE strides are ordered as
+time, height, and width. Figure S1 shows how the branches
+enter each backbone.
+Scene-layout text. When provided during training or infer-
+ence, the text describes the objects in the scene and their
+spatial arrangement. For the text-conditioned Sana setting,
+we drop this description with probability 0.5 during training
+so it can be omitted at inference.
+Training Details. The reference AdamW recipe for joint
+fine-tuning uses a global batch size of 512 for Sana, Wan,
+and H3. It uses two parameter groups with learning rates
+of 10−5 for the backbone and 10−4 for the action-control
+modules.
+Sana Video 2.0 5B. The 32-block DiT has width 2,560. It
+repeats three gated linear-attention blocks followed by one
+softmax block and uses Block Attention Residuals across
+groups of 8 blocks. The LTX 2.3 VAE uses a stride of 8 ×
+32 × 32, and the DiT attends to Gemma-2 text embeddings.
+The robot-state token joins that context. Pl¨ucker and gripper
+residuals enter before cross-attention.
+Wan2.2-TI2V-5B. The dense DiT has 30 blocks of width
+3,072, with full softmax self-attention and UMT5-XXL text
+cross-attention. The Wan2.2 VAE uses a stride of 4×16×16,
+followed by 1 × 2 × 2 latent patches. The ray-based branch
+shares the backbone’s attention output projection, and the
+Pl¨ucker and gripper residuals feed the video tokens before
+cross-attention.
+MiniMax H3 33B. The video-only variant uses a 24-channel
+H3 video VAE and a 50-block DiT of width 5,376. A two-
+block refiner processes the Qwen3-VL conditioning features,
+which are prepended to the video tokens for joint softmax
+attention. Wrist-pose attention and the Pl¨ucker residual up-
+date the video tokens. Gripper and state features are added
+to the video input embeddings. The evaluated variant uses
+rank-384 LoRA on attention and feed-forward projections.
+Action-control parameters. In Eq. (10), L counts DiT
+blocks, D is the token width, and r is the ratio of token
+width to RPE width. All three backbones use r = 2. Sana,
+Wan, and H3 use (L, D) = (32, 2560), (30, 3072), and
+(50, 5376), respectively. Their action-control modules con-
+tain approximately 0.85B, 1.16B, and 2.97B parameters.
+B. Physical-Robot Evaluation and Rollouts
+B.1. Tasks and Policy Post-Training
+We use approximately 40 hours of demonstrations per task
+for policy SFT. Human DAgger uses 4.5 hours of demonstra-
+tions and takeovers. LinearEWM DAgger retains 4.5 hours
+of rollouts. Generating this video at 30 Hz takes approxi-
+mately 3.4 H20 GPU-hours. LinearEWM DAgger+ adds 6
+hours of VLM-screened rollouts (Sec. B.3).
+11
+
+
+[PDF page 12]
+Sana Video 2.0 5B
+LTX 2.3 VAE video tokens
+Gated linear or
+softmax attention
+Wrist-pose
+RPE
++
+Pl¨ucker + gripper residuals
+Text/state cross-attention →FFN
+Wan2.2-TI2V-5B
+Wan2.2 VAE video tokens
+Full softmax
+self-attention
+Wrist-pose
+RPE
++
+Pl¨ucker + gripper residuals
+Text/state cross-attention →FFN
+MiniMax H3 33B
+H3 VAE video tokens with
+refined Qwen3-VL context
+Joint video/context
+softmax attention
+Video-only
+RPE
++
+Video-only Pl¨ucker residual
+Shared FFN
+Figure S1. Denoiser blocks for Sana, Wan, and MiniMax H3. RPE runs in parallel with self-attention.
+Frame 1
+Frame 2
+Frame 3
+Frame 4
+Physical robot
+Same Episode start
+Ctrl-World
+Same Episode start
+Blurred gripper
+Lower sheet missing
+Deformed sheet
+Cosmos-Predict 2.5
+Same Episode start
+Lower sheet missing
+Gripper misses sheet
+CrossAttn + AdaLN
+(WoVR)
+Same Episode start
+Lower sheet missing
+Sheet outside slot
+LinearEWM
+Same Episode start
+Grasping pushed-out paper
+Loading with both hands
+Paper loaded
+Figure S2. Refill printer rollout comparison. Selected video frames from rollouts of the SFT π0.5 policy on the physical robot and in
+Ctrl-World [9], Cosmos-Predict 2.5 [23], WoVR [15], and LinearEWM. All rollouts start from the same observation frame. Yellow borders
+and red boxes mark visible errors.
+Simulator rollouts start from photographs of the task
+scene. DAgger+ edits the backgrounds, objects, and lighting
+before rollout. Each generated observation is paired with the
+logged action chunk that produced the next observation.
+Training examples and sampling. Each example pairs the
+head and wrist views, task prompt, and state with a chunk
+of 30 actions. The policy starts from the measured robot
+state and uses the previous chunk’s final action as the state
+input for the subsequent query. We sample SFT and DAgger
+chunks in a 1:1 ratio at an actor learning rate of 10−5.
+B.2. Task-Progress Evaluation
+An episode receives equal credit for each completed mile-
+stone (Table S2). For k completed milestones out of M,
+progress is
+Progress = k
+M ,
+0 ≤k ≤M.
+(S1)
+Binary success requires completing the full task. We average
+each metric over physical trials within each task. Normaliz-
+ing by M puts tasks with different numbers of milestones on
+the same scale.
+12
+
+
+[PDF page 13]
+Task
+Stage
+Milestone
+Pack phone
+I
+Grasp the phone
+II
+Place and adjust the phone
+III
+Grasp the instruction leaflet
+IV
+Insert and adjust the leaflet
+V
+Grasp the lid
+VI
+Fit and adjust the lid
+Pack box
+I
+Pick and place the objects
+II
+Lift and fold down the lid
+III
+Close the lid
+Refill printer
+I
+Push the paper forward
+II
+Grasp the pushed-out paper
+III
+Transport the grasped paper
+IV
+Transfer it to the left hand
+V
+Load the printer using both hands
+Table S2. Physical-robot progress milestones.
+Task
+Policy
+Physical (%)
+LinearEWM (%)
+Pack box
+SFT
+10.0 (2/20)
+10.0 (2/20)
+Policy 1
+60.0 (12/20)
+55.0 (11/20)
+Policy 2
+60.0 (12/20)
+50.0 (10/20)
+Pack phone
+SFT
+10.0 (2/20)
+10.0 (2/20)
+Policy 1
+35.0 (7/20)
+35.0 (7/20)
+Policy 2
+35.0 (7/20)
+40.0 (8/20)
+Table S3. Human-judged success on paired rollout videos. Reviewers
+judge task completion from physical-robot recordings (Physical) and
+rollout videos generated by LinearEWM. Parentheses give the number
+judged successful out of the number reviewed.
+B.3. VLM Screening
+We use Qwen3.5-397B-A17B in our VLM-based rollout
+screening pipeline and compare its decisions with human
+judgments on 300 validation replays. Among the rollouts the
+VLM screen marks as successful, 93.94% are also marked
+successful by human reviewers. The screen selects DAgger+
+training rollouts. Final policy performance is measured on
+separate physical trials scored with the task rubric.
+B.4. Paired Policy Evaluation
+We compare the same π0.5 checkpoints on matched episodes
+in both settings (Table S3). Policies 1 and 2 share the task-
+specific SFT initialization and use a global batch size of
+2,048. We evaluate both at step 6,000. Policy 1 uses human-
+approved rollouts. Policy 2 adds VLM-screened rollouts
+(Sec. B.3). Across the six task–policy settings, physical
+and simulated success rates have a Pearson correlation of
+r = 0.979. The largest difference is 10 percentage points.
+Both post-trained policies exceed the SFT baseline on both
+tasks in physical and simulated rollouts.
+B.5. Selected Rollout Comparisons
+Refill printer case study. In Figure S2, all rollouts start
+from the same observation. Ctrl-World [9] blurs the gripper
+in Frame 2. In Frame 3, Ctrl-World, Cosmos-Predict 2.5
+and WoVR lose part of the sheet. In Frame 4, Ctrl-World
+still deforms the sheet, Cosmos-Predict 2.5 misses it, and
+WoVR leaves it outside the slot. LinearEWM preserves the
+sheet during loading and seats it in the slot, with gripper
+placement close to the physical recording.
+Figures S3–S5 show four paired physical and Lin-
+earEWM rollouts per task. From the same initial obser-
+vation, LinearEWM generates head and wrist videos that
+closely match the manipulation stages visible in the physical
+recordings (Table S2). These generated views provide the
+reliable observations for closed-loop π0.5 rollouts. For a
+more detailed comparison, the supplementary video shows
+LinearEWM rollouts alongside physical recordings with
+matched initial frames for all three tasks.
+13
+
+
+[PDF page 14]
+Frame 1
+Frame 2
+Frame 3
+Frame 4
+Physical robot
+Episode 1
+Aligning paper for handoff
+Loading with both hands
+Paper loaded · SUCCEEDED
+LinearEWM
+Episode 1
+Aligning paper for handoff
+Loading with both hands
+Paper loaded · SUCCEEDED
+Physical robot
+Episode 2
+Grasping pushed-out paper
+Loading with both hands
+Paper loaded · SUCCEEDED
+LinearEWM
+Episode 2
+Grasping pushed-out paper
+Loading with both hands
+Paper loaded · SUCCEEDED
+Physical robot
+Episode 3
+Grasping pushed-out paper
+Aligning paper for handoff
+Paper loaded · SUCCEEDED
+LinearEWM
+Episode 3
+Grasping pushed-out paper
+Aligning paper for handoff
+Paper loaded · SUCCEEDED
+Physical robot
+Episode 4
+Pushing the paper forward
+Paper still at the side
+Paper still at the side · FAILED
+LinearEWM
+Episode 4
+Pushing the paper forward
+Paper still at the side
+Paper still at the side · FAILED
+Figure S3. Refill printer. Selected frames from paired physical-robot and LinearEWM rollouts with a shared start frame. Both rollouts are
+judged successful in the top three pairs and failed in the bottom pair.
+14
+
+
+[PDF page 15]
+Frame 1
+Frame 2
+Frame 3
+Frame 4
+Physical robot
+Episode 1
+Folding down lid
+Adjusting lid
+Lid closed · SUCCEEDED
+LinearEWM
+Episode 1
+Folding down lid
+Adjusting lid
+Lid closed · SUCCEEDED
+Physical robot
+Episode 2
+Folding down lid
+Adjusting lid
+Lid closed · SUCCEEDED
+LinearEWM
+Episode 2
+Folding down lid
+Adjusting lid
+Lid closed · SUCCEEDED
+Physical robot
+Episode 3
+Placing object in box
+Folding down lid
+Retry adjusting lid · FAILED
+LinearEWM
+Episode 3
+Placing object in box
+Folding down lid
+Retry adjusting lid · FAILED
+Physical robot
+Episode 4
+Folding down lid
+Adjusting lid
+Retry adjusting lid · FAILED
+LinearEWM
+Episode 4
+Folding down lid
+Adjusting lid
+Retry adjusting lid · FAILED
+Figure S4. Pack box. Selected frames from paired physical-robot and LinearEWM rollouts with a shared start frame. Both rollouts are
+judged successful in the top two pairs and failed in the bottom two pairs.
+15
+
+
+[PDF page 16]
+Frame 1
+Frame 2
+Frame 3
+Frame 4
+Physical robot
+Grasping leaflet
+Grasping lid
+Fitting and adjusting lid
+Lid fitted · SUCCEEDED
+LinearEWM
+Grasping leaflet
+Grasping lid
+Fitting and adjusting lid
+Lid fitted · SUCCEEDED
+Physical robot
+Adjusting lid
+Grasping lid
+Fitting and adjusting lid
+Lid fitted · SUCCEEDED
+LinearEWM
+Adjusting lid
+Grasping lid
+Fitting and adjusting lid
+Lid fitted · SUCCEEDED
+Physical robot
+Grasping leaflet
+Inserting leaflet
+Fitting and adjusting lid
+Lid fitted · SUCCEEDED
+LinearEWM
+Grasping leaflet
+Inserting leaflet
+Fitting and adjusting lid
+Lid fitted · SUCCEEDED
+Physical robot
+Adjusting phone
+Reaching for leaflet
+Grasping leaflet
+Retry grasping the leaflet · FAILED
+LinearEWM
+Adjusting phone
+Reaching for leaflet
+Grasping leaflet
+Retry grasping the leaflet · FAILED
+Figure S5. Pack phone. Selected frames from paired physical-robot and LinearEWM rollouts with a shared start frame. Both rollouts are
+judged successful in the top three pairs and failed in the bottom pair.
+16
+
+
+[PDF page 17]
+C. Derivation and Properties of Unified Robot
+Action Encoding
+We derive the ray transforms and temporal packing in Eqs. (4)–(7)
+and give their per-token computational cost.
+C.1. Coordinates and Action-Conditioned Rays
+Write ATB ∈SE(3) for the transform from frame B to frame A.
+Let B be the robot base and Ev
+τ the end-effector frame of arm
+v ∈{l, r} at packed position jτ = max Sτ. The action av
+τ is the
+arm’s seven-component EE14 entry at jτ. As in Eq. (4), T maps
+its position and orientation to BTEvτ , and
+∆Av
+τ = (BTEv
+0 )−1BTEvτ = Ev
+0TEvτ .
+(S2)
+The gripper command is handled separately. The main model uses
+Cv
+τ = Ev
+τ for the wrist pose. With a fixed hand–eye calibration,
+the wrist pose generalizes to
+Ev
+0TCv
+τ = ∆Av
+τ
+EvTCv =
+Rv
+τ
+cv
+τ
+0⊤
+1
+
+,
+(S3)
+where EvTCv = I for the main model.
+For each PIP token n, unproject its grid location to a unit bearing
+¯dv
+n in wrist v. Its origin and direction in Ev
+0 are cv
+τ and z = Rv
+τ ¯dv
+n.
+Let uv
+τ be the wrist’s y axis in Ev
+0. The ray frame has rotation
+x =
+uv
+τ × z
+∥uvτ × z∥2 ,
+y = z × x,
+Qv
+τ,n = [x, y, z].
+(S4)
+A forward-facing pinhole bearing has positive camera z component,
+so z and uv
+τ are not parallel. The axes are orthonormal with x×y =
+z, hence Qv
+τ,n ∈SO(3). Inverting the pose of this ray frame in Ev
+0
+gives the anchor-to-ray operator used in Eq. (5),
+P v
+τ,n =
+Qv
+τ,n
+cv
+τ
+0⊤
+1
+−1
+.
+(S5)
+C.2. RPE: Relative Geometry Inside Attention
+For a head assigned to arm v, flatten (τ, n) to a single token index
+and write Pn = P v
+τ,n with τ implicit. At head width dh, the
+dg = dh/2 geometric channels are grouped in fours. As in Eq. (5),
+Gn = Idg/4 ⊗Pn and Dn = Gn ⊕R−1
+n , where Rn is the
+orthogonal RoPE rotation on the remaining channels. Substituting
+Eq. (5) into dense scaled dot-product attention gives
+ℓij = ˜q⊤
+i ˜kj = q⊤
+i DiD−1
+j kj,
+(S6)
+αij = softmaxj(ℓij/
+p
+dh),
+(S7)
+hi = Di
+X
+j
+αijD−1
+j vj
+=
+X
+j
+αijDiD−1
+j vj.
+(S8)
+The geometric block of DiD−1
+j
+repeats PiP −1
+j
+, which maps the
+key’s ray frame to the query’s. The RoPE block is R⊤
+i Rj.
+Invariance under a common coordinate change. If the robot-base
+coordinates change by U ∈SE(3), both poses in Eq. (S2) gain the
+same left factor, which cancels because (UA)−1(UB) = A−1B.
+If the anchor coordinates within one head change by U, each ray
+operator is re-expressed as P ′
+n = PnU −1. Thus
+P ′
+i(P ′
+j)−1 = PiU −1(PjU −1)−1 = PiP −1
+j
+.
+(S9)
+The cancellation holds for every geometric channel group. At fixed
+projected features and token positions, both the logits and the RPE
+output are invariant to this common change.
+Dual-arm routing. The disjoint left and right head groups use their
+assigned wrist operator for every PIP token, including tokens in the
+other views. Both groups attend over the full token sequence in one
+batched call. Their outputs are concatenated before projection.
+C.3. Multiview Pl¨ucker Ray Fields
+For view q ∈{h, l, r}, the reference frame is Fh = Ch
+0 for the
+head and Fv = Ev
+0 for wrist v. Write (Rq
+j, cq
+j) for the pose of its
+camera at frame j in Fq. The head uses its calibrated pose track,
+and the wrists use Eq. (S3) with the action at each frame.
+Let Aq be the affine map that places view q on its PIP tile. For
+a homogeneous PIP pixel eu in that tile, map to native coordinates
+uq = A−1
+q eu with last coordinate one. Using the view’s pinhole
+calibration Kq, the bearing and the Pl¨ucker field in Fq are
+dq
+j = Rq
+j
+K−1
+q uq
+∥K−1
+q uq∥2
+,
+∥dq
+j∥2 = 1,
+ρq
+j = [ dq
+j, cq
+j × dq
+j ] ∈R6.
+(S10)
+This is Eq. (6) evaluated for each view and frame. The implementa-
+tion computes fields on the view grids and resizes them separately
+before PIP tiling. The properties below concern the rays before this
+resampling.
+Line invariance and reconstruction. For an oriented line with
+m = c × d, (c + λd) × d = m for every λ ∈R, and d⊤m = 0.
+Conversely, the vector triple-product identity gives c⊥= d×m =
+c −d(d⊤c) for unit d. Thus the line is c⊥+ λd. Unit length fixes
+the scale magnitude and the forward bearing fixes orientation.
+Rigid-transform equivariance. For x′ = Rx + t with R ∈
+SO(3), rotation preserves cross products. Hence
+d′ = Rd,
+m′ = Rm + t × (Rd).
+(S11)
+Inter-view extrinsics use this rule to express rays in a common
+reference for comparison. A small left-acting pose perturbation
+(δt, δθ) gives, to first order,
+δd = δθ × d,
+δm = δθ × m + δt × d.
+(S12)
+Direction channels expose angular motion, while moment channels
+also respond to translation transverse to the ray.
+Cross-view incidence. For two lines in a common frame, the scalar
+triple product gives
+γij = d⊤
+i mj + d⊤
+j mi
+= (ci −cj)⊤(di × dj).
+(S13)
+For nonparallel directions, the displacement component along the
+common normal gives the line distance |γij|/∥di × dj∥2, which
+vanishes exactly at intersection. The intersection lies on both for-
+ward imaging rays when both depths are positive. For parallel
+directions, γij = 0 regardless of distance, and the line distance is
+∥(ci −cj) × di∥2.
+17
+
+
+[PDF page 18]
+Temporal packing. Let b be the VAE temporal stride and Hz, Wz
+the latent grid dimensions. The six-channel PIP map at frame j
+is ρj. As in Eq. (7), Jτ takes the packed positions in Sτ in order
+for τ > 0. For τ = 0, it takes the anchor and up to b −1 earliest
+history positions. Each short list repeats its last position to reach b.
+Thus
+Φτ = Concatj∈Jτ ρj ∈RHz×Wz×6b.
+(S14)
+The shared 1×1×1 encoder mixes the 6b channels at each latent
+position.
+C.4. Why the Two Paths Are Complementary
+RPE uses the last pose of each slice to change token matching and
+value transport. Multiview Pl¨ucker packs the intervening per-frame
+rays into the corresponding PIP tiles. Two action sequences with
+the same last pose in a slice give the same RPE condition there
+but can give different packed ray fields. Both paths preserve the
+number of video tokens.
+C.5. Linear Complexity of Geometric Encoding
+Let N count video tokens, L count conditioned blocks, and S count
+denoising steps. Fix the channel widths, head and view counts, and
+VAE and patch strides. The number of raw ray samples per latent
+token is then bounded, so ray construction and packing take O(N)
+work and storage per input chunk. Repeating 4×4 transforms costs
+O(Ndg) per head. The ray encoder and geometric projections also
+act independently at each token, giving
+Tgeom(N) = O(SLN)
+(S15)
+for the denoising passes. This bound applies to the per-token geo-
+metric operations. Figure 3 also shows that the measured denoising
+latency of LinearEWM on the Sana Video 2.0 backbone grows
+approximately linearly over the tested range of 8–88 future frames.
+18

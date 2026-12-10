@@ -1,0 +1,2370 @@
+[PDF page 1]
+HiDi
+Long-Horizon World Model Pretraining in High-Dimensional Se-
+mantic Space
+Mirlan Karimov1,3, Boyang Zheng2, Julian Wiederer3, Marc Pollefeys1,4
+1ETH Zurich
+2New York University
+3Mercedes-Benz AG
+4Microsoft
+Driving world models typically operate in highly compressed latent spaces learned with a reconstruction
+objective, trading away semantic structure for compactness. The high-dimensional features of frozen foundation
+encoders carry strong semantics, and representation autoencoders have shown that they can be generated
+directly for images. However, they are widely believed to be unsuited to long-horizon autoregressive generation,
+as rollouts degrade rapidly. In this work, we challenge this belief. We introduce HiDi, the first world model
+to generate long-horizon driving video autoregressively in the uncompressed 768-dimensional feature space
+of a frozen DINOv2-B encoder, with a single flow matching transformer and no feature compression. High
+dimensionality does not preclude long-horizon generation: short-chunk rollouts deteriorate in both 768- and
+16-dimensional spaces. Predicting chunks of frames jointly lowers FVD at 16 s about eightfold over single-frame
+targets, and self-rollout fine-tuning reduces the remaining exposure bias. On four driving evaluation sets,
+HiDi is on par with the strongest prior model, Orbis 2, and surpasses it after self-rollout fine-tuning with a
+single predictor, 2.4× fewer parameters, about 40% less training data, and 2.1× faster generation. Its internal
+features retain the semantics of the encoder, reaching 61.6 mIoU on Cityscapes and 3.67 RMSE on KITTI
+depth, outperforming Orbis 2. Code and model weights will be released.
+Project page: https://mirlanium.com/hidi
+Context 0.5 s (GT)
++2 s
++4 s
++8 s
++16 s
+RGB
+HiDi · autoregressive rollout in 768-d feature space
+DINOv2-B features
+768-d · shown as 3-ch PCA
+768 × h × w
+t−4 … t0
+DINOv2-B encoder
+ViT decoder
+linear probe
+Seg. | Depth
+seg
+depth
+seg
+depth
+seg
+depth
+seg
+depth
+seg
+depth
+Mean FVD@16 s ↓ (log scale)
+1×
+10×
+25×
+Figure 1
+Left: Given five ground-truth context frames, HiDi predicts the future directly in uncompressed DINOv2-B
+feature space (middle; PCA only for visualization). From the same predicted features, the RAE (ViT) decoder renders
+RGB (top) and lightweight linear heads read out segmentation and depth from predicted latents (bottom; probe
+training in the appendix). Right: FVD at 16 s, averaged over BDD, nuPlan, nuPlan-turns and nuScenes, versus
+model size; bubble size is inference time relative to HiDi. HiDi is the smallest, fastest and best-scoring model. All
+baselines evaluated under an identical protocol.
+1
+Introduction
+Driving world models serve as simulators that generate realistic futures for testing driving policies, and as
+backbones whose representations support downstream perception and planning. Most progress so far has
+targeted the first. State-of-the-art models [14, 18, 27, 28, 49, 55] generate video in the latent space of an
+autoencoder trained for reconstruction, which carries little semantic structure, so high visual quality does not
+come with strong representations that downstream tasks rely on.
+This design follows from two widely held beliefs that features of semantic encoders cannot be decoded
+faithfully to pixels, and that diffusion models struggle in high-dimensional latent spaces. Together with the
+trade-off between reconstruction and generation in learned autoencoders [11, 51], the two assumptions have
+1
+arXiv:2612.04834v1  [cs.CV]  3 Dec 2026
+
+
+[PDF page 2]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+led to compact latents, with semantics added by aligning them to foundation features [51, 54]. In driving,
+Orbis 2 [26] follows the same logic: it compresses DINOv2 features to 16 dimensions for a high-level predictor
+that carries semantics and delegates pixel generation to a second predictor with its own tokenizer.
+Representation autoencoders [40, 59] recently challenged both beliefs for images, showing that frozen
+DINOv2 features can be decoded with high fidelity and modeled directly by diffusion transformers. Whether
+this carries over to long-horizon autoregressive video of dynamic, multi-agent scenes such as driving remains
+open. So far, research has shown that it does not, since models that generate video from foundation features
+compress them first [17, 19, 26, 48], and the one that keeps them uncompressed, RAE-NWM [56], predicts
+single frames at low resolution and frame rate. Orbis 2 reports that rollouts in the full space degrade quickly
+and attributes this to its dimensionality [26]; we observe the same failure on driving data with the single-frame
+target of RAE-NWM and with next-frame prediction.
+We show that this failure is not inherent to the feature space. We introduce HiDi, a flow matching
+transformer that autoregressively predicts chunks of frames in the uncompressed feature space of a frozen
+DINOv2-B encoder. To our knowledge, it is the first model to sustain long-horizon autoregressive generation
+in the full feature space of a foundation encoder: 16 s of 10 Hz driving video, on par with the strongest
+compressed-latent model. HiDi thereby extends representation autoencoders from images to long-horizon
+world modeling with no learned compression, no second predictor, and no encoder training. Since the encoder
+is frozen, there is no trade-off between reconstruction and generation to balance. The latent space keeps the
+semantics of DINOv2 and decodes with higher fidelity than the compact tokenizers of prior driving models.
+What made earlier attempts fail is not dimensionality but the number of autoregressive steps: every step feeds
+the model’s errors back as input, and in continuous spaces this compounding can grow exponentially [39].
+The same failure appears in a 16-dimensional latent, predicting chunks of frames jointly lowers FVD at 16 s
+about eightfold, and fine-tuning on the model’s own rollouts slows the remaining degradation. We study the
+unconditional pretraining stage, as in Orbis 2; action conditioning is left to future work.
+With pretraining alone, HiDi is on par with Orbis 2 in FVD on four driving evaluation sets, and with
+self-rollout fine-tuning, it improves on it at 16 s on all four. It does so with one predictor instead of two,
+2.4× fewer parameters, about 40% less training data, no encoder training, a decoder trained on a fifth of the
+tokenizer data, and 2.1× faster generation. At the same time, linear probes on its internal features reach 61.6
+mIoU on Cityscapes and 3.67 RMSE on KITTI depth, compared with 58.3 and 4.16 for Orbis 2, with the
+largest segmentation gains on rare object classes.
+Our contributions are:
+• We present HiDi, the first world model to generate long-horizon driving video autoregressively in
+uncompressed DINOv2-B space, extending representation autoencoders from images to world modeling
+with a single predictor.
+• We show that rollout degradation in this space is governed primarily by the number of autoregressive
+steps, not by dimensionality: it appears in a 16-dimensional latent as well. Chunked prediction reduces
+the number of steps, and self-rollout fine-tuning reduces exposure bias.
+• HiDi matches Orbis 2 after pretraining and surpasses it with self-rollout fine-tuning, while also probing
+better on Cityscapes and KITTI.
+2
+Related Work
+Driving world models.
+Generative world models for autonomous driving predict future observations
+conditioned on past frames and ego actions. Early works established the paradigm with autoregressive token
+prediction [18] and latent video diffusion [37, 47, 49], scaling to large and diverse driving data. Subsequent
+work has focused on long-horizon rollout. Vista [14] and Epona [55] extend generation autoregressively
+in VAE latent space, general-purpose foundation models [28, 30] support chunk-wise video extension, and
+Orbis [27] studies degradation over long horizons. Orbis 2 [26] moves prediction into DINOv2 feature space
+but learns a compact, 16-dimensional DINO-aligned latent for a high-level predictor, and generates pixels
+with a second predictor and tokenizer. They attribute stable long-horizon prediction to the compression. We
+revisit this conclusion and predict in the full, uncompressed DINOv2 space.
+Latent spaces for generation.
+Modern image and video generative models operate in the latent space of
+a pretrained autoencoder rather than in pixels. Early work trained autoregressive transformers on discrete
+2
+
+
+[PDF page 3]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+VQ tokens [12, 45]. Latent diffusion [35, 44] moved continuous diffusion into a compact VAE latent space, a
+recipe since scaled by diffusion transformers [32] and video models [4, 5, 42]. Because these autoencoders are
+trained only for reconstruction, their latents carry little semantic structure, and widening them improves
+reconstruction at the cost of generation [51]. This motivated work showing that semantic structure eases
+generative modeling. REPA [54] aligns intermediate diffusion features with a frozen DINOv2 encoder,
+accelerating convergence, and this has been extended to end-to-end VAE tuning [22] and video [58]. Others
+regularize the tokenizer latent toward foundation features [7, 37, 51]. RAE [59] takes this to its conclusion
+by dropping the learned encoder and diffusing directly in frozen DINOv2 features, thereby removing the
+trade-off between reconstruction and generation. HiDi brings this design to long-horizon world modeling.
+World models in semantic space.
+A parallel line of work predicts the future directly in the feature
+space of frozen foundation models. DINO-WM [60] and DINO-world [1] regress future DINOv2 patch
+features for planning and dense forecasting, but they are deterministic and do not generate pixel outputs.
+FlowWM [33] makes feature-space prediction stochastic via flow matching in DINOv3 space, evaluating short,
+fixed-horizon predictions through frozen perception heads. Models that generate video typically compress
+the features first: VideoRAE [48] and V-RAE [17] generate fixed-length clips in compressed representation
+latents, while Mira [19], CADRE [34], and the abstract predictor of Orbis 2 [26] roll out autoregressively in
+compressed DINO-aligned latents. Closest to our work, RAE-NWM [56] rolls out uncompressed DINOv2
+features autoregressively for robot navigation, predicting one frame at a time at a low resolution and frame
+rate. We show that its single-frame prediction target degrades rapidly in long-horizon driving rollouts, and
+that predicting chunks of frames resolves this (Sec. 4.4). To our knowledge, HiDi is the first to perform
+long-horizon autoregressive generation in full DINOv2 space for real-world driving.
+Exposure bias.
+Autoregressive models are trained on ground-truth context but condition on their own
+outputs at inference, so errors compound over the rollout [3]. In continuous-space imitation, this compounding
+can be exponential in the number of steps [39], and executing action chunks open-loop avoids it [57]. Video
+models reduce the mismatch by either corrupting the context during training [6], training on their own
+rollouts [20, 36, 55], or generating chunk by chunk [38, 52]. Meanwhile feature-space navigation world models
+predict one frame per step [2, 56]. We show that in both high- and low-dimensional feature spaces, rollout
+degradation is governed by the number of autoregressive steps set by the rollout stride, and that training on
+the model’s own predictions with ground-truth targets, as in DaD [46], further slows it.
+3
+Method
+3.1
+Formulation
+HiDi is an autoregressive world model that generates long-horizon rollouts in the uncompressed feature space
+of DINOv2-B. An overview of our approach is presented in Figure 2.
+Given the first K frames I1:K of a driving video, our goal is to predict the subsequent frames IK+1:K+L
+over a horizon L. Each frame is encoded by a frozen DINOv2-B encoder with registers [10, 31]. Following
+the multi-layer aggregation of RAEv2 [40], we combine several encoder layers rather than using the final
+one alone. We average the patch tokens of blocks 3, 6, 9, and 12, each passed through the encoder’s final
+LayerNorm without its affine parameters, giving zt ∈Rh×w×d with h = H/14, w = W/14, and d = 768.
+Averaging preserves the token dimension, and we use this space as the latent representation without further
+compression. We standardize each channel with normalization statistics computed on the training data. A
+separately trained decoder D maps generated latents back to pixels, ˆIt = D(ˆzt), and is used only to decode
+predicted latents.
+We model the conditional distribution of a chunk of C future feature frames given the K most recent ones,
+pθ(zt+1:t+C | ct) ,
+ct = zt−K+1:t.
+(1)
+C is the longest window over which the model receives supervision during pretraining.
+Autoregressive rollout.
+The model is trained to generate C frames at a time. To reach horizon L ≫C,
+we apply the model autoregressively with a rollout stride S ≤C: each step predicts C frames and commits
+the first S. Starting from the encoded ground-truth context ˆcK = z1:K, at step n we sample
+ˆztn+1:tn+C ∼pθ(· | ˆctn) ,
+tn = K + nS,
+(2)
+3
+
+
+[PDF page 4]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+frozen
+trained
+GT tokens
+predicted
+noise
+DINOv2-B 
+encoder
+avg
+DiT 
+flow matching
+RAE 
+decoder
+context = ground truth
+DiT
+ℒ
+context = own predictions
+DiT
+ℒ
+(a) Inference
+feature aggregation
+last K latents become context
+K context frames
+K × 14 × 24 × 768
+context ×K
+noisy chunk of 
+C frames
+next C latents
+decoded rollout
+(b) Training
+Stage 1 · Pretraining
+context + noisy chunk
+prediction
+target
+Stage 2 · Self-rollout fine-tuning
+context + noisy chunk
+prediction
+target
+own rollout (stop-grad)
+Figure 2
+Overview of HiDi. (a) A frozen DINOv2-B encoder maps K context frames to uncompressed h×w×768
+tokens (averaged intermediate layers; 14 × 24 at 196 × 336, 20 × 37 at 280 × 518). A Latent DiT jointly denoises C
+future frames with flow matching, rolling out autoregressively with its last K predictions as context; a frozen RAE
+decoder renders pixels. (b) Pretraining (Stage 1) uses ground-truth context; autoregressive inference uses model
+predictions. Self-rollout fine-tuning (Stage 2) trains partly on stop-gradient model rollouts, reducing exposure-bias.
+K=5, C=20.
+append its first S frames to the sequence and form the next context ˆctn+1 from the last K committed frames.
+This continues until tn ≥K + L. By default S = C, so all predicted frames are committed.
+Training and inference context.
+The two regimes are dependent on different inputs. During training,
+the context ct is always drawn from the data distribution ct ∼qdata. During rollout, once nS ≥K, the
+context ˆctn consists entirely of the model’s own predictions, ˆctn ∼q(n)
+θ
+, a distribution that depends on θ and
+on the rollout step n. Sec. 3.3 returns to this distinction.
+Pixel decoder.
+The decoder D is a ViT-XL trained following RAE [59], with L1, LPIPS, and adversarial
+losses and noise augmentation on its input features. We refer to the frozen encoder and this decoder together
+as the HiDi Tokenizer; its training is described in Sec. 4.1.
+3.2
+Flow Matching World Model
+Objective.
+We model pθ(zt+1:t+C | ct) with flow matching [24, 25]. Let x = zt+1:t+C denote the target
+chunk. We construct the interpolant xτ = (1 −τ) x + τ ϵ with ϵ ∼N(0, I) and a single τ ∈(0, 1] shared by
+all C frames, so the chunk is denoised jointly. The network fθ predicts the clean chunk [23], ˆx = fθ(xτ, τ, ct),
+which we convert to a velocity ˆv = (xτ −ˆx)/τ and train with
+LFM = Ex, ct, τ, ϵ
+
+
+ˆv −(ϵ −x)
+
+
+2
+2,
+(3)
+clamping τ ≥0.05 in the denominator.
+We sample τ from a logit-normal distribution and apply the
+dimension-dependent shift of [13], τ ←sτ/(1 + (s −1)τ), keeping s = 7 from the ImageNet configuration
+of [59].
+Architecture.
+fθ is a LightningDiT [51] transformer of pre-norm blocks with RMSNorm, QK-normalized
+attention, and SwiGLU MLPs. Context and target are processed as one token sequence: the C · hw noisy
+target tokens, the K · hw clean context tokens, and the flow time τ, embedded with Gaussian Fourier features
+into four tokens. The sequence also contains five learned tokens that act as registers [10]. All tokens attend to
+each other in every block, and conditioning on τ and ct happens entirely through attention, without AdaLN
+modulation. We use 3D axial RoPE [41] over (t, h, w), with context frames at temporal positions 0, . . . , K −1
+and target frames at K, . . . , K +C −1. A linear head maps only the target tokens back to Rd. Unlike [59], we
+use no separate wide head; the backbone width already exceeds the token dimension d, which is the condition
+4
+
+
+[PDF page 5]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+that head addresses. Full architecture is in the supplementary material.
+Chunked prediction.
+Within a chunk, all C frames are denoised jointly from the same context, so the
+model’s own predictions re-enter as input only after every S committed frames. A horizon of L frames thus
+takes ⌈L/S⌉autoregressive steps; with the default S = C, the model conditions on its own outputs C times
+less often than with single-frame prediction. This parallels action chunking in imitation learning, where
+executing predicted chunks without intermediate feedback prevents errors from compounding exponentially
+with the horizon, provided the open-loop dynamics are stable [57]. Chunking may also improve each step,
+since joint denoising learns consistency within a chunk directly. Sec. 4.4 separates the two effects by varying
+S at fixed C and finds that the reduction in autoregressive steps accounts for most of the gain.
+Sampling.
+At inference, each chunk is generated with 20 Euler steps without classifier-free guidance.
+3.3
+Self-Rollout Fine-tuning
+Chunking reduces how often the model conditions on its own predictions; self-rollout fine-tuning makes it more
+robust when it does. At inference, HiDi’s predicted frames become the context for subsequent chunks, while
+during pretraining it only sees ground-truth context. This is the exposure bias of autoregressive generation [3].
+Analogous to DAgger [36], and closest to Data as Demonstrator [46], which trains a multi-step predictor
+on its own predictions with ground-truth targets, self-rollout fine-tuning narrows this gap by training on
+generated context, which approximates the inference-time context, for a fraction of steps. From ground-truth
+context, we generate one chunk with a 4-step Euler solver without gradients, and its last K frames serve as
+context for predicting the ground-truth next chunk with the flow matching objective. Since the target is
+the ground truth continuation, the objective favors returning toward the data trajectory over extending the
+model’s own errors. We apply self-rollout as a separate finetuning stage after pretraining (Sec. 4.1), replacing
+the ground-truth context in half of the training steps; it thus covers one rollout step.
+4
+Experiments
+4.1
+Datasets and Training Details
+Pretraining data.
+We train on the publicly available part of the Orbis 2 training set [26]: 3,418 hours of
+driving video from BDD100K [53], OpenDV [49] and PhysicalAI-AV [29], about 40% less than Orbis 2 uses.
+All videos are sampled at 10 Hz, and a training clip starts every 5 frames, giving about 22.4M clips. The
+per-source hours are listed in the supplementary material.
+Model and pretraining.
+Our main model, HiDi, uses 28 transformer blocks of width 1152 with 16 heads
+(∼454M parameters). It operates on the 14×24 grid of DINOv2-B tokens at resolution 196×336, conditions
+on K=5 context frames (0.5 s), and predicts chunks of C=20 frames, and is rolled out with stride S=C. We
+train for one epoch (87.5K steps, batch size 256, ∼22.4M clips) with Muon [21] for matrix-shaped weights
+and AdamW for all others, using a warmup–stable–decay schedule with a peak learning rate of 4×10−4.
+Pretraining takes ∼1,500 Nvidia GH200 GPU-hours (23 h on 64 GPUs, 24% MFU). After pretraining at
+resolution 196×336, we fine-tune HiDi at resolution 280×518 (20×37 tokens) for 20K steps with a fresh
+optimizer and a warmup–stable–decay schedule. Full hyperparameters are in the supplementary material.
+Post-training.
+We then apply self-rollout fine-tuning to the high-resolution model for another 20K steps
+with the same fine-tuning protocol. With probability p=0.5, the ground-truth context is replaced by the
+model’s own prediction, generated with 4 sampling steps and without gradient (Sec. 3.3). To alleviate
+overfitting to the dominant modes of the training data, this stage also uses the nuPlan (79.1 h) and nuScenes
+(3.8 h) training splits.
+HiDi Tokenizer.
+We refer to our encoder–decoder pair as the HiDi Tokenizer. The encoder is the frozen
+DINOv2-B with registers [10, 31] with multi-layer aggregation as described in Sec. 3.1. The decoder is a
+ViT-XL (415M parameters) trained following RAE [59] with L1, LPIPS, and an adversarial loss with a DINO
+discriminator, adding noise σ∼U[0, 0.8] to its input features. We train the decoder for 16 epochs on ∼525K
+frames, a fifth of the tokenizer training data of Orbis 2 [26] and fine-tune it for 8 epochs at 280×518. Tab. 1
+compares the HiDi Tokenizer with the Orbis and Orbis 2 tokenizers: keeping the full 768-dimensional tokens
+gives a much higher reconstruction ceiling than their compact latents. Multi-layer aggregation matters as
+well: at 280×518, decoding from the last layer alone raises rFVD from 11.59 to 195.46 (full comparison in the
+5
+
+
+[PDF page 6]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Table 1
+Tokenizer reconstruction quality on 800 randomly sampled evaluation clips of 160 frames (200 each from
+BDD, nuPlan, nuPlan-turns and nuScenes validation sets). Keeping the full 768-dimensional DINOv2-B tokens gives
+the HiDi Tokenizer a much higher reconstruction ceiling than the compact latents of Orbis and Orbis 2. Resolutions
+differ slightly (280×518 vs. 288×512) to match each encoder’s patch size.
+Tokenizer
+Res.
+Latent
+shape
+rFVD↓rFID↓PSNR↑SSIM↑LPIPS↓
+Orbis (quant.)
+288×512
+18×32×32
+488.70
+9.30
+24.22
+0.728
+0.245
+Orbis (cont.)
+288×512
+18×32×32
+32.70
+5.22
+27.50
+0.819
+0.163
+Orbis 2 (detail) 288×512
+18×32×16
+20.90
+4.25
+28.44
+0.829
+0.131
+HiDi Tokenizer
+280×518 20×37×768
+11.59
+0.76
+32.63
+0.927
+0.060
+Table 2
+Baselines. Params: generative model only, excluding the tokenizer. FPS: generated frames per second for
+a 16 s rollout on a single GH200 at batch size 1, including decoding. Ctx. frames: frames the model conditions on.
+‡Hours not reported; overlaps with our nuPlan and nuScenes evaluation domains. §8B reasoner + 8B generator.
+Method
+Params
+Train
+data (h)
+Res.
+FPS
+Ctx.
+frames
+NFE
+Vista [14]
+1.65B
+1,735
+576×1024
+0.37
+1
+50
+Epona [55]
+2.6B
+nuPlan +
+nuScenes‡ 512×1024
+0.26
+10
+100
+Cosmos Predict 2.5 (driving) [28]
+2B
+n/a
+704×1280
+0.18
+5
+35
+Cosmos 3 Nano [30]
+16B§
+n/a
+720×1280
+0.52
+1
+35
+Orbis [27]
+0.51B
+280
+288×512
+0.33
+5
+30
+Orbis 2 [26]
+1.07B
+5,890
+288×512
+2.21
+21
+30+20
+HiDi (ours)
+0.45B
+3,418
+280×518
+4.64
+5
+20
+supplementary material).
+4.2
+Evaluation Protocol
+Baselines.
+We compare against Vista [14], Epona [55], Cosmos Predict 2.5 (driving) [28], Cosmos 3
+Nano [30], Orbis [27] and Orbis 2 [26] (Tab. 2), using their public checkpoints. Each model uses its default
+context length and sampling settings, including classifier-free guidance where applicable. All generation is
+unconditional. Every baseline is re-evaluated under the protocol below, so numbers differ from those in the
+original papers.
+Visual quality and long-horizon stability.
+We evaluate on four sets of 800 clips each: BDD (BDD100K
+validation set), nuPlan (the nuPlan validation clips used by Orbis 2), nuPlan-turns (nuPlan validation clips
+with a heading change of at least 128◦) and nuScenes (validation set). Clips are selected deterministically, and
+the lists will be released. Every model starts generating at the same frame and receives as many preceding
+ground-truth frames as its native context requires; HiDi conditions on 5 frames (0.5 s). Models generate 16 s
+of video, and we report FVD [43] over the first 6 s (FVD 6s) and over all 16 s (FVD 16s). Since Orbis runs
+at 5 Hz, its 6 s and 16 s correspond to 30 and 80 frames; all other models run at 10 Hz. FVD uses an I3D
+network on frames resized to 224×224, matching the evaluation protocol of Orbis 2. To measure degradation
+over the rollout, we also compute FVD on four consecutive 4 s windows (Fig. 3) and summarize it by the
+slope, (window 4 −window 1)/3, following Orbis 2 [26]. All results come from a single run with a fixed seed.
+Representation quality.
+Following Orbis 2 [26], we probe intermediate features of the predictor with
+a linear head for semantic segmentation on Cityscapes [9] (mIoU) and for depth estimation on KITTI [16]
+(RMSE). For HiDi we take the output of block 24 of 28, the fourth block from the end as in Orbis 2. The head
+is a batch normalization followed by a 1×1 convolution, trained for 50 epochs with AdamW at a learning rate
+of 3×10−4 with cosine decay; we report the final epoch. Further details are in the supplementary material.
+Efficiency.
+We measure generation throughput as frames generated per second over a full 16 s rollout at
+batch size 1, including decoding to pixels, on a single Nvidia GH200 GPU, using the same sampling settings
+as for FVD. Orbis 2 [26] and HiDi are compiled with torch.compile.
+6
+
+
+[PDF page 7]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Table 3
+Long-horizon generation. FVD↓over the first 6 s and over all 16 s of each rollout, on 800 clips per
+evaluation set. All baselines are re-evaluated under the same protocol. HiDi is pretrained at 196×336 and fine-tuned
+at 280×518; HiDi + self-rollout adds self-rollout fine-tuning. ∗Orbis generates at 5 Hz. †Fine-tuned with additional
+nuPlan and nuScenes training data. Best in bold, second underlined.
+BDD
+nuPlan
+nuPlan-turns
+nuScenes
+Method
+FVD 6s
+FVD 16s
+FVD 6s
+FVD 16s
+FVD 6s
+FVD 16s
+FVD 6s
+FVD 16s
+Vista
+255.2
+431.0
+250.4
+493.1
+174.6
+421.8
+296.5
+540.8
+Epona
+529.6
+613.6
+306.5
+440.0
+256.9
+383.3
+281.7
+368.9
+Cosmos Predict 2.5 (driving)
+101.2
+125.7
+125.5
+175.3
+193.9
+330.6
+181.8
+240.5
+Cosmos 3 Nano
+117.2
+151.7
+235.7
+232.1
+433.5
+463.8
+404.2
+378.3
+Orbis∗
+117.4
+217.2
+149.3
+214.4
+170.5
+255.2
+189.6
+300.0
+Orbis 2
+60.1
+100.4
+103.3
+113.4
+115.5
+155.7
+131.4
+165.5
+HiDi (ours)
+63.8
+93.5
+78.9
+118.6
+112.5
+168.1
+142.7
+169.0
+HiDi + self-rollout † (ours)
+59.0
+74.1
+56.9
+77.0
+55.2
+91.6
+128.4
+149.5
+4.3
+Long-Horizon Generation
+Main comparison.
+Tab. 3 reports FVD on the four evaluation sets, and Fig. 3 shows how it evolves over
+the rollout. With pretraining and high-resolution fine-tuning alone, HiDi is on par with Orbis 2, the strongest
+baseline, while using a single predictor with less than half the parameters and about 40% less training data.
+It is significantly better at 6 s on nuPlan (78.9 vs. 103.3) and at 16 s on BDD (93.5 vs. 100.4), within a few
+points on BDD and nuPlan-turns at 6 s, and behind on nuScenes and at 16 s on nuPlan and nuPlan-turns.
+All other baselines are far behind both models at 16 s.
+Self-rollout fine-tuning makes HiDi + self-rollout the best model in all eight columns. Relative to Orbis 2,
+FVD at 16 s drops by 26% on BDD, 32% on nuPlan, 41% on nuPlan-turns and 10% on nuScenes, and on the
+two nuPlan sets FVD at 6 s roughly halves (56.9 vs. 103.3 and 55.2 vs. 115.5) from self-rollout fine-tuning.
+Degradation over the rollout.
+Fig. 3 breaks the 16 s rollouts into four 4 s windows. Vista and Epona
+degrade the fastest, and the Cosmos models and Orbis start from a higher FVD and stay above Orbis 2 and
+HiDi throughout. HiDi follows Orbis 2 closely in every window. HiDi + self-rollout has the lowest FVD in
+every window on nuPlan and nuPlan-turns, from the second window onward on BDD, and in the last two
+windows on nuScenes. Self-rollout also slows the degradation itself: compared with HiDi, the FVD slope
+decreases on all four sets by up to 50% (e.g. from 81.2 to 48.0 on nuPlan-turns), and it is lower than that of
+Orbis 2 on all four sets.
+Efficiency.
+HiDi generates 4.6 frames per second at 280×518 on a single GPU, 2.1× faster than Orbis 2
+and 9–26× faster than the other baselines (Tab. 2). At 196×336 it runs at 17 frames per second, faster than
+real time.
+4.4
+Rollout Stability Without Compression
+Orbis 2 [26] reports that predicting directly in the 768-dimensional DINO space yields rollouts that degrade
+progressively and attributes this to the dimensionality of the space. We find instead that the degradation
+is primarily governed by the number of autoregressive steps, and it appears in low-dimensional spaces as
+well. Chunked prediction, which reduces the number of steps, mitigates it in both spaces. All models in this
+section share the architecture, data and schedule of HiDi at 196×336 and differ only in the stated factor.
+Number of autoregressive steps.
+Fig. 5 varies the number of frames C predicted per step, rolling out
+each model with S = C. With the time-shifted single-frame target of NWM [2], as used by RAE-NWM [40, 56],
+rollouts collapse on driving data. FVD at 16 s is between 920 and 1265 on the four sets, and plain next-frame
+prediction is no better (985–1411). Predicting chunks changes this: FVD at 16 s falls to 304–402 for C=5,
+180–240 for C=10 and 101–164 for C=20, roughly an 8–9× reduction over single-frame targets. Beyond
+C=20 the gains saturate: C=30 is better on two sets and worse on two (Fig. 5) at a higher cost per step, so
+we use C=20.
+Fewer steps, not better steps.
+Chunking reduces the number of autoregressive steps, and it could also
+improve each step, since jointly denoising 20 frames requires modeling longer-range temporal structure. To
+7
+
+
+[PDF page 8]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+0
+4
+8
+12
+Starting time (s)
+100
+200
+500
+1,000
+FVD (log scale)
+BDD
+0
+4
+8
+12
+Starting time (s)
+nuPlan
+0
+4
+8
+12
+Starting time (s)
+nuPlan-turns
+0
+4
+8
+12
+Starting time (s)
+nuScenes
+Vista
+Epona
+Cosmos 2.5
+Cosmos 3 Nano
+Orbis
+Orbis 2
+HiDi
+HiDi + self-rollout
+Figure 3
+Long-horizon degradation. FVD↓(log scale) over four consecutive 4 s windows of 16 s rollouts (all
+models evaluated under the same protocol). The rise across windows measures how quickly quality degrades [26].
+HiDi closely tracks Orbis 2, the strongest baseline. HiDi + self-rollout achieves the lowest FVD throughout nuPlan
+and nuPlan-turns, and after the first window on BDD and nuScenes.
+HiDi
+0 s
+4 s
+8 s
+12 s
+16 s
+Orbis 2
+Cosmos 2.5
+Figure 4
+Qualitative long-horizon rollouts on BDD from the same context, at 0–16 s. HiDi + self-rollout and
+Orbis 2 both produce sharp, plausible rollouts with sustained ego-motion over the full 16 s horizon. Cosmos 2.5 stalls
+after ∼8 s.
+separate the two, we keep the weights of the C=20 model fixed and vary the rollout stride: S ∈{20, 15, 10, 5}
+gives 8, 11, 16 and 32 autoregressive steps for a 16 s rollout. FVD at 16 s rises steadily with the number of
+steps on BDD (101.0, 117.6, 163.7 and 293.0), while FVD over the first 3 s is unchanged between 8 and 11
+steps (65.9 vs. 65.1). At S=5, the model is close to the natively trained C=5 model at the same 32 steps
+(293.0 vs. 307.7), so the number of autoregressive steps accounts for over 90% of the gain from C=5 to C=20,
+consistent with error accumulating each time the model conditions on its own outputs. We note that the
+abstract predictor of Orbis 2 commits a single 2 Hz frame per step and thus also requires 32 autoregressive
+steps for a 16 s rollout, which is consistent with the degradation it reports in full DINOv2 space.
+Low-dimensional latents degrade too.
+To test whether compression is what stabilizes rollouts, we train
+the same model on a 16-dimensional latent (LoDi). Following FAE [15], a single attention layer compresses
+the HiDi features 48×, a feature decoder reconstructs them, and the pixel decoder is fine-tuned on the
+reconstructed features. Tab. 4 compares C=5 and C=20 (with S=C) in both spaces. Because the two
+spaces have different decoders (LoDi’s has a lower reconstruction ceiling, rFVD 176.0 vs. 21.2 at 196×336;
+supplementary material), we compare the ratio of FVD at 16 s to FVD at 6 s, which measures degradation
+relative to each model’s own short-horizon quality. In both spaces, rollouts with more autoregressive steps
+degrade much faster (2.04 vs. 1.45 for HiDi, 2.43 vs. 1.75 for LoDi). Therefore, error accumulation over
+autoregressive steps is not specific to high-dimensional spaces, and reducing the number of steps mitigates
+8
+
+
+[PDF page 9]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+1
+(RAE-NWM)
+5
+10
+20
+30
+Chunk size (frames)
+100
+200
+500
+1,000
+FVD 16s
+BDD
+nuPlan
+nuPlan-turns
+nuScenes
+Figure 5
+Fewer autoregressive steps, less degradation. FVD↓at 16 s versus chunk size C (S=C), all trained
+with HiDi. C=1 is the time-shifted target of RAE-NWM [56]; plain next-frame prediction (985–1411) is omitted.
+Table 4
+Exposure bias in high- and low-dimensional spaces. FVD↓averaged over the four evaluation sets
+for the same model trained on the HiDi latent (768-d) and the LoDi latent (16-d), with C=5 and C=20 (S=C). All
+models: 196×336, identical pretraining schedule. FVD 16s / FVD 6s measures degradation relative to each model’s
+own short-horizon quality.
+Latent
+Chunk
+FVD 6s↓
+FVD 16s↓
+Slope↓
+FVD 16s /
+FVD 6s
+HiDi (768-d)
+5
+162.8
+332.7
+252.0
+2.04
+20
+94.0
+136.2
+71.0
+1.45
+LoDi (16-d)
+5
+352.2
+857.3
+679.5
+2.43
+20
+218.6
+383.5
+236.3
+1.75
+it in both. At either chunk size, LoDi exhibits greater measured degradation than HiDi, alongside lower
+reconstruction fidelity and weaker semantic probe performance (supplementary material).
+Context length and parameterization.
+Doubling the context to K=10 frames does not help: averaged
+over the four sets, FVD at 16 s changes from 136.2 to 138.5. The gain comes from the prediction target,
+not from conditioning on more history. Likewise, v-prediction instead of x-prediction leaves FVD essentially
+unchanged.
+4.5
+Representation Probing
+Tab. 5 probes the predictors’ intermediate features. The HiDi predictor reaches 61.6 mIoU, +3.3 above the
+Orbis 2 predictor, although Orbis 2 adds diffusion forcing specifically to improve its representations; with
+teacher forcing alone, as HiDi is trained, Orbis 2 reaches 55.0. The predictor also preserves the representation
+of its encoder, matching the multi-layer DINOv2-B features it is trained on. The per-class results reveal
+the largest deficits of Orbis 2’s abstract tokenizer on several rare classes. Relative to DINOv2-B, Orbis 2’s
+16-dimensional tokenizer loses heavily on rare object classes (train −22, bus −14, motorcycle −8, rider
+−6 IoU), whereas our encoder stays within about one point of the DINOv2-B results on these classes or
+above them. Accordingly, our largest per-class gains over the Orbis 2 predictor are on train (+19), rider
+(+9), motorcycle (+9) and bus (+7). Per-class results, additional depth metrics and per-block probes are in
+the supplementary material. Segmentation mIoU increases with depth, reaching 62.2 at the last block and
+surpassing the encoder the predictor is trained on (61.6; supplementary material).
+9
+
+
+[PDF page 10]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Table 5
+Probing internal representations. Linear probes on intermediate features: semantic segmentation on
+Cityscapes and depth on KITTI. TF: teacher forcing; DF: diffusion forcing. Gray rows are frozen encoders. HiDi at
+280×518.
+Model
+Training
+mIoU↑
+RMSE↓
+DINOv2-B (last layer)
+–
+59.91
+3.99
+DINOv2-B (multi-layer)
+–
+61.60
+3.89
+Orbis†
+TF
+52.39
+4.321
+Orbis 2†
+TF
+55.01
+4.355
+Orbis 2†
+DF + TF
+58.29
+4.157
+HiDi (ours)
+TF
+61.60
+3.67
+5
+Conclusion
+HiDi demonstrates that learned feature compression is not necessary for long-horizon autoregressive driving
+generation. A single flow matching transformer generates 16 s of driving video directly in the 768-dimensional
+feature space of a frozen DINOv2-B encoder, without a second predictor or task-specific encoder training.
+Short-chunk rollouts degrade in both 768- and 16-dimensional spaces, while longer prediction chunks reduce
+degradation in both. Holding the predictor fixed, increasing rollout stride also substantially improves long-
+horizon quality. With less than half the predictor parameters and approximately 40% fewer driving-video
+training hours, HiDi achieves generation quality comparable to Orbis 2. The subsequent self-rollout fine-tuning
+stage improves 16 s FVD on all four evaluation sets. Separately, linear probes show that the pretrained
+predictor preserves its encoder’s semantic representation quality, with particularly strong gains over Orbis 2
+on several rare object classes.
+Limitations.
+We study video pretraining; action conditioning and closed-loop evaluation remain future
+work. Our generation evaluation relies on FVD, which can be noisy at limited sample sizes and does not
+directly establish physical or semantic consistency over long rollouts.
+References
+[1] Federico Baldassarre, Marc Szafraniec, Basile Terver, Vasil Khalidov, Francisco Massa, Yann LeCun, Patrick
+Labatut, Maximilian Seitzer, and Piotr Bojanowski. Back to the features: DINO as a foundation for video world
+models. arXiv preprint arXiv:2507.19468, 2025. 3
+[2] Amir Bar, Gaoyue Zhou, Danny Tran, Trevor Darrell, and Yann LeCun. Navigation world models. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2025. 3, 7
+[3] Samy Bengio, Oriol Vinyals, Navdeep Jaitly, and Noam Shazeer. Scheduled sampling for sequence prediction
+with recurrent neural networks. In Advances in Neural Information Processing Systems (NeurIPS), 2015. 3, 5
+[4] Andreas Blattmann, Tim Dockhorn, Sumith Kulal, Daniel Mendelevitch, Maciej Kilian, Dominik Lorenz, Yam
+Levi, Zion English, Vikram Voleti, Adam Letts, Varun Jampani, and Robin Rombach. Stable video diffusion:
+Scaling latent video diffusion models to large datasets. arXiv preprint arXiv:2311.15127, 2023. 3
+[5] Andreas Blattmann, Robin Rombach, Huan Ling, Tim Dockhorn, Seung Wook Kim, Sanja Fidler, and Karsten
+Kreis. Align your latents: High-resolution video synthesis with latent diffusion models. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages 22563–22575, 2023. 3
+[6] Boyuan Chen, Diego Martí Monsó, Yilun Du, Max Simchowitz, Russ Tedrake, and Vincent Sitzmann. Diffusion
+forcing: Next-token prediction meets full-sequence diffusion. In Advances in Neural Information Processing
+Systems (NeurIPS), 2024. 3
+[7] Hao Chen, Yujin Han, Fangyi Chen, Xiang Li, Yidong Wang, Jindong Wang, Ze Wang, Zicheng Liu, Difan Zou,
+and Bhiksha Raj. Masked autoencoders are effective tokenizers for diffusion models. In Proceedings of the 42nd
+International Conference on Machine Learning (ICML), pages 8145–8171, 2025. 3
+[8] Bowen Cheng, Ishan Misra, Alexander G. Schwing, Alexander Kirillov, and Rohit Girdhar. Masked-attention
+mask transformer for universal image segmentation. In CVPR, 2022. 21
+10
+
+
+[PDF page 11]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+[9] Marius Cordts, Mohamed Omran, Sebastian Ramos, Timo Rehfeld, Markus Enzweiler, Rodrigo Benenson, Uwe
+Franke, Stefan Roth, and Bernt Schiele. The Cityscapes dataset for semantic urban scene understanding. In
+Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 2016. 6
+[10] Timothée Darcet, Maxime Oquab, Julien Mairal, and Piotr Bojanowski. Vision transformers need registers. In
+International Conference on Learning Representations (ICLR), 2024. 3, 4, 5, 15
+[11] Sander Dieleman. Generative modelling in latent space. https://sander.ai/2025/04/15/latents.html, 2025.
+1
+[12] Patrick Esser, Robin Rombach, and Björn Ommer. Taming transformers for high-resolution image synthesis.
+In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages
+12873–12883, 2021. 3
+[13] Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim Entezari, Jonas Müller, Harry Saini, Yam Levi, Dominik
+Lorenz, Axel Sauer, Frederic Boesel, Dustin Podell, Tim Dockhorn, Zion English, and Robin Rombach. Scaling
+rectified flow transformers for high-resolution image synthesis. In Proceedings of the 41st International Conference
+on Machine Learning, pages 12606–12633. PMLR, 2024. 4
+[14] Shenyuan Gao, Jiazhi Yang, Li Chen, Kashyap Chitta, Yihang Qiu, Andreas Geiger, Jun Zhang, and Hongyang
+Li. Vista: A generalizable driving world model with high fidelity and versatile controllability. In Advances in
+Neural Information Processing Systems (NeurIPS), 2024. 1, 2, 6, 16
+[15] Yuan Gao, Chen Chen, Tianrong Chen, and Jiatao Gu. One layer is enough: Adapting pretrained visual encoders
+for image generation. arXiv preprint arXiv:2512.07829, 2025. 8, 17
+[16] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are we ready for autonomous driving? the KITTI vision
+benchmark suite. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR),
+2012. 6
+[17] Minghui Guo, Shengqiong Wu, and Hao Fei. V-RAE: Rethinking video latent spaces for generation. arXiv
+preprint arXiv:2608.13556, 2026. 2, 3
+[18] Anthony Hu, Lloyd Russell, Hudson Yeo, Zak Murez, George Fedoseev, Alex Kendall, Jamie Shotton, and
+Gianluca Corrado. GAIA-1: A generative world model for autonomous driving. arXiv preprint arXiv:2309.17080,
+2023. 1, 2
+[19] Anthony Hu, Václav Volhejn, Adrien Ramanana Rahary, et al. Multiplayer interactive world models with
+representation autoencoders. arXiv preprint arXiv:2607.05352, 2026. 2, 3
+[20] Xun Huang, Zhengqi Li, Guande He, Mingyuan Zhou, and Eli Shechtman. Self forcing: Bridging the train-test
+gap in autoregressive video diffusion. In Advances in Neural Information Processing Systems (NeurIPS), 2025. 3
+[21] Keller Jordan, Yuchen Jin, Vlado Boza, Jiacheng You, Franz Cesista, Laker Newhouse, and Jeremy Bernstein.
+Muon: An optimizer for hidden layers in neural networks. https://kellerjordan.github.io/posts/muon/,
+2024. 5, 14
+[22] Xingjian Leng, Jaskirat Singh, Yunzhong Hou, Zhenchang Xing, Saining Xie, and Liang Zheng. REPA-E: Unlocking
+VAE for end-to-end tuning of latent diffusion transformers. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision (ICCV), pages 18262–18272, 2025. 3
+[23] Tianhong Li and Kaiming He. Back to basics: Let denoising generative models denoise. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages 36115–36125, 2026. 4
+[24] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching for generative
+modeling. In International Conference on Learning Representations (ICLR), 2023. 4
+[25] Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow straight and fast: Learning to generate and transfer data
+with rectified flow. In International Conference on Learning Representations (ICLR), 2023. 4
+[26] Sudhanshu Mittal, Arian Mousakhan, Silvio Galesso, Karim Farid, Johannes Dienert, Rajat Sahay, and Thomas
+Brox. Orbis 2: A hierarchical world model for driving. arXiv preprint arXiv:2607.15898, 2026. 2, 3, 5, 6, 7, 8, 14,
+16, 20
+11
+
+
+[PDF page 12]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+[27] Arian Mousakhan, Sudhanshu Mittal, Silvio Galesso, Karim Farid, and Thomas Brox. Orbis: Overcoming
+challenges of long-horizon prediction in driving world models. In Advances in Neural Information Processing
+Systems (NeurIPS), 2025. 1, 2, 6, 16
+[28] NVIDIA. World simulation with video foundation models for physical ai. arXiv preprint arXiv:2511.00062, 2025.
+1, 2, 6, 16
+[29] NVIDIA.
+PhysicalAI-Autonomous-Vehicles.
+https://huggingface.co/datasets/nvidia/PhysicalAI-
+Autonomous-Vehicles, 2025. 5, 15
+[30] NVIDIA. Cosmos 3: Omnimodal world models for physical ai. arXiv preprint arXiv:2606.02800, 2026. 2, 6, 16
+[31] Maxime Oquab, Timothée Darcet, Théo Moutakanni, Huy V. Vo, Marc Szafraniec, Vasil Khalidov, Pierre
+Fernandez, Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mahmoud Assran, Nicolas Ballas, Wojciech
+Galuba, Russell Howes, Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael Rabbat, Vasu Sharma, Gabriel
+Synnaeve, Hu Xu, Hervé Jégou, Julien Mairal, Patrick Labatut, Armand Joulin, and Piotr Bojanowski. DINOv2:
+Learning robust visual features without supervision. Transactions on Machine Learning Research, 2024. 3, 5, 15
+[32] William Peebles and Saining Xie. Scalable diffusion models with transformers. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), pages 4195–4205, 2023. 3
+[33] François Porcher, Nicolas Carion, Karteek Alahari, and Shizhe Chen. Flow matching in feature space for stochastic
+world modeling. arXiv preprint arXiv:2606.29059, 2026. 3
+[34] Adrien Ramanana Rahary, Yutong Bai, Nicolas Dufour, Patrick Pérez, and David Picard. Rethinking video
+autoencoders for interactive world models. arXiv preprint arXiv:2610.30129, 2026. 3
+[35] Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Björn Ommer. High-resolution image
+synthesis with latent diffusion models. In Proceedings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 10684–10695, 2022. 3
+[36] Stéphane Ross, Geoffrey J. Gordon, and J. Andrew Bagnell. A reduction of imitation learning and structured
+prediction to no-regret online learning. In Proceedings of the Fourteenth International Conference on Artificial
+Intelligence and Statistics (AISTATS), pages 627–635, 2011. 3, 5
+[37] Lloyd Russell, Anthony Hu, Lorenzo Bertoni, George Fedoseev, Jamie Shotton, Elahe Arani, and Gianluca
+Corrado. GAIA-2: A controllable multi-view generative world model for autonomous driving. arXiv preprint
+arXiv:2503.20523, 2025. 2, 3
+[38] Sand.ai, Hansi Teng, Hongyu Jia, Lei Sun, Lingzhi Li, Maolin Li, et al. MAGI-1: Autoregressive video generation
+at scale. arXiv preprint arXiv:2505.13211, 2025. 3
+[39] Max Simchowitz, Daniel Pfrommer, and Ali Jadbabaie. The pitfalls of imitation learning when actions are
+continuous. In Proceedings of the Thirty-Eighth Conference on Learning Theory (COLT), 2025. 2, 3
+[40] Jaskirat Singh, Boyang Zheng, Zongze Wu, Richard Zhang, Eli Shechtman, and Saining Xie. Improved baselines
+with representation autoencoders. arXiv preprint arXiv:2605.18324, 2026. 2, 3, 7
+[41] Jianlin Su, Murtadha Ahmed, Yu Lu, Shengfeng Pan, Wen Bo, and Yunfeng Liu. RoFormer: Enhanced transformer
+with rotary position embedding. Neurocomputing, 568:127063, 2024. 4
+[42] Team Wan. Wan: Open and advanced large-scale video generative models. arXiv preprint arXiv:2503.20314,
+2025. 3
+[43] Thomas Unterthiner, Sjoerd van Steenkiste, Karol Kurach, Raphaël Marinier, Marcin Michalski, and Sylvain
+Gelly. Towards accurate generative models of video: A new metric & challenges. arXiv preprint arXiv:1812.01717,
+2018. 6
+[44] Arash Vahdat, Karsten Kreis, and Jan Kautz. Score-based generative modeling in latent space. In Advances in
+Neural Information Processing Systems (NeurIPS), 2021. 3
+[45] Aaron van den Oord, Oriol Vinyals, and Koray Kavukcuoglu. Neural discrete representation learning. In Advances
+in Neural Information Processing Systems (NeurIPS), 2017. 3
+12
+
+
+[PDF page 13]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+[46] Arun Venkatraman, Martial Hebert, and J. Andrew Bagnell. Improving multi-step prediction of learned time
+series models. In Proceedings of the AAAI Conference on Artificial Intelligence, pages 3024–3030, 2015. 3, 5
+[47] Xiaofeng Wang, Zheng Zhu, Guan Huang, Xinze Chen, Jiagang Zhu, and Jiwen Lu. DriveDreamer: Towards
+real-world-driven world models for autonomous driving. In European Conference on Computer Vision (ECCV),
+2024. 2
+[48] Zhihao Xie, Junfeng Wu, Xinting Hu, Junchao Huang, and Li Jiang. VideoRAE: Taming video foundation models
+for generative modeling via representation autoencoders. arXiv preprint arXiv:2607.14088, 2026. 2, 3
+[49] Jiazhi Yang, Shenyuan Gao, Yihang Qiu, Li Chen, Tianyu Li, Bo Dai, Kashyap Chitta, Penghao Wu, Jia Zeng,
+Ping Luo, Jun Zhang, Andreas Geiger, Yu Qiao, and Hongyang Li. Generalized predictive model for autonomous
+driving. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR),
+pages 14662–14672, 2024. 1, 2, 5, 15
+[50] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiaogang Xu, Jiashi Feng, and Hengshuang Zhao. Depth
+anything v2. In NeurIPS, 2024. 21
+[51] Jingfeng Yao, Bin Yang, and Xinggang Wang. Reconstruction vs. generation: Taming optimization dilemma in
+latent diffusion models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 15703–15712, 2025. 1, 2, 3, 4, 14
+[52] Tianwei Yin, Qiang Zhang, Richard Zhang, William T. Freeman, Frédo Durand, Eli Shechtman, and Xun Huang.
+From slow bidirectional to fast autoregressive video diffusion models. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages 22963–22974, 2025. 3
+[53] Fisher Yu, Haofeng Chen, Xin Wang, Wenqi Xian, Yingying Chen, Fangchen Liu, Vashisht Madhavan, and
+Trevor Darrell. BDD100K: A diverse driving dataset for heterogeneous multitask learning. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2020. 5, 15
+[54] Sihyun Yu, Sangkyung Kwak, Huiwon Jang, Jongheon Jeong, Jonathan Huang, Jinwoo Shin, and Saining Xie.
+Representation alignment for generation: Training diffusion transformers is easier than you think. In International
+Conference on Learning Representations (ICLR), 2025. 2, 3
+[55] Kaiwen Zhang, Zhenyu Tang, Xiaotao Hu, Xingang Pan, Xiaoyang Guo, Yuan Liu, Jingwei Huang, Li Yuan,
+Qian Zhang, Xiao-Xiao Long, Xun Cao, and Wei Yin.
+Epona: Autoregressive diffusion world model for
+autonomous driving. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV),
+pages 27220–27230, 2025. 1, 2, 3, 6, 16
+[56] Mingkun Zhang, Wangtian Shen, Fan Zhang, Haijian Qin, Zihao Pei, and Ziyang Meng. RAE-NWM: Navigation
+world model in dense visual representation space. arXiv preprint arXiv:2603.09241, 2026. 2, 3, 7, 9, 19
+[57] Thomas T. Zhang, Daniel Pfrommer, Chaoyi Pan, Nikolai Matni, and Max Simchowitz. Action chunking
+and exploratory data collection yield exponential improvements in behavior cloning for continuous control. In
+International Conference on Learning Representations (ICLR), 2026. 3, 5
+[58] Xiangdong Zhang, Jiaqi Liao, Shaofeng Zhang, Fanqing Meng, Xiangpeng Wan, Junchi Yan, and Yu Cheng.
+VideoREPA: Learning physics for video generation through relational alignment with foundation models. In
+Advances in Neural Information Processing Systems (NeurIPS), 2025. 3
+[59] Boyang Zheng, Nanye Ma, Shengbang Tong, and Saining Xie.
+Diffusion transformers with representation
+autoencoders. In International Conference on Learning Representations (ICLR), 2026. 2, 3, 4, 5, 14, 15
+[60] Gaoyue Zhou, Hengkai Pan, Yann LeCun, and Lerrel Pinto. DINO-WM: World models on pre-trained visual
+features enable zero-shot planning. In Proceedings of the 42nd International Conference on Machine Learning
+(ICML), pages 79115–79135, 2025. 3
+13
+
+
+[PDF page 14]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Appendix
+A
+Implementation Details
+A.1
+Architecture
+Fig. S1 and Tab. S1 detail the architecture of the HiDi predictor (Sec. 3.2).
+Context and target tokens, four flow-time tokens and five learned register tokens form a single sequence;
+all tokens attend to each other in every block, and the flow time and context condition the model only through
+attention. In the released code, the register tokens are implemented as action and relative-time conditioning
+tokens, which are constant without action inputs.
+Table S1
+HiDi predictor architecture.
+Backbone
+LightningDiT [51], pre-norm
+Blocks / width / heads
+28 / 1152 / 16 (head dim. 72)
+MLP
+SwiGLU, hidden width 3072 ( 2
+3 · 4 · 1152)
+Normalization
+RMSNorm, QK-normalized attention
+Patch size
+1×1 (one token per DINOv2 patch)
+Input / output projection
+linear 768 →1152 / linear 1152 →768
+Positional encoding
+3D axial RoPE over (t, h, w)
+Flow-time embedding
+Gaussian Fourier features (256), 4 tokens
+Register tokens
+5
+Context / target frames
+K=5 / C=20
+Sequence length
+8,409 (196×336), 18,509 (280×518)
+Prediction target
+clean chunk (x-prediction)
+Parameters
+454M
+A.2
+Training Hyperparameters
+Tab. S2 lists the hyperparameters of the three training stages (Sec. 4.1). Matrix-shaped weights are optimized
+with Muon [21] (Nesterov momentum 0.95, Polar Express orthogonalization coefficients), all other parameters
+with AdamW.
+Table S2
+Training hyperparameters of the three stages.
+Pretraining
+High-res.
+Self-rollout
+Resolution
+196×336
+280×518
+280×518
+Initialization
+scratch
+pretrained
+high-res.
+Steps
+87,539
+20,000
+20,000
+Batch size
+256
+256
+256
+Peak / final LR
+4×10−4 / 4×10−5
+4×10−4 / 4×10−5
+4×10−4 / 4×10−5
+WSD (warmup / stable / decay)
+5K / 65K / 17.5K
+0.5K / 19K / 0.5K 0.5K / 19K / 0.5K
+Optimizer state
+–
+fresh
+fresh
+AdamW β, weight decay
+(0.9, 0.95), 0
+(0.9, 0.95), 0
+(0.9, 0.95), 0
+Gradient clipping
+1.0
+1.0
+1.0
+EMA decay
+0.9999
+0.9995
+0.9995
+Time distribution
+logit-normal(0, 1), shift s=7, τ ≥0.05 in loss
+Self-rollout prob. / steps
+–
+–
+0.5 / 4 Euler
+Precision
+bf16, torch.compile
+GPUs (GH200)
+64
+128
+128
+We keep the time shift s=7 of RAE [59]; preliminary experiments with other shifts gave similar generation
+quality.
+A.3
+Training Data
+We use the publicly available part of the Orbis 2 training mix [26], excluding the proprietary NATIX subset
+(Tab. S3). All videos are at 10 Hz; a training clip of K+C=25 frames starts every 5 frames. The self-rollout
+stage additionally samples nuPlan and nuScenes training clips with a start every frame, mixed with the main
+data.
+14
+
+
+[PDF page 15]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+(a) Predictor
+noisy target
+GT context
+flow time
+register
+prediction
+noisy chunk xτ
+C = 20 frames, h × w × 768
+context ct
+K = 5 frames, h × w × 768
+τ
+flow time
+5 learned
+registers
+Linear 768 → 1152
+shared, 1 × 1 patch: one token per DINOv2 patch
+Fourier feat. (256)
+→ 4 tokens
+input sequence: 8,409 tokens
+…
+…
+HiDi block × 28
+LightningDiT, width 1152, 16 heads, full attention over all tokens
+3D axial RoPE over (t, h, w); no adaLN: τ and context enter only through attention
+6,720 tokens (20 frames × 336)
+RoPE time positions 5 … 24
+1,680 tokens (5 frames × 336)
+RoPE time positions 0 … 4
+4 tokens
+5 tokens
+…
+…
+discarded
+Linear 1152 → 768
+clean chunk x̂
+C × h × w × 768 (x-prediction)
+v̂ = (xτ − x̂) / τ → ℒFM
+(b) HiDi block
+(× 28, pre-norm)
+tokens: 8,409 × 1152
+RMSNorm
+Multi-head self-attention
+QKV proj.
+QK-RMSNorm
+RoPE
+attention, 16 heads × 72 dims
++ out proj. 1152 → 1152
+RMSNorm
+SwiGLU MLP
+1152 → 2 × 3072 (gate, up)
+3072 → 1152
+to next block
+Figure S1
+HiDi predictor. (a) Noisy target tokens (C=20 frames), clean context tokens (K=5), four flow-time
+tokens and five learned register tokens form one sequence of 8,409 tokens at 196×336. A shared linear layer embeds
+each DINOv2 patch as one token; 28 LightningDiT blocks attend over all tokens, with 3D axial RoPE over (t, h, w)
+and no adaLN, so the flow time and context condition the model only through attention. Only the target tokens are
+mapped back to 768 dimensions, predicting the clean chunk. (b) Each block uses pre-norm RMSNorm, multi-head
+self-attention with QK-normalization and RoPE, and a SwiGLU MLP.
+Table S3
+Training data. Hours per source.
+Source
+Hours
+Used in
+BDD100K [53]
+659
+all stages
+OpenDV [49]
+1,124
+all stages
+PhysicalAI-AV [29]
+1,633
+all stages
+Total
+3,418
+nuPlan (train)
+79.1
+self-rollout
+nuScenes (train)
+3.8
+self-rollout
+A.4
+HiDi Tokenizer
+Encoder.
+A frozen DINOv2-B with registers [10, 31]. Patch tokens of blocks 3, 6, 9 and 12 are each
+passed through the final LayerNorm without affine parameters and averaged (768 dimensions). Positional
+embeddings are bicubically interpolated to the input resolution.
+Decoder.
+A ViT-XL decoder following RAE [59]: a linear embedding 768 →1152, fixed sinusoidal positional
+embeddings, 28 transformer layers (width 1152, 16 heads, MLP width 4096, GELU) and a linear head to
+14×14×3 pixel patches; 415M parameters.
+Losses.
+L1 + LPIPS (VGG-16, weight 1.0) + adversarial loss with adaptive weight and base weight 0.75.
+The discriminator uses a frozen DINO ViT-S/8 backbone with five trainable heads on blocks 2, 5, 8, 11 and
+the output, with spectral normalization and DiffAugment; it is trained with a hinge loss. Gaussian noise with
+σ ∼U[0, 0.8] is added to the encoder features during training.
+Schedule.
+AdamW (β = (0.9, 0.95), no weight decay), learning rate 2×10−4 with one warmup epoch and
+cosine decay to 2×10−5, batch size 256, EMA decay 0.9978, bf16. At 196×336 we train for 16 epochs (32.8K
+steps; adversarial loss from epoch 8, discriminator updates from epoch 6). The 280×518 decoder is initialized
+from the 196×336 EMA weights, with positional embeddings regenerated for the new grid, and fine-tuned for
+8 epochs (adversarial loss from epoch 4).
+15
+
+
+[PDF page 16]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Data.
+524,946 frames, a fifth of the tokenizer training data of Orbis 2 [26], excluding all evaluation clips.
+B
+Evaluation Details
+B.1
+Evaluation Sets
+Each clip provides 21 frames before the generation start, followed by 160 ground-truth frames (16 s at 10 Hz).
+The 21 frames cover the longest native context among all models: Orbis 2’s high-level predictor conditions on
+5 frames at 2 Hz, i.e. 2 s or 21 frames at 10 Hz. Every model starts generating at the same frame and uses as
+many of the preceding frames as its native context requires. Clips are selected deterministically from each set
+in a fixed order.
+• BDD: BDD100K validation set.
+• nuPlan: the nuPlan validation clips used by Orbis 2.
+• nuPlan-turns: nuPlan validation clips with large heading changes (127.8◦–311.1◦over the clip).
+• nuScenes: nuScenes validation clips (the evaluation list of Epona [55]).
+Clip lists will be released.
+B.2
+FVD
+FVD uses the Kinetics-400 I3D network (400-dimensional logits), the checkpoint used by the evaluation code
+of Orbis 2. Frames are resized anisotropically to 224×224 (bilinear) and scaled to [−1, 1], and the Fréchet
+distance is computed with the TF-GAN formulation. Generated and reference frames are compared at each
+model’s generation resolution. FVD 6s and FVD 16s use the first 60 and all 160 generated frames (30 and 80
+frames for Orbis, which runs at 5 Hz). The four windows cover frames 0–39, 40–79, 80–119 and 120–159 (20
+frames each at 5 Hz); the slope is (window 4 −window 1)/3 [26]. All results use seed 42 and a single run.
+B.3
+Baseline Settings
+Tab. S4 lists the inference settings of all baselines. All generation is unconditional; Epona, whose released
+configuration expects actions, receives identity poses. Cosmos Predict 2.5 generates at 16 Hz, and we resample
+its output to 10 Hz by linear interpolation. For Orbis 2 we use 30 and 20 sampling steps for its high-level and
+low-level predictors instead of the faster default, which reproduces its published results.
+Table S4
+Baseline inference settings.
+Model
+Res.
+Gen. rate
+Ctx.
+NFE
+CFG
+Vista [14]
+576×1024
+10 Hz
+1
+50
+2.5
+Epona [55]
+512×1024
+10 Hz
+10
+100
+–
+Cosmos Predict 2.5 [28] 704×1280 16→10 Hz
+5
+35
+7.0
+Cosmos 3 Nano [30]
+720×1280
+10 Hz
+1
+35
+6.0
+Orbis [27]
+288×512
+5 Hz
+5
+30
+–
+Orbis 2 [26]
+288×512
+10 Hz
+21
+30+20
+–
+HiDi (ours)
+280×518
+10 Hz
+5
+20
+–
+B.4
+Efficiency
+Throughput is measured on a single GH200 after 2 warm-up clips, averaging 10 timed clips, including decoding
+to pixels. Tab. S5 gives HiDi’s timing at both resolutions.
+16
+
+
+[PDF page 17]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Table S5
+HiDi inference time for a 160-frame (16 s) rollout, 20 NFE, chunk size 20, single GH200.
+Res.
+Batch
+1 NFE
+1 AR step Rollout Per video Real time
+196×336
+1
+55.9 ms
+1.14 s
+9.37 s
+9.37 s
+1.7×
+196×336
+4
+217.4 ms
+4.36 s
+36.05 s
+9.01 s
+1.8×
+196×336
+16
+861.2 ms
+17.28 s
+142.7 s
+8.92 s
+1.8×
+280×518
+1
+215.4 ms
+4.31 s
+34.5 s
+34.5 s
+0.46×
+C
+Tokenizer Reconstruction
+Tab. S6 extends Tab. 1, on the same 800 clips. Decoding from the last DINOv2 layer alone is far worse than
+multi-layer aggregation at both resolutions. Compressing the features to 16 dimensions with FAE [15] (LoDi)
+costs most of the reconstruction quality; fine-tuning the pixel decoder on the reconstructed features recovers
+part of it, but rFVD remains an order of magnitude above the uncompressed tokenizer.
+Table S6
+Reconstruction of all tokenizer variants. MLS: multi-layer aggregation; LL: last layer; FT: pixel
+decoder fine-tuned on FAE-reconstructed features.
+Encoder
+Latent
+Res.
+rFVD↓rFID↓PSNR↑SSIM↑LPIPS↓
+MLS (HiDi)
+768
+196×336
+21.15
+1.15
+29.59
+0.883
+0.070
+MLS (HiDi)
+768
+280×518
+11.59
+0.76
+32.63
+0.927
+0.060
+LL
+768
+196×336 300.76
+4.00
+20.71
+0.581
+0.223
+LL
+768
+280×518 195.46
+3.19
+22.58
+0.665
+0.203
+MLS + FAE-16
+16
+196×336 245.09
+10.50
+23.61
+0.677
+0.203
+MLS + FAE-16, FT (LoDi)
+16
+196×336 175.97
+2.58
+23.16
+0.668
+0.170
+MLS + FAE-16, FT
+16
+280×518 128.84
+2.71
+24.66
+0.723
+0.170
+LL + FAE-16
+16
+196×336 393.99
+5.87
+19.33
+0.533
+0.260
+LL + FAE-16, FT
+16
+196×336 406.31
+5.23
+19.35
+0.536
+0.258
+LL + FAE-16, FT
+16
+280×518 326.19
+5.06
+20.81
+0.614
+0.245
+FAE-16 (LoDi).
+The compressor follows FAE [15]: a single self-attention layer (24 heads of dimension 256)
+maps the 768-dimensional features to the mean and log-variance of a 16-dimensional latent, and a feature
+decoder (linear 16 →768, six transformer blocks with 2D RoPE and SwiGLU) reconstructs them. It is
+trained with MSE and a KL weight of 0.01 for 200K steps (batch size 1024, AdamW, learning rate 10−4) on
+the tokenizer training data. The pixel decoder is then fine-tuned for 4 epochs on FAE-reconstructed features,
+with additional noise σ ≤0.03 in the reconstructed feature space. LoDi latents are not standardized. LoDi’s
+FAE-16 latent also probes poorly (12.5 mIoU, 10.37 RMSE vs. 55.0 and 4.12 uncompressed at 196×336), a
+property of this compressor rather than of compression in general.
+D
+Additional Generation Results
+D.1
+Windowed FVD
+Tab. S7 gives the numbers behind Fig. 3.
+D.2
+Per-Dataset Ablations
+Tab. S8 gives the per-dataset results of the chunk-size and context ablations of Sec. 4.4, and Tab. S9 those of
+LoDi. All models are trained at 196×336 with the pretraining schedule of HiDi and rolled out with S=C.
+Prediction parameterization.
+Tab. S10 compares clean-chunk (x) and velocity (v) prediction. These
+runs use an earlier training setup (100K steps, linear schedule) and are therefore not directly comparable to
+Tab. S8; the two parameterizations are within a few points at 16s.
+D.3
+Rollout Stride
+Tab. S11 gives the full numbers of the stride experiment of Sec. 4.4 on BDD. The weights of the C=20 model
+are fixed; only the number of frames committed per step changes.
+17
+
+
+[PDF page 18]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Table S7
+Windowed FVD↓over four consecutive 4 s windows and the slope (window 4 −window 1)/3. Best in
+bold, second underlined per dataset. A low slope alone does not indicate good long-horizon generation: on nuPlan,
+Cosmos 3 Nano has the lowest slope (16.4) but a higher FVD than HiDi + self-rollout in every window (269.7 vs. 58.4
+in the first, 318.9 vs. 137.9 in the last), since it starts from a much worse initial quality.
+Model
+0–4 s
+4–8 s
+8–12 s
+12–16 s Slope
+BDD
+Vista
+272.9
+622.3
+1048.0
+1395.9
+374.3
+Epona
+569.4
+811.1
+1001.0
+1178.9
+203.2
+Cosmos 2.5
+140.6
+226.1
+295.7
+348.5
+69.3
+Cosmos 3 Nano
+128.9
+208.5
+285.5
+352.8
+74.6
+Orbis
+109.8
+211.3
+370.7
+534.3
+141.5
+Orbis 2
+67.2
+134.1
+202.8
+262.9
+65.2
+HiDi
+72.1
+124.0
+191.1
+253.3
+60.4
+HiDi + self-rollout
+73.1
+107.1
+153.4
+201.7
+42.9
+nuPlan
+Vista
+231.2
+587.2
+963.3
+1367.8
+378.8
+Epona
+273.0
+488.7
+661.6
+825.3
+184.1
+Cosmos 2.5
+136.4
+260.1
+313.5
+364.0
+75.9
+Cosmos 3 Nano
+269.7
+288.6
+317.8
+318.9
+16.4
+Orbis
+127.6
+230.4
+301.3
+352.9
+75.1
+Orbis 2
+116
+160
+197
+228
+37.1
+HiDi
+81.7
+150.5
+188.4
+241.9
+53.4
+HiDi + self-rollout
+58.4
+107.1
+117.8
+137.9
+26.5
+nuPlan-turns
+Vista
+158.9
+553.9
+997.0
+1401.6
+414.2
+Epona
+235.1
+480.5
+685.6
+952.3
+239.1
+Cosmos 2.5
+214.7
+502.1
+659.9
+732.8
+172.7
+Cosmos 3 Nano
+486.0
+532.4
+591.9
+654.2
+56.1
+Orbis
+145.7
+313.2
+383.7
+465.3
+106.5
+Orbis 2
+126
+201
+271
+313
+62.3
+HiDi
+109.8
+219.8
+278.5
+353.5
+81.2
+HiDi + self-rollout
+58.0
+113.2
+158.1
+201.9
+48.0
+nuScenes
+Vista
+270.8
+710.9
+1124.4
+1491.4
+406.9
+Epona
+273.6
+452.2
+576.6
+781.7
+169.4
+Cosmos 2.5
+190.9
+377.2
+445.5
+496.2
+101.8
+Cosmos 3 Nano
+425.0
+490.8
+484.6
+546.4
+40.5
+Orbis
+150.0
+293.4
+374.4
+457.6
+102.6
+Orbis 2
+124
+224
+266
+319
+65.0
+HiDi
+136.0
+234.9
+268.6
+314.2
+59.4
+HiDi + self-rollout
+126
+210
+253
+294
+56.0
+D.4
+Self-Rollout and Additional Data
+The self-rollout stage also uses nuPlan and nuScenes training data (Sec. 4.1). To separate the two effects, we
+fine-tune the 280×518 model with and without self-rollout, on the pretraining data alone and with the added
+nuPlan and nuScenes data (Tab. S12). In this controlled setting, the added sources are sampled equally often
+as the main data; the model in Tab. 3 instead adds them without rebalancing.
+Self-rollout alone.
+On the pretraining data, self-rollout strongly improves BDD, the largest source of that
+data (FVD at 16 s from 93.5 to 75.7, slope from 60.4 to 39.1), but degrades nuPlan-turns and nuScenes (168.1
+to 179.2 and 169.0 to 177.7). The model adapts to its own rollouts on the dominant domain at the expense
+of others, which motivates adding nuPlan and nuScenes data.
+Data alone.
+Without self-rollout, the added data mainly improves the nuPlan sets at short horizons (FVD
+at 6 s from 78.9 to 58.2 on nuPlan and from 112.5 to 53.2 on nuPlan-turns), while FVD at 16 s on BDD and
+nuScenes is nearly unchanged.
+Both.
+At equal data, self-rollout improves FVD at 16 s on every set (by 21% on BDD, 12% on nuPlan, 13%
+on nuPlan-turns and 6% on nuScenes) and reduces the slope by 25–39%. The two are complementary. The
+data improves the starting quality on the domains it covers, and self-rollout slows the degradation over the
+rollout.
+18
+
+
+[PDF page 19]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Table S8
+Prediction target and context ablations per evaluation set (FVD↓at 6 s and 16 s, and slope).
+Time-shifted: the single-frame target of RAE-NWM [56].
+BDD
+nuPlan
+nuPlan-turns
+nuScenes
+Target
+K
+6s
+16s
+Slope
+6s
+16s
+Slope
+6s
+16s
+Slope
+6s
+16s
+Slope
+Next frame
+5
+566.8
+1315.5
+1231.7
+533.5
+985.0
+1044.5
+828.9
+1187.0
+966.1
+982.4
+1411.2
+1075.2
+Time-shifted
+5
+600.7
+1117.2
+1326.1
+648.5
+920.4
+959.7
+978.2
+1111.6
+879.7
+1159.2
+1264.5
+827.5
+C=5
+5
+116.4
+307.7
+284.6
+151.3
+303.5
+217.0
+151.2
+317.8
+270.4
+232.4
+401.9
+236.1
+C=10
+5
+85.4
+182.9
+145.1
+107.9
+180.4
+100.1
+142.7
+201.7
+113.4
+179.5
+239.7
+109.5
+C=20
+5
+63.0
+101.0
+72.7
+77.4
+117.1
+55.0
+107.4
+162.5
+80.3
+128.1
+164.0
+75.9
+C=30
+5
+62.8
+93.9
+57.1
+84.3
+112.0
+39.9
+123.3
+188.1
+80.5
+145.3
+180.1
+70.6
+C=20
+10
+61.5
+107.7
+83.2
+80.0
+122.7
+61.2
+112.3
+153.1
+74.5
+130.7
+170.6
+78.6
+Table S9
+HiDi vs. LoDi per evaluation set (FVD↓at 6 s and 16 s, and slope), 196×336, S=C.
+BDD
+nuPlan
+nuPlan-turns
+nuScenes
+Latent
+C
+6s
+16s
+Slope
+6s
+16s
+Slope
+6s
+16s
+Slope
+6s
+16s
+Slope
+HiDi (768-d)
+5
+116.4
+307.7
+284.6
+151.3
+303.5
+217.0
+151.2
+317.8
+270.4
+232.4
+401.9
+236.1
+20
+63.0
+101.0
+72.7
+77.4
+117.1
+55.0
+107.4
+162.5
+80.3
+128.1
+164.0
+75.9
+LoDi (16-d)
+5
+258.4
+735.8
+655.5
+293.3
+710.3
+598.6
+370.7
+886.4
+683.8
+486.5
+1096.8
+780.1
+20
+158.2
+308.6
+212.5
+169.5
+305.0
+205.4
+245.0
+432.5
+265.7
+301.5
+487.9
+261.6
+Table S10
+x- vs. v-prediction (FVD↓at 6 s / 16 s; earlier training setup).
+Target
+BDD
+nuPlan
+nuPlan-turns
+nuScenes
+x
+61.5 / 98.9 78.6 / 117.1 118.3 / 171.9 131.3 / 169.0
+v
+61.6 / 95.5 85.2 / 123.8 112.2 / 164.8 135.9 / 173.1
+Table S11
+Rollout stride with fixed C=20 weights on BDD (FVD↓). The natively trained C=5 model is shown
+for reference.
+Model
+S
+AR steps
+3 s
+6 s
+16 s
+C=20
+20
+8
+65.9
+63.0
+101.0
+C=20
+15
+11
+65.1
+67.5
+117.6
+C=20
+10
+16
+76.2
+85.1
+163.7
+C=20
+5
+32
+100.0
+128.2
+293.0
+C=5
+5
+32
+85.3
+116.4
+307.7
+Table S12
+Separating self-rollout from additional data (280×518; FVD↓at 6 s and 16 s, and slope). “+ data”:
+nuPlan and nuScenes training data, sampled equally often as the main data. The last row is the model of Tab. 3,
+which adds the same data without rebalancing.
+BDD
+nuPlan
+nuPlan-turns
+nuScenes
+Model
+6s
+16s
+Slope
+6s
+16s
+Slope
+6s
+16s
+Slope
+6s
+16s
+Slope
+HiDi
+63.8
+93.5
+60.4
+78.9
+118.6
+53.4
+112.5
+168.1
+81.2
+142.7
+169.0
+59.4
++ self-rollout
+61.6
+75.7
+39.1
+82.9
+111.5
+41.4
+115.5
+179.2
+74.7
+151.8
+177.7
+59.8
++ data
+67.6
+93.6
+59.2
+58.2
+88.1
+45.2
+53.2
+95.9
+68.1
+135.6
+167.6
+50.4
++ data + self-rollout
+59.5
+74.3
+44.4
+55.3
+77.6
+31.3
+56.0
+83.0
+41.4
+141.0
+158.2
+35.1
++ data + self-rollout (Tab. 3)
+59.0
+74.1
+42.9
+56.9
+77.0
+26.5
+55.2
+91.6
+48.0
+128.4
+149.5
+56.0
+19
+
+
+[PDF page 20]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+E
+Representation Probing
+E.1
+Protocol
+Feature extraction.
+A single image is encoded with the HiDi Tokenizer encoder at 280×518 and tiled
+into all K=5 context slots and all C=20 target slots; the target slots are noised with flow time τ=0.02. We
+run the frozen predictor (EMA weights) and take the hidden state of the first target slot at the probed block
+(20×37×1152). Encoder baselines use the encoder output directly (20×37×768).
+Heads.
+Segmentation: batch normalization and a 1×1 convolution to the 19 Cityscapes classes, bilinearly
+upsampled to the label resolution, cross-entropy loss. Depth: batch normalization, 4× bilinear upsampling
+and a 1×1 convolution to 256 bins linearly spaced over [0, 80] m, trained with cross-entropy on the discretized
+depth and decoded as the softmax-weighted bin center, on the KITTI Eigen split (22,285 training and 873
+test images, no Garg crop).
+Optimization.
+AdamW (learning rate 3×10−4, weight decay 10−4), cosine schedule, 50 epochs, batch size
+8, no augmentation; we report the final epoch. The learning rate was selected from {3×10−5, 10−4, 3×10−4}
+on the HiDi predictor (58.6, 60.7 and 61.6 mIoU). Batch normalization before the linear layer stabilizes
+training on features with large per-channel variance; the probe remains linear.
+E.2
+Per-Class Segmentation
+Tab. S13 breaks down the segmentation probes of Tab. 5 by class.
+Table S13
+Per-class semantic segmentation probing (IoU, %) on Cityscapes. DINOv2-B and Orbis 2 numbers
+from [26]. HiDi at 280×518, block 24. In parentheses: difference to the corresponding Orbis 2 column (encoder vs.
+tokenizer, predictor vs. predictor).
+Orbis 2
+HiDi (ours)
+Class
+DINOv2-B Tokenizer Predictor
+Encoder
+Predictor
+Road
+94.9
+95.3
+95.9
+95.2 (−0.1)
+95.5 (−0.4)
+Sidewalk
+66.6
+67.6
+71.0
+67.7 (+0.1)
+68.4 (−2.6)
+Building
+83.0
+84.4
+84.8
+85.0 (+0.6)
+85.4 (+0.6)
+Wall
+48.3
+47.7
+47.9
+47.2 (−0.5)
+47.7 (−0.2)
+Fence
+45.8
+44.8
+44.9
+47.4 (+2.6)
+46.9 (+2.0)
+Pole
+17.5
+16.7
+18.5
+19.0 (+2.3)
+19.5 (+1.0)
+Traffic light
+34.0
+30.1
+31.5
+35.6 (+5.5)
+36.1 (+4.6)
+Traffic sign
+42.9
+41.4
+43.6
+44.2 (+2.8)
+44.8 (+1.2)
+Vegetation
+80.9
+83.3
+83.6
+84.5 (+1.2)
+84.9 (+1.3)
+Terrain
+53.1
+53.5
+53.4
+54.1 (+0.6)
+53.2 (−0.2)
+Sky
+82.1
+86.6
+87.0
+87.3 (+0.7)
+87.8 (+0.8)
+Person
+54.2
+53.0
+52.7
+57.0 (+4.0)
+57.6 (+4.9)
+Rider
+34.0
+28.1
+28.2
+37.6 (+9.5)
+37.0 (+8.8)
+Car
+84.3
+85.0
+86.4
+86.0 (+1.0)
+86.5 (+0.1)
+Truck
+70.3
+67.0
+67.1
+71.2 (+4.2)
+69.9 (+2.8)
+Bus
+77.8
+63.4
+69.5
+78.0 (+14.6)
+76.7 (+7.2)
+Train
+70.6
+48.5
+50.0
+69.5 (+21.0) 69.4 (+19.4)
+Motorcycle
+45.5
+37.4
+38.1
+45.7 (+8.3)
+46.6 (+8.5)
+Bicycle
+54.6
+52.9
+53.1
+57.2 (+4.3)
+57.4 (+4.3)
+mIoU
+60.0
+57.2
+58.3
+61.6 (+4.4)
+61.6 (+3.3)
+E.3
+Probing Across Blocks
+The main paper probes block 24, the fourth block from the end, following Orbis 2. Fig. S2 and Tab. S14
+show how probe quality varies across all blocks of the predictor, using the same protocol as above.
+Probe quality varies non-monotonically with depth. Early blocks (4–12) already match or exceed the
+encoder on both tasks; intermediate blocks (16–20) fall slightly below it; and the last blocks are the strongest,
+with block 27 reaching the best segmentation (62.3 mIoU) and block 24 the best depth (3.65 RMSE). Block
+24 is thus close to the best value for both tasks, and no block falls far below the encoder: the predictor
+preserves the encoder’s representation throughout, rather than only at its output.
+20
+
+
+[PDF page 21]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+0
+4
+8
+12 16 20 24 27
+Block
+61.0
+61.5
+62.0
+Segmentation mIoU ↑
+Encoder
+Predictor
+0
+4
+8
+12 16 20 24 27
+Block
+3.8
+4.0
+Depth RMSE ↓
+Figure S2
+Probing across predictor blocks. Linear-probe segmentation mIoU on Cityscapes (left) and depth
+RMSE on KITTI (right) for each block of the HiDi predictor at 280×518. Dashed: the encoder (multi-layer DINOv2-B);
+dotted: block 24, reported in the main paper.
+Table S14
+Probing across predictor blocks (HiDi, 280×518). Segmentation on Cityscapes, depth on KITTI.
+Features
+mIoU↑
+AbsRel↓
+RMSE↓
+δ1 ↑
+Encoder
+61.55
+0.108
+3.890
+87.2
+Block 0
+61.47
+0.117
+4.104
+85.6
+Block 4
+61.85
+0.101
+3.763
+88.8
+Block 8
+61.82
+0.099
+3.715
+89.3
+Block 12
+61.84
+0.101
+3.738
+89.0
+Block 16
+61.09
+0.108
+3.905
+87.5
+Block 20
+60.87
+0.110
+3.922
+87.4
+Block 24
+61.68
+0.099
+3.652
+89.7
+Block 27
+62.34
+0.099
+3.657
+89.6
+E.4
+Readout Heads for Figure 1
+The segmentation and depth maps in Fig. 1 are read out directly from HiDi’s predicted latents, i.e. the model’s
+output in the 768-dimensional feature space of the encoder, not from the predictor’s internal features used in
+Sec. E. Predicted latents are generated by iterative denoising and deviate slightly from encoder features of real
+frames, so heads trained only on clean features degrade when applied to them. For visualization we therefore
+train readout heads on a mix of clean and predicted latents. These heads are used only for visualization.
+Heads.
+Both heads are linear and follow the probes above, applied to 20×37×768 latents: batch normaliza-
+tion and a 1×1 convolution to 19 Cityscapes classes for segmentation, and batch normalization, 4× bilinear
+upsampling and a 1×1 convolution to 256 depth bins over [0, 80] m for depth, decoded as the expected bin
+center.
+Data.
+We sample 2,000 windows from driving sequences (1,800 for training, 200 for validation), each with 5
+context frames at 10 Hz and the frames 0.5 s and 1.0 s ahead. Labels are pseudo-labels on the real frames from
+Mask2Former [8] (Swin-L, Cityscapes) for segmentation and Depth Anything V2 [50] (Metric Outdoor, Large)
+for depth. Each window yields five training samples, all labeled with the pseudo-labels of the corresponding
+real frame: the encoder latents of the real frames at 0, 0.5 and 1.0 s, and HiDi’s predicted latents at 0.5 and
+1.0 s, obtained by rolling out HiDi from the 5 context frames with the sampling settings of the main paper.
+This gives 9,000 training and 1,000 validation samples.
+Training.
+The heads are trained as the probes of Sec. E.
+21
+
+
+[PDF page 22]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+203M
+(w768)
+359M
+(w1024)
+454M
+(w1152)
+Model size (parameters)
+130
+140
+150
+160
+170
+180
+Mean FVD 16s
+169.7
+152.5
+136.2
+Figure S3
+Model scaling. Mean FVD 16s↓over the four evaluation sets versus predictor size. All models: 28
+blocks, 196×336, identical data and schedule.
+F
+Model Scaling
+To test how HiDi scales with model size, we train predictors of width 768, 1024 and 1152 with the same
+depth (28 blocks), data and schedule as HiDi at 196×336: one epoch (87.5K steps, batch size 256), K=5,
+C=20, S=C. Only the width and number of heads change. FVD improves monotonically with size on all
+four sets and at both horizons (Fig. S3): from 203M to 454M parameters, the mean FVD drops from 129.8 to
+94.0 at 6 s and from 169.7 to 136.2 at 16 s.
+G
+Qualitative Results
+Figs. S4 to S11 show additional 16 s rollouts from the same initial context, with frames at 0, 4, 8, 12 and 16 s.
+Each comparison shows HiDi + self-rollout in the top row and two baselines below. Clip source is held-out
+OpenDV clips. Videos of all rollouts are included in the supplementary archive.
+22
+
+
+[PDF page 23]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Figure S4
+HiDi + self-rollout vs. Epona and Cosmos 2.5. Epona fails, while Cosmos 2.5 slows down at the
+green light.
+Figure S5
+HiDi + self-rollout vs. Cosmos 3 Nano and Orbis. Orbis degrades towards the end, while Cosmos 3
+Nano produces inconsistent traffic lanes.
+Figure S6
+HiDi + self-rollout vs. Vista and Epona. Both Vista and Epona degrade quickly.
+23
+
+
+[PDF page 24]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Figure S7
+HiDi + self-rollout vs. Orbis and Epona. In an off-road scene, Orbis and Epona fail to generate
+realistic rollouts.
+Figure S8
+HiDi + self-rollout vs. Cosmos 3 Nano and Cosmos 2.5. In a turning scene, Cosmos 3 Nano fails
+after a few seconds.
+Figure S9
+HiDi + self-rollout vs. Orbis and Epona. Orbis freezes and object shapes smear, while Epona fails
+quickly.
+24
+
+
+[PDF page 25]
+HiDi: Long-Horizon World Model Pretraining in High-Dimensional Semantic Space
+Figure S10
+HiDi + self-rollout vs. Vista and Cosmos 3 Nano. In a turning scene, both Vista and Cosmos 3
+Nano fail to generate realistic rollouts.
+Figure S11
+HiDi + self-rollout vs. Cosmos 2.5 and Vista. Vista fails on this scene, and Cosmos 2.5 slows the
+scene down.
+25
