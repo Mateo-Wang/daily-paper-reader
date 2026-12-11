@@ -26,6 +26,7 @@ function testThemeCssStructureAndResponsiveTiers() {
   assert.ok(css.includes('body.dpr-dark.dpr-paper-page'), 'must override legacy app.css dark purple paper-page rules');
   assert.ok(css.includes('html.dpr-dark') && css.includes('body.dpr-dark .content'), 'dark mode must paint html and .content canvas dark');
   assert.ok(css.includes('overscroll-behavior: contain'), 'sidebar must isolate overscroll from main content');
+  assert.ok(css.includes('@media (min-width: 1024px)') && css.includes('height: 100dvh !important'), 'desktop/tablet landscape must use independent disjoint scroll panes');
   assert.ok(css.includes('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important'), 'mobile paper hero actions must use 2-column grid');
 }
 

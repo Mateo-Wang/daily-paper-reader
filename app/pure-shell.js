@@ -227,7 +227,17 @@
     backToTopBtn.title = '返回顶部';
     backToTopBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
     backToTopBtn.addEventListener('click', function () {
-      window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+      var behavior = prefersReducedMotion() ? 'auto' : 'smooth';
+      var scroller = getContentScroller();
+      if (scroller) {
+        try {
+          scroller.scrollTo({ top: 0, behavior: behavior });
+        } catch (_) {
+          scroller.scrollTop = 0;
+        }
+      } else {
+        window.scrollTo({ top: 0, behavior: behavior });
+      }
     });
     document.body.appendChild(backToTopBtn);
 
@@ -324,11 +334,29 @@
     updateTopbarTitle();
   }
 
+  function getContentScroller() {
+    if (isOverlayViewport()) return null;
+    var el = document.querySelector('.content');
+    return el || null;
+  }
+
+  function bindContentScrollListener() {
+    var el = document.querySelector('.content');
+    if (!el || el.dataset.dprScrollBound) return;
+    el.dataset.dprScrollBound = '1';
+    el.addEventListener('scroll', onScroll, { passive: true });
+  }
+
   /* ---------------- 滚动进度与顶栏毛玻璃状态 ---------------- */
   function updateScrollUi() {
     scrollRaf = 0;
-    var scrollY = window.scrollY || document.documentElement.scrollTop || 0;
-    var docHeight = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    var scroller = getContentScroller();
+    var scrollY = scroller
+      ? (scroller.scrollTop || 0)
+      : (window.scrollY || document.documentElement.scrollTop || 0);
+    var docHeight = scroller
+      ? Math.max(1, scroller.scrollHeight - scroller.clientHeight)
+      : Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
     var ratio = Math.min(1, Math.max(0, scrollY / docHeight));
 
     if (progressBar) {
@@ -370,10 +398,12 @@
 
   function observeContent() {
     enhanceRenderedContent();
+    bindContentScrollListener();
     if (contentObserver || typeof window.MutationObserver !== 'function') return;
     var target = document.getElementById('main') || document.body;
     contentObserver = new window.MutationObserver(function () {
       enhanceRenderedContent();
+      bindContentScrollListener();
     });
     contentObserver.observe(target, { childList: true, subtree: true });
   }
@@ -421,7 +451,8 @@
   }
 
   function bindIndependentPaneScrolling() {
-    // 1. 捕获阶段按指针实时坐标分发滚轮，彻底破解 macOS/Safari/Chrome 惯性滚动锁定（右→左、左→右均无需点击）
+    // 桌面/iPad 横屏双栏模式已将左右彻底拆分为互不嵌套的独立同级滚动容器（.dpr-sidebar-body 与 .content）。
+    // 仅在极端跨栏惯性残留（指针已移入另一栏但 wheel 目标仍锁在旧栏）时瞬时交接，平时 100% 放行原生合成器滚动。
     window.addEventListener('wheel', function (e) {
       if (e.ctrlKey || e.metaKey) return;
       if (e.target && e.target.closest && e.target.closest('select')) return;
@@ -431,44 +462,47 @@
       var inSidebar = pointInRect(e.clientX, e.clientY, info.rect);
       var targetInSidebar = !!(e.target && info.sidebar.contains(e.target));
 
-      if (inSidebar) {
+      if (inSidebar && !targetInSidebar) {
         var dy = normalizeWheelDelta(e.deltaY, e.deltaMode, info.bodyEl.clientHeight);
         if (dy !== 0) {
-          e.preventDefault();
+          if (e.cancelable) e.preventDefault();
           var maxScroll = Math.max(0, info.bodyEl.scrollHeight - info.bodyEl.clientHeight);
           info.bodyEl.scrollTop = Math.min(maxScroll, Math.max(0, info.bodyEl.scrollTop + dy));
-        } else if (Math.abs(e.deltaX) > 0) {
-          e.preventDefault();
         }
         return;
       }
 
-      // 指针已移至右侧正文，但浏览器仍把 wheel 目标锁在左侧栏时，强制接管并滚动右侧正文
-      if (targetInSidebar) {
-        var pageDy = normalizeWheelDelta(e.deltaY, e.deltaMode, window.innerHeight);
-        var pageDx = normalizeWheelDelta(e.deltaX, e.deltaMode, window.innerWidth);
+      if (!inSidebar && targetInSidebar) {
+        var scroller = getContentScroller();
+        var pageDy = normalizeWheelDelta(e.deltaY, e.deltaMode, scroller ? scroller.clientHeight : window.innerHeight);
+        var pageDx = normalizeWheelDelta(e.deltaX, e.deltaMode, scroller ? scroller.clientWidth : window.innerWidth);
         if (pageDy !== 0 || pageDx !== 0) {
-          e.preventDefault();
-          try {
-            window.scrollBy({ top: pageDy, left: pageDx, behavior: 'instant' });
-          } catch (_) {
-            window.scrollBy(pageDx, pageDy);
+          if (e.cancelable) e.preventDefault();
+          if (scroller) {
+            scroller.scrollTop += pageDy;
+          } else {
+            try {
+              window.scrollBy({ top: pageDy, left: pageDx, behavior: 'instant' });
+            } catch (_) {
+              window.scrollBy(pageDx, pageDy);
+            }
           }
         }
       }
     }, { passive: false, capture: true });
 
-    // 2. 触控端（iPad 横屏等双栏场景）：手指落入侧栏瞬间中止右侧残留惯性，首次拖动即刻响应左侧
+    // 触控端：手指落入另一栏时立刻中止旧栏残留惯性，首次拖动即刻响应新栏
     document.addEventListener('touchstart', function (e) {
       var info = getActiveSidebarForScroll();
-      if (!info || !e.touches || !e.touches[0]) return;
+      if (!info || !info.bodyEl || !e.touches || !e.touches[0]) return;
       var t = e.touches[0];
+      var scroller = getContentScroller();
       if (pointInRect(t.clientX, t.clientY, info.rect)) {
-        try {
-          window.scrollTo({ top: window.scrollY, left: window.scrollX, behavior: 'instant' });
-        } catch (_) {
-          window.scrollTo(window.scrollX, window.scrollY);
+        if (scroller) {
+          scroller.scrollTop = scroller.scrollTop;
         }
+      } else if (info.bodyEl) {
+        info.bodyEl.scrollTop = info.bodyEl.scrollTop;
       }
     }, { passive: true, capture: true });
   }
