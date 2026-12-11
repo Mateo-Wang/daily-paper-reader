@@ -21,6 +21,10 @@ function testThemeCssStructureAndResponsiveTiers() {
   assert.ok(css.includes('body.dpr-dark'), 'must provide full dark mode palette');
   assert.ok(css.includes('.dpr-table-scroll'), 'must provide responsive table scroll container');
   assert.ok(css.includes('.katex-display'), 'must make KaTeX display formulas horizontally scrollable');
+  assert.ok(css.includes('.sidebar-toggle'), 'must hide legacy docsify sidebar-toggle button');
+  assert.ok(css.includes('body.dpr-no-fs-picker .paper-meta-obsidian-row'), 'must hide unsupported obsidian picker on mobile browsers');
+  assert.ok(css.includes('body.dpr-dark.dpr-paper-page'), 'must override legacy app.css dark purple paper-page rules');
+  assert.ok(css.includes('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important'), 'mobile paper hero actions must use 2-column grid');
 }
 
 function testPureShellSyntaxAndIndexIntegrity() {
@@ -46,6 +50,11 @@ function testHomepageAndSidebarCleaned() {
   assert.ok(readme.includes('data-dpr-home-surveys'), 'homepage should keep literature surveys');
   assert.ok(!readme.includes('dpr-home-frontier-card'), 'stale frontier card should be removed from homepage');
   assert.ok(!readme.includes('dpr-home-hotwords-card'), 'dead deepseek hotwords card should be removed');
+  assert.ok(!readme.includes('daily_fetch.py') && !readme.includes('通胀警告'), 'homepage brief must read as a global research overview, not a pipeline log');
+  assert.ok(!readme.includes('**'), 'homepage HTML brief must not leak raw markdown asterisks');
+
+  const shell = fs.readFileSync('app/pure-shell.js', 'utf8');
+  assert.ok(shell.includes('dpr-no-fs-picker'), 'pure-shell must detect missing showDirectoryPicker on mobile/tablet browsers');
 
   const sidebar = fs.readFileSync('docs/_sidebar.md', 'utf8');
   assert.ok(!sidebar.includes('dpr-frontier-sidebar'), 'stale frontier block should be removed from sidebar');

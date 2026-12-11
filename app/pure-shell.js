@@ -377,12 +377,21 @@
   }
 
   function init() {
+    if (document.body && typeof window.showDirectoryPicker !== 'function') {
+      document.body.classList.add('dpr-no-fs-picker');
+    }
     buildChrome();
     applyTheme(currentTheme(), false);
     applyFontScale(currentFontScale(), false);
     observeSidebarClass();
     observeContent();
     updateScrollUi();
+
+    document.addEventListener('click', function (e) {
+      if (isOverlayViewport() && e.target.closest('#dpr-sidebar-v2 a')) {
+        setDrawerOpen(false);
+      }
+    });
 
     window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', function () {

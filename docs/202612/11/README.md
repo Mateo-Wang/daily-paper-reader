@@ -7,7 +7,11 @@
 - 速读区：0
 
 ## 今日简报（AI）
-2026-12-11 经多通道全窗口抓取（固化工具 `src/daily_fetch.py` 回扫补齐 3,061 篇未见 arXiv 候选与 236 篇 HF Daily，零覆盖缺口）及 `src/daily_triage.py` 初筛后，累计全文精读 21 篇并经三维锚点校准与代码闸门筛选（中位数 7.48，≥8.5 占比 14.3%，零通胀警告），共入库 10 篇（自动驾驶 8 篇、具身机器人 2 篇；优先精读 5 篇）。今日主线高度聚焦于**驾驶 VLA 想象交互自改进、零推理延迟 3D/LiDAR 几何内化与可编程驾驶世界模型**：InteractVLA（8.70）以非对称动作—转移双 Transformer 闭合多步想象交互 GRPO 并在 Bench2Drive 达 91.13 DS；GeoAuto（8.68）与 JoLI（8.32）分别在驾驶 VLA 与驾驶世界模型中验证了“训练期硬几何监督 + 推理期零开销剥离”的最优性价比；Speculative Rendering（8.56）将生成式闭环 RL 采样成本削减 42%；Seoul Drive Model（8.44）与 DriveVerse（8.20）分别推进了城市级可编程交通世界模型与可解性校验对抗闭环评测；具身方向则由 Steer-S1（8.42）和 RoboLive（8.08）分别突破可引导世界动作模型缩放与冻结 VLM 注意力免解码实时控制。
+今日研究聚焦于**端到端自动驾驶 VLA 的闭环自改进、零推理开销的三维几何内化，以及高可控驾驶世界模型与闭环压测**三条主线。在策略自我进化方面，**InteractVLA** 以非对称动作—转移双 Transformer 把潜空间多步想象交互直接转化为 GRPO 训练经验并在推理期零开销剥离；**HARP** 则通过在线事后反思与测试时前瞻验证，推动策略在困难长尾子集上持续纠偏。
+
+在三维空间感知与仿真加速方面，**GeoAuto** 与 **JoLI** 分别在驾驶 VLA 和 RGB+360° LiDAR 双流驾驶世界模型中验证了“训练期硬几何监督、推理期无损剥离”的高性价比范式；**Speculative Rendering** 将投机解码引入生成式闭环 RL 采样以大幅压缩渲染等待与算力开销，**Seoul Drive Model**、**DriveVerse** 与 **Out of Nowhere** 则从城市级可编程交通世界、可解性校验对抗闭环到免训练弱势道路使用者注入，系统推进了真实感仿真与安全压力测试。
+
+具身机器人方向同步呼应了“高效缩放与实时推理”主题：**Steer-S1** 通过可引导预训练显著拉高世界-动作模型的缩放效率并压低 VLM 调用成本，**RoboLive** 则绕开自回归文本解码、直接从冻结 VLM 的 prefill 潜空间注意力读取连续目标，实现高频实时抓取与操控。
 
 ## 精读区
 1. [InteractVLA: Self-Improving Autonomous Driving through Imagined Interaction](/202612/11/2612.14504-interactvla-self-improving-autonomous-driving-through-imagined-interaction) （8.7/10）

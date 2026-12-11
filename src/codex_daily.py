@@ -466,9 +466,10 @@ def render_daily(renderer, root: Path, day: str, records: list[dict], client: Co
             items.append({"title": title, "section": section, "tldr": meta.get("tldr", ""),
                           "evidence_level": meta.get("evidence_level", "legacy")})
     summary = fallback_summary or (client.structured(
-        "基于今天累计收录的全部论文，用中文写3-5句研究简报，说明值得关注的具体方法或问题，"
-        "区分仅摘要/部分全文与全文分析，不夸大证据，不添加输入未提供的结论。",
-        {"date": day, "papers": items}, BRIEF_SCHEMA)["summary"] if items else "今日检索完成，暂无新的相关论文。")
+        "站在全局研究视角，基于今天累计收录的全部论文用中文写 2-3 段精炼自然段，"
+        "全局梳理今天这些工作共同关注的核心研究问题、主要技术主线与跨篇路线对照，帮读者快速看懂全天研究全景；"
+        "严禁提及抓取篇数、初筛淘汰/删除数量、脚本名或打分闸门/中位数等流水线工程细节，不夸大证据，不添加输入未提供的结论。",
+        {"date": day, "papers": items}, BRIEF_SCHEMA)["summary"] if items else "今日暂无新收录的相关研究论文。")
     common = dict(docs_dir=str(docs), date_str=day, date_label=renderer.format_date_str(day),
                   deep_entries=deep, quick_entries=quick, recommend_exists=True,
                   run_count=state["run_count"], generated_at=generated, summary=summary)

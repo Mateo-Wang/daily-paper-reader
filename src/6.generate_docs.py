@@ -978,31 +978,25 @@ def build_daily_brief_summary(
         )
 
     fallback = (
-        f"- 今日共生成 {total_count} 篇推荐（精读 {len(deep_entries)} 篇，速读 {len(quick_entries)} 篇）\n"
+        "今日收录的研究围绕自动驾驶、具身智能与世界模型的核心技术问题展开。\n"
         + "\n".join(highlight)
-        + "\n- 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。"
+        + "\n建议结合左侧目录按研究主题通览各篇方法与实验结论。"
     )
 
     if LLM_CLIENT is None:
         return fallback
 
     system_prompt = (
-        "你是日报编辑，请输出 3 句以内、吸引人、简洁但具体的中文总结。"
-        "内容必须基于给定的推荐数据，不要编造论文信息。"
+        "你是自动驾驶与具身智能领域的研究主编。请站在全局研究视角，用 2-3 段流畅精炼的中文自然段"
+        "概括今天收录的论文整体在研究什么核心问题、呈现出哪几条主要技术脉络或路线对照，以及关键突破。"
+        "严禁提及抓取数量、初筛淘汰/删除了多少篇、脚本文件名、中位数/评分闸门或通胀警告等流水线过程信息。"
+        "内容必须忠实于给定的论文信息，不要编造。"
     )
     user_prompt = (
         f"日报日期：{date_label}\n"
-        f"状态：{run_status}\n"
-        f"总数：{total_count} 篇\n"
-        f"精读：{len(deep_entries)} 篇\n"
-        f"速读：{len(quick_entries)} 篇\n"
-        f"精读列表（含分数）：{json.dumps(deep_preview, ensure_ascii=False)}\n"
-        f"速读列表（含分数）：{json.dumps(quick_preview, ensure_ascii=False)}\n\n"
-        "请按以下格式输出：\n"
-        "1) 一句概括今天做了什么，适合标题感官。\n"
-        "2) 一句给出最值得看的 1~2 个方向/结论。\n"
-        "3) 一句给出下步建议（面向普通读者）。\n"
-        "直接输出 1-3 行文本，不要 Markdown 标题，也不要 JSON。"
+        f"精读列表：{json.dumps(deep_preview, ensure_ascii=False)}\n"
+        f"速读列表：{json.dumps(quick_preview, ensure_ascii=False)}\n\n"
+        "请直接输出 2-3 段全局研究视角概览（不要 Markdown 标题，不要 JSON，不要汇报抓取/筛选/删除数量）。"
     )
     try:
         content = call_llm_text(
