@@ -24,6 +24,7 @@ function testThemeCssStructureAndResponsiveTiers() {
   assert.ok(css.includes('.sidebar-toggle'), 'must hide legacy docsify sidebar-toggle button');
   assert.ok(css.includes('body.dpr-no-fs-picker .paper-meta-obsidian-row'), 'must hide unsupported obsidian picker on mobile browsers');
   assert.ok(css.includes('body.dpr-dark.dpr-paper-page'), 'must override legacy app.css dark purple paper-page rules');
+  assert.ok(css.includes('html.dpr-dark') && css.includes('body.dpr-dark .content'), 'dark mode must paint html and .content canvas dark');
   assert.ok(css.includes('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important'), 'mobile paper hero actions must use 2-column grid');
 }
 

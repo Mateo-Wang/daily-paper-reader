@@ -61,7 +61,9 @@
 
   function applyTheme(theme, persist) {
     var dark = theme === 'dark';
+    document.documentElement.classList.toggle('dpr-dark', dark);
     document.documentElement.classList.toggle('dpr-dark-init', dark);
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
     if (document.body) {
       document.body.classList.toggle('dpr-dark', dark);
     }
