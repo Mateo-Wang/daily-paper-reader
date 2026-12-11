@@ -56,6 +56,11 @@ function testHomepageAndSidebarCleaned() {
 
   const shell = fs.readFileSync('app/pure-shell.js', 'utf8');
   assert.ok(shell.includes('dpr-no-fs-picker'), 'pure-shell must detect missing showDirectoryPicker on mobile/tablet browsers');
+  assert.ok(shell.includes('scrollInstantTop') && shell.includes('dpr-route-rendered'), 'pure-shell must reset scroll to top on route navigation');
+
+  const plugin = fs.readFileSync('app/docsify-plugin.js', 'utf8');
+  assert.ok(plugin.includes('auto2top: true'), 'Docsify config must enable auto2top');
+  assert.ok(plugin.includes('dpr-route-rendered'), 'Docsify doneEach must notify route rendered and reset scroll');
 
   const sidebar = fs.readFileSync('docs/_sidebar.md', 'utf8');
   assert.ok(!sidebar.includes('dpr-frontier-sidebar'), 'stale frontier block should be removed from sidebar');

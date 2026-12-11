@@ -378,7 +378,29 @@
     contentObserver.observe(target, { childList: true, subtree: true });
   }
 
+  function scrollInstantTop() {
+    var hash = String((window.location && window.location.hash) || '');
+    if (/[?&]id=/.test(hash)) return;
+    if (document.body) {
+      document.body.classList.remove('dpr-drawer-open');
+    }
+    try {
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    } catch (_) {
+      window.scrollTo(0, 0);
+    }
+    if (document.documentElement) document.documentElement.scrollTop = 0;
+    if (document.body) document.body.scrollTop = 0;
+    var contentEl = document.querySelector('.content');
+    if (contentEl && contentEl.scrollTop) contentEl.scrollTop = 0;
+  }
+
   function init() {
+    if (window.history && 'scrollRestoration' in window.history) {
+      try {
+        window.history.scrollRestoration = 'manual';
+      } catch (_) {}
+    }
     if (document.body && typeof window.showDirectoryPicker !== 'function') {
       document.body.classList.add('dpr-no-fs-picker');
     }
@@ -392,6 +414,7 @@
     document.addEventListener('click', function (e) {
       if (isOverlayViewport() && e.target.closest('#dpr-sidebar-v2 a')) {
         setDrawerOpen(false);
+        scrollInstantTop();
       }
     });
 
@@ -402,10 +425,18 @@
     }, { passive: true });
     window.addEventListener('hashchange', function () {
       setDrawerOpen(false);
+      scrollInstantTop();
+      window.requestAnimationFrame(scrollInstantTop);
       window.setTimeout(function () {
         enhanceRenderedContent();
         updateScrollUi();
       }, 90);
+    });
+    document.addEventListener('dpr-route-rendered', function () {
+      setDrawerOpen(false);
+      scrollInstantTop();
+      enhanceRenderedContent();
+      updateScrollUi();
     });
 
     if (window.matchMedia) {

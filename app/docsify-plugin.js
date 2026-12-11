@@ -8,6 +8,7 @@ window.$docsify = {
   loadSidebar: false, // sidebar 由 app/dpr-sidebar.js 接管
   // 只在侧边栏展示论文列表标题，不展示文内小节（例如 Abstract）
   subMaxLevel: 0,
+  auto2top: true,
 
   // --- 核心：注册自定义插件 ---
   plugins: [
@@ -3787,6 +3788,33 @@ window.$docsify = {
         bindPdfPreviewToggle();
         bindObsidianExport();
         bindPaperFavorite();
+
+        // 路由切换完成后强制瞬时回到页面顶部（手机/iPad 抽屉解锁后也能稳定停在顶部，保留 ?id= 页内锚点）
+        try {
+          const currentHash = String(window.location.hash || '');
+          const hasSectionAnchor = /[?&]id=/.test(currentHash);
+          if (!hasSectionAnchor) {
+            if (document.body) {
+              document.body.classList.remove('dpr-drawer-open');
+            }
+            const scrollInstantTop = () => {
+              try {
+                window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+              } catch (_err) {
+                window.scrollTo(0, 0);
+              }
+              if (document.documentElement) document.documentElement.scrollTop = 0;
+              if (document.body) document.body.scrollTop = 0;
+              const contentEl = document.querySelector('.content');
+              if (contentEl && contentEl.scrollTop) contentEl.scrollTop = 0;
+            };
+            scrollInstantTop();
+            window.requestAnimationFrame(scrollInstantTop);
+          }
+          document.dispatchEvent(new Event('dpr-route-rendered'));
+        } catch {
+          // ignore
+        }
 
         // 论文页左右切换：更新导航列表并绑定事件（只绑定一次）
         updateNavState();
