@@ -1,0 +1,104 @@
+"""Tests for src/daily_fetch.py pagination, deduplication, and coverage assertions."""
+from __future__ import annotations
+
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+import daily_fetch  # noqa: E402
+
+
+def _make_feed(entries: list[tuple[str, str, str, list[str]]]) -> str:
+    body = []
+    for pid, title, published, cats in entries:
+        cat_xml = "".join(f'<category term="{c}" />' for c in cats)
+        body.append(
+            f"""<entry>
+  <id>http://arxiv.org/abs/{pid}v1</id>
+  <title>{title}</title>
+  <summary>Abstract for {title}</summary>
+  <published>{published}</published>
+  <updated>{published}</updated>
+  <author><name>Author A</name></author>
+  {cat_xml}
+</entry>"""
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        + "\n".join(body)
+        + "</feed>"
+    )
+
+
+def test_fetch_arxiv_window_paginates_until_cutoff():
+    calls: list[str] = []
+
+    def fake_fetcher(url: str) -> str:
+        calls.append(url)
+        if "start=0" in url:
+            return _make_feed(
+                [
+                    ("2612.15000", "Recent Paper 1", "2026-12-10T10:00:00Z", ["cs.CV"]),
+                    ("2612.14000", "Recent Paper 2", "2026-12-09T10:00:00Z", ["cs.CV"]),
+                ]
+            )
+        return _make_feed(
+            [
+                ("2612.11222", "Seoul Drive Model", "2026-12-07T14:49:11Z", ["cs.CV"]),
+                ("2612.00100", "Too Old Paper", "2026-12-01T10:00:00Z", ["cs.CV"]),
+            ]
+        )
+
+    cutoff = datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc)
+    items, stats = daily_fetch.fetch_arxiv_window(
+        "cat:cs.CV", cutoff, page_size=2, max_items=10, sleep_sec=0, fetcher=fake_fetcher
+    )
+    ids = [p["id"] for p in items]
+    assert len(calls) == 2
+    assert stats["reached_cutoff"] is True
+    assert "2612.11222" in ids
+    assert "2612.00100" not in ids
+
+
+def test_run_fetch_dedups_merges_hf_and_flags_gaps(tmp_path: Path):
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"seen": ["2612.15000v1"]}), encoding="utf-8")
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+
+    def fake_fetcher(url: str) -> str:
+        if "huggingface.co" in url:
+            return json.dumps([{"paper": {"id": "2612.11222", "title": "Seoul Drive Model", "upvotes": 42}}])
+        if "id_list=" in url:
+            return _make_feed([("2612.11222", "Seoul Drive Model", "2026-12-07T14:49:11Z", ["cs.CV"])])
+        return _make_feed(
+            [
+                ("2612.15000", "Already Seen", "2026-12-10T10:00:00Z", ["cs.CV"]),
+                ("2612.14000", "Unseen Paper", "2026-12-09T10:00:00Z", ["cs.CV"]),
+            ]
+        )
+
+    out_dir = tmp_path / "run"
+    manifest = daily_fetch.run_fetch(
+        day_str="20261211",
+        out_dir=out_dir,
+        categories=("cs.CV",),
+        lookback_days=7,
+        hf_days=2,
+        page_size=50,
+        state_path=state_path,
+        docs_dir=docs_dir,
+        fetcher=fake_fetcher,
+        sleep_sec=0,
+    )
+    unseen = json.loads((out_dir / "arxiv_unseen.json").read_text(encoding="utf-8"))
+    ids = {p["id"] for p in unseen}
+    assert "2612.15000" not in ids  # deduped from state.json
+    assert "2612.14000" in ids
+    assert "2612.11222" in ids  # backfilled via HF -> id_list!
+    assert manifest["complete"] is True
