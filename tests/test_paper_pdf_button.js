@@ -55,10 +55,15 @@ const r5 = resolvePaperLinks({
 assert.equal(r5.pdfUrl, '');
 assert.equal(r5.sourceUrl, '');
 
-// 6. Verify UI markup & CSS hooks
-assert.ok(plugin.includes('data-paper-pdf-row'), 'right metadata column should include data-paper-pdf-row');
-assert.ok(plugin.includes('data-paper-pdf-link'), 'right metadata column should include data-paper-pdf-link');
-assert.ok(plugin.includes('打开 PDF 原文'), 'PDF jump button text should be present');
-assert.ok(themeCss.includes('body.dpr-paper-page .paper-meta-row a.dpr-paper-pdf-btn'), 'theme.css should style PDF jump button');
+// 6. Verify single hero Open PDF button & removal of preview / right-column duplicate rows
+const heroSection = plugin.slice(
+  plugin.indexOf("lines.push('<div class=\"paper-hero-actions\">');"),
+  plugin.indexOf("lines.push('</header>');"),
+);
+assert.ok(heroSection.includes('class="dpr-pdf-download-link"'), 'hero should keep the single Open PDF button');
+assert.ok(heroSection.includes('打开 PDF'), 'hero button should be labeled 打开 PDF');
+assert.ok(!heroSection.includes('data-pdf-preview-toggle'), 'hero should not render the redundant PDF preview button');
+assert.ok(!plugin.includes('data-paper-pdf-row'), 'right metadata column should not render duplicate PDF/arXiv row');
+assert.ok(themeCss.includes('body.dpr-paper-page .markdown-section .paper-hero a.dpr-pdf-download-link'), 'theme.css should enforce white text on primary accent hero Open PDF button');
 
 console.log('paper PDF button unit tests passed (6 cases)');

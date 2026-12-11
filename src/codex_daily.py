@@ -292,15 +292,17 @@ def rank_papers(client: CodexClient, papers: list[dict], interests: list[dict]) 
 
 
 def full_text(source: ArxivSource, paper: dict, cache_dir: Path, max_chars: int = 160_000) -> dict:
+    """下载 PDF 并直接在内存中提取正文，不把原始 PDF 文件持久化保存到仓库或本地目录。"""
     pdf = cache_dir / f"{paper['id']}.pdf"
-    cache_dir.mkdir(parents=True, exist_ok=True)
     try:
-        if not pdf.exists():
+        if pdf.exists():
+            raw_bytes = pdf.read_bytes()
+        else:
             response = source.get(paper["pdf_url"])
-            if not response.content.startswith(b"%PDF"):
-                raise ValueError("响应不是 PDF")
-            pdf.write_bytes(response.content)
-        with fitz.open(pdf) as document:
+            raw_bytes = response.content
+        if not raw_bytes.startswith(b"%PDF"):
+            raise ValueError("响应不是 PDF")
+        with fitz.open(stream=raw_bytes, filetype="pdf") as document:
             if document.is_encrypted or not document.page_count:
                 raise ValueError("PDF 无可读页面")
             pages = [f"\n[PDF page {i + 1}]\n{page.get_text()}" for i, page in enumerate(document)]
@@ -311,9 +313,10 @@ def full_text(source: ArxivSource, paper: dict, cache_dir: Path, max_chars: int 
                 "text": text[:max_chars], "complete_text": text, "error": "",
                 "pages": len(pages), "total_chars": len(text), "supplied_chars": min(len(text), max_chars)}
     except (requests.RequestException, ValueError, RuntimeError) as exc:
-        pdf.unlink(missing_ok=True)
         return {"level": "abstract_only", "text": paper["abstract"], "complete_text": "",
                 "error": str(exc), "pages": 0, "total_chars": 0, "supplied_chars": len(paper["abstract"])}
+    finally:
+        pdf.unlink(missing_ok=True)
 
 
 def analyze(client: CodexClient, paper: dict, evidence: dict) -> dict:
