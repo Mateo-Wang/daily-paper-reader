@@ -1046,4 +1046,4 @@ VLA、跨本体操作与导航、人机协作，关注可泛化的控制能力
 - [What Transfers to Action: Linking VLM Capabilities to VLA Performance](#/202612/05/2612.05699v1-what-transfers-to-action-linking-vlm-capabilities-to-vla-performance)（中心研究；full_text）。基于“统一多视角/时序 VQA 基准 -> 配对 VLA 闭环相关测算 -> 反事实解码层单投影补丁干预与跨模型定向敏感通道回归”三步实证链条定位 VLM 向 VLA 迁移的有效知识层与漏损点。 [原始来源](https://arxiv.org/abs/2612.05699v1)
 - [RAMACoBench: A Real-Time Asynchronous Closed-Loop Benchmark for Autonomous Driving under Realistic Temporal Constraints](#/202612/09/2612.10347v1-ramacobench-a-real-time-asynchronous-closed-loop-benchmark-for-autonomous-driving-under-realistic-te)（中心研究；full_text）。仿真器与算法主机物理/进程异步解耦 + 动态天气长时序路线 + 滑动窗口在线时变评测 + 分层多维指标（安全机会合规度、双锚点指数舒适度、贴现交通和谐度、效率门控综合分）。 [原始来源](https://arxiv.org/abs/2612.10347v1)
 
-- [2026-12-11 研究脉络简报](/202612/11/research_digest.md) · [多源发现记录](/202612/11/discovery.md)（入库 6 篇：驾驶 4 篇、具身 2 篇）
+- [2026-12-11 研究脉络简报](/202612/11/research_digest.md) · [多源发现记录](/202612/11/discovery.md)（入库 10 篇：驾驶 8 篇、具身 2 篇）

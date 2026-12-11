@@ -48,14 +48,14 @@
       <span class="dpr-home-dashboard-kicker">2026-12-11</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 6 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 10 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>6</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>10</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-11 02:42:08 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-11 07:58:52 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -66,7 +66,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>2026-12-11 共初筛 222 篇未见候选，全文精读 12 篇并经三维锚点校准与代码闸门筛选，最终入库 6 篇（驾驶 4 篇、具身机器人 2 篇；优先精读 3 篇）。今日主线高度聚焦于**零额外推理延迟的 3D 几何内化与闭环 RL 算力加速**：GeoAuto（8.68）以训练期输出级点图与类别无关占据监督显著提升纯视觉驾驶 VLA 规划且推理期零开销；Speculative Rendering（8.56）将投机解码引入生成式驾驶仿真闭环 GRPO 采样，削减 42% H100 算力成本；Steer-S1（8.42）通过 6,500 小时可引导预训练与 GPM 打通前沿 VLM 与 WAM 的高效协同；此外，HARP+FLUTE（8.32）、Out of Nowhere（8.18）与 RoboLive（8.08）分别在事后反思改进、Euro NCAP 风格遮挡儿童压力测试以及 VLM 注意力免解码实时操作上给出扎实实证。</p>
+<p>2026-12-11 经多通道全窗口抓取（固化工具 `src/daily_fetch.py` 回扫补齐 3,061 篇未见 arXiv 候选与 236 篇 HF Daily，零覆盖缺口）及 `src/daily_triage.py` 初筛后，累计全文精读 21 篇并经三维锚点校准与代码闸门筛选（中位数 7.48，≥8.5 占比 14.3%，零通胀警告），共入库 10 篇（自动驾驶 8 篇、具身机器人 2 篇；优先精读 5 篇）。今日主线高度聚焦于**驾驶 VLA 想象交互自改进、零推理延迟 3D/LiDAR 几何内化与可编程驾驶世界模型**：InteractVLA（8.70）以非对称动作—转移双 Transformer 闭合多步想象交互 GRPO 并在 Bench2Drive 达 91.13 DS；GeoAuto（8.68）与 JoLI（8.32）分别在驾驶 VLA 与驾驶世界模型中验证了“训练期硬几何监督 + 推理期零开销剥离”的最优性价比；Speculative Rendering（8.56）将生成式闭环 RL 采样成本削减 42%；Seoul Drive Model（8.44）与 DriveVerse（8.20）分别推进了城市级可编程交通世界模型与可解性校验对抗闭环评测；具身方向则由 Steer-S1（8.42）和 RoboLive（8.08）分别突破可引导世界动作模型缩放与冻结 VLM 注意力免解码实时控制。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -75,12 +75,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">6 篇</strong>
+    <strong class="dpr-home-dashboard-count">10 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="GeoAuto: Output-Level Geometry Supervision for Driving VLAs">GeoAuto: Output-Level Geometry Supervision for Driving VLAs</span></li><li><span class="dpr-home-dashboard-paper-title" title="Scalable Rollout Generation for Generative Driving Simulators">Scalable Rollout Generation for Generative Driving Simulators</span></li><li><span class="dpr-home-dashboard-paper-title" title="Steer-S1: Scaling World-Action Models via Steerability Pretraining">Steer-S1: Scaling World-Action Models via Steerability Pretraining</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="InteractVLA: Self-Improving Autonomous Driving through Imagined Interaction">InteractVLA: Self-Improving Autonomous Driving through Imagined Interaction</span></li><li><span class="dpr-home-dashboard-paper-title" title="GeoAuto: Output-Level Geometry Supervision for Driving VLAs">GeoAuto: Output-Level Geometry Supervision for Driving VLAs</span></li><li><span class="dpr-home-dashboard-paper-title" title="Scalable Rollout Generation for Generative Driving Simulators">Scalable Rollout Generation for Generative Driving Simulators</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>4</strong></span><span class="dpr-home-dashboard-tag">Agentic Policy <strong>2</strong></span><span class="dpr-home-dashboard-tag">Closed-Loop Sim <strong>2</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>2</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>2</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>8</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>5</strong></span><span class="dpr-home-dashboard-tag">Closed-Loop Sim <strong>3</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>2</strong></span><span class="dpr-home-dashboard-tag">Agentic Policy <strong>2</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">

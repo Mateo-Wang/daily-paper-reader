@@ -1,0 +1,2851 @@
+=== PAGE 1 ===
+InteractVLA: Self-Improving Autonomous Driving through Imagined Interaction
+Pin Tang1
+Guoqing Wang1
+Xiangxuan Ren1
+Haoyu Zhao2
+Guodongfang Zhao3
+Liping Hou3
+Chao Ma1*
+1 MoE Key Lab of Artificial Intelligence, AI Institute, Shanghai Jiao Tong University
+2 National University of Singapore
+3 Huawei Noah’s Ark Lab
+{pin.tang, guoqing.wang, bunny_renxiangxuan, chaoma}@sjtu.edu.cn
+zhaohaoyu@nus.edu.sg
+{zhaoguodongfang, houliping1}@huawei.com
+Project page: https://interactvla.github.io/
+Abstract
+Vision-Language-Action (VLA) models have shown strong
+potential for autonomous driving, yet their learning remains
+largely confined to fixed offline demonstrations. Such of-
+fline training provides little supervision from the states and
+consequences induced by the policy’s own decisions, limit-
+ing continual self-improvement. We present InteractVLA, a
+framework for self-improving autonomous driving through
+imagined interaction. Rather than using predicted futures
+only for reasoning or action evaluation, InteractVLA con-
+verts action-conditioned future transitions into multi-step
+policy-induced experience for policy optimization. To enable
+efficient imagined interaction, we introduce an Asymmetric
+Action-Transition Dual Transformer that jointly performs
+action generation and transition modeling within a single for-
+ward pass, while compact transition tokens capture action-
+induced changes without reconstructing complete future ob-
+servations. We further propose interaction-aware feedback to
+maintain reliable supervision as imagined states deviate from
+logged traffic, together with an interaction-specific return-
+to-go objective for temporal credit assignment under GRPO.
+On NAVSIM v1, NAVHARD, and Bench2Drive, InteractVLA
+achieves 93.2 PDMS, 41.2 EPDMS, and a Driving Score of
+91.13, respectively. Under 5-second continued planning on
+NAVSIM, it achieves 88.3 PDMS, outperforming DynVLA
+by 8.4 points. These results demonstrate the effectiveness
+of learning from imagined interactions for self-improving
+autonomous driving.
+1. Introduction
+Existing Vision-Language-Action (VLA) models [57, 83,
+84] for autonomous driving are primarily trained on fixed of-
+fline demonstrations. Although such data provides strong su-
+*Corresponding author.
+pervision for imitation learning, the training experience does
+not change with the policy itself: as the policy evolves, it re-
+ceives little new supervision from the states and outcomes in-
+duced by its own decisions. A self-improving driving policy
+should instead learn from such policy-induced experience.
+By interacting with the environment, the policy can explore
+alternative actions, observe their consequences, and use the
+resulting feedback to improve subsequent behavior [25, 47].
+In practice, however, collecting this experience in physical
+traffic is difficult to scale, since repeated exploration is costly
+and imperfect actions may introduce safety risks. This raises
+a fundamental question: how can driving models acquire suf-
+ficient interaction experience for self-improvement without
+extensive real-world trial and error?
+World models offer a promising route toward self-
+improvement by predicting plausible future states. However,
+many approaches are decision-centric: imagined futures are
+used to improve the current decision rather than to create new
+interaction experience for updating the policy. In Fig. 1(a),
+future predictions serve as auxiliary visual reasoning for the
+current observation [48, 56]. In Fig. 1(b), they evaluate or
+select among candidate trajectories generated from the same
+observed state [19, 66]. More recent methods jointly model
+future scenes and driving actions (Fig. 1(c)) [30, 43, 75], but
+the predicted future primarily remains part of the current
+prediction process. Across these formulations, the imagined
+state is not explicitly turned into the next policy-induced
+training state, evaluated for feedback, and used to update
+the policy. These examples do not explicitly close the full
+learning loop between action, consequence, feedback, and
+policy update.
+Closing this loop appears straightforward: one could re-
+cursively feed the predicted future state back to the VLA,
+turning the joint action-future prediction in Fig. 1(c) into
+the multi-step interaction illustrated in Fig. 1(d). At each
+step, the VLA predicts an action, the world model predicts
+its consequence, and the resulting state becomes the input
+arXiv:2612.14504v1  [cs.CV]  9 Dec 2026
+
+
+=== PAGE 2 ===
+Offline Future
+Predicted Trajectory
+Offline Trajectory
+Current Observations
+Attention
+Imagined Future
+(c) Joint Future-Action Prediction
+Next Interaction
+(d) Our InteractVLA
+VLA
+World Model
+Update
+VLA/
+Action Model
+World Model
+Feedback
+Interaction
+(a) Future as Visual Reasoning
+VLA
+(Visual Reasoning) 
+e.g. VLA-World, DynVLA
+(b) Future as Trajectory Selector
+VLA/
+Action Model
+World Model
+…
+…
+Select
+e.g. DriveWorld-VLA, AD-R1
+e.g. Cosmos 3, BrainWAM
+Figure 1. From decision-centric world modeling to imagined interaction. Existing approaches primarily use imagined futures within the
+current planning step, including (a) visual reasoning, (b) candidate trajectory selection, and (c) joint modeling of future scenes and driving
+actions. (d) InteractVLA instead learns through imagined interactions for self-improvement.
+to the next planning step. Such rollouts expose the policy
+to states induced by its own decisions and therefore pro-
+vide new experience for self-improvement. Making this idea
+practical, however, is non-trivial. First, repeatedly alternat-
+ing between action generation and future prediction makes
+multi-step interaction computationally expensive. Second,
+as imagined states progressively depart from logged traf-
+fic, conventional replay-based evaluation [48, 66] becomes
+increasingly unreliable. Third, optimizing individual interac-
+tion steps independently ignores how early decisions affect
+later states and downstream planning outcomes. Thus, the
+challenge is not merely to predict plausible futures, but to
+transform policy-induced futures into efficient, reliable, and
+temporally coherent learning experience.
+To this end, we introduce InteractVLA, a framework for
+self-improving autonomous driving through imagined inter-
+action. Unlike the decision-centric formulations in Fig. 1(a-
+c), InteractVLA explicitly closes the interaction-learning
+loop in Fig. 1(d): the VLA produces an action, the world
+model predicts the corresponding state transition, and the
+predicted state is fed back to the policy to continue interac-
+tion. The resulting multi-step trajectory is then evaluated
+to obtain feedback, which is propagated across interaction
+steps and used to update the VLA. The updated policy can
+subsequently generate new interactions, allowing its own
+decisions and consequences to continually expand the expe-
+rience used for optimization.
+To make this process efficient, we introduce an Asymmet-
+ric Action-Transition Dual Transformer with a VLA and a
+World Model pathway, which performs action generation
+and action-conditioned future prediction within a single for-
+ward pass. Instead of reconstructing complete future ob-
+servations, the world-modeling pathway represents action-
+induced changes between consecutive observations using
+compact transition tokens, substantially reducing the cost
+of imagined rollouts. The world-modeling pathway is used
+only during training to generate imagined interactions and is
+removed at inference. To maintain reliable learning signals
+as imagined states depart from logged traffic, we propose
+interaction-aware feedback that adaptively combines replay-
+based evaluation with learned estimates according to visual
+correspondence. Third, we introduce an interaction-specific
+return-to-go to propagate feedback across interaction steps
+and incorporate it into Group-Relative Policy Optimization
+(GRPO) [49] for self-improvement from multi-step imagined
+experience.
+We
+evaluate
+InteractVLA
+on
+NAVSIM
+[5]
+and
+Bench2Drive [21], together with continuation settings that
+assess planning over successive interaction steps.
+In-
+teractVLA achieves 93.2 PDMS under the standard 4-
+second NAVSIM setting and a Driving Score of 91.13 on
+Bench2Drive. Under 5-second continuation on NAVSIM,
+it further achieves 88.3 PDMS, outperforming the previ-
+ous state-of-the-art DynVLA by 10.5% relatively. These
+results demonstrate strong standard planning performance
+while validating the effectiveness of imagined interaction
+for continued planning under policy-induced states. Our
+contributions are summarized as follows:
+• We formulate imagined interaction as a learning paradigm
+for self-improving autonomous driving, where a VLA gen-
+erates experience from its own decisions through action-
+conditioned world-model rollouts and learns from the re-
+sulting consequences.
+• We propose InteractVLA, which enables efficient and re-
+liable imagined interaction through an Asymmetric Action-
+Transition Dual Transformer, interaction-aware feedback,
+and interaction-specific return-to-go optimization.
+• Extensive experiments demonstrate strong conventional
+closed-loop planning performance and substantial gains
+across successive imagined interaction steps, validating
+the effectiveness of the proposed learning paradigm.
+2. Related Work
+VLA for Autonomous Driving.
+Vision-language mod-
+els have recently been extended from driving scene un-
+
+
+=== PAGE 3 ===
+LayerNorm & FFN
+LayerNorm & FFN
+VLA Expert
+Transition Model
+LayerNorm & FFN
+LayerNorm & FFN
+Visual Tokens %#
+Action 
+Tokens &'#
+Transition 
+Tokens ()#
+Transition Decoder
+Imagined Future Visual Token (%#$%
+Next Interaction
+Asymmetric Action-Transition Attention
+×"
+Asymmetric Attention Mask
+Full
+attend
+Causal
+(triangular)
+#!
+#"
+$!
+$"
+Full
+attend
+Masked
+Transition 
+Queries
+Training and Inference
+Training Only
+Reward Model
+Vision
+Encoder
+Estimated Reward (*#
+Action 
+De-Tokenizer
+Trajectory ̂,#
+Figure 2. Asymmetric Action-Transition Dual Transformer. The VLA predicts action tokens, which are decoded into a continuous driving
+trajectory. Transition queries attend to action representations and predict transition tokens describing the corresponding scene changes. A
+transition decoder maps these tokens to future visual tokens, while the Reward Model provides trajectory feedback during training. Dashed
+components are removed at inference.
+derstanding to trajectory planning, leveraging large-scale
+multimodal knowledge for complex driving decisions [18].
+DriveVLM [55] and OmniDrive [57] integrate visual rea-
+soning with planning, while OpenDriveVLA [81] further
+unifies multimodal perception and action generation within
+VLA architectures. Recent studies increasingly introduce
+reinforcement learning to strengthen planning and reason-
+ing: AutoVLA [83] applies GRPO-based reinforcement
+fine-tuning, Drive-R1 [31] aligns reasoning with trajectory
+planning through task-specific rewards, and CLEAR [52]
+explores closed-loop reinforcement learning in driving simu-
+lators. They primarily optimize policies from offline supervi-
+sion or predefined rewards. Instead, InteractVLA constructs
+the learning environment itself through world modeling, en-
+abling the policy to learn from imagined interaction.
+World Models in Autonomous Driving.
+World mod-
+els have been increasingly explored for predictive mod-
+eling in autonomous driving. Early works focus on con-
+trollable future generation in image, occupancy, or latent
+spaces [9, 15, 28, 58, 61, 79]. More recent studies incor-
+porate future prediction into decision-making, including
+trajectory evaluation and selection [29, 80], joint future-
+action modeling [3, 82], and VLA training or reason-
+ing [19, 30, 40, 48, 56]. Despite increasingly tight cou-
+pling with planning, predicted futures are primarily used
+as supervision, reasoning context, or decision-time evalua-
+tion. In contrast, InteractVLA treats the world model as an
+interaction engine for policy learning, enabling imagined in-
+teraction and optimization from feedback across successive
+decisions.
+Policy Learning through Interaction and Imagination.
+Learning policies from imagined experience has been ex-
+tensively studied in model-based reinforcement learning.
+PlaNet [11] performs planning with learned latent dynamics,
+while the Dreamer family [12, 13] further optimizes poli-
+cies from imagined rollouts generated by a learned world
+model. In autonomous driving, recent VLA approaches
+explore reinforcement learning through trajectory-level re-
+wards or closed-loop interaction [31, 52, 83], while IRL-
+VLA [23] introduces a reward world model for efficient pol-
+icy optimization. GeRo [70] combines autoregressive latent
+scenario rollouts with reinforcement learning from safety
+and semantic feedback. InteractVLA instead focuses on
+action-conditioned imagined observations, interaction-aware
+feedback, and step-specific returns for policy optimization
+across successive decisions.
+3. Methodology
+3.1. Overview
+We present InteractVLA, a framework for self-improving
+autonomous driving. InteractVLA augments a driving VLA
+with a lightweight transition pathway that models action-
+conditioned scene evolution during training. An Asymmetric
+Action-Transition Dual Transformer couples action genera-
+tion and transition modeling within a shared forward pass
+while preserving an independent VLA pathway. Training
+proceeds in three stages. We first initialize action and transi-
+tion prediction on logged driving data, then learn trajectory
+feedback beyond the logged context, and finally optimize
+the VLA using model-generated experience.
+
+
+=== PAGE 4 ===
+VLA
+Transition 
+Model
+Joint Action-Transition Initialization
+VLA
+Transition 
+Model
+Interaction-Aware Feedback Modeling
+Self-Improvement through Imagined Interaction
+Reward 
+Model
+VLA
+Transition 
+Model
+Reward 
+Model
+…
+…
+…
+…
+Feedback
+Update
+…
+…
+…
+…
+! = 1
+! = 2
+! = %
+&'!
+"
+()#
+"
+&'#
+"
+()$
+"
+…
+…
+…
+)!
+Group Relative Policy Optimization
+Figure 3. Three-stage training pipeline of InteractVLA. Stage I jointly initializes action and transition prediction. Stage II learns
+interaction-aware trajectory feedback. Stage III performs policy optimization from multi-step imagined interactions.
+3.2. Asymmetric Action-Transition Dual Trans-
+former
+Modeling the consequence of a driving action typically re-
+quires a VLA for action prediction followed by a separate
+world model for future prediction. Such sequential execu-
+tion introduces substantial overhead during training. We in-
+stead integrate the two processes into an Asymmetric Action-
+Transition Dual Transformer, as illustrated in Fig. 2. It
+consists of an action pathway, instantiated by the driving
+VLA, and a lightweight transition pathway that models the
+self-induced scene changes.
+Action and Transition Representations. Given a driving
+observation Ot, the vision encoder extracts visual tokens Vt.
+The VLA autoregressively predicts action tokens
+ˆAt ∼πθ(· | Vt),
+(1)
+which are converted by an action de-tokenizer DA into a
+continuous driving trajectory,
+ˆτt = DA( ˆAt).
+(2)
+Throughout the paper, At denotes the discrete policy output
+and τt its decoded trajectory.
+Instead of predicting complete future observations, we
+represent scene changes using compact discrete transition
+tokens following [48] (see Supp. C.2 for more details). A
+transition tokenizer is pretrained on consecutive driving ob-
+servations and kept fixed thereafter. Conditioned on the
+representations produced during action generation, the tran-
+sition pathway predicts transition tokens ˆTt describing the
+corresponding change of the visual scene.
+Asymmetric Action-Transition Attention. Action and tran-
+sition prediction have a directional dependency: transition
+prediction should condition on the generated action, whereas
+action generation should remain independent of transition
+representations. We enforce this dependency using
+M =
+[︃Mcausal
+−∞
+0
+0
+]︃
+,
+(3)
+where rows and columns correspond to the action and tran-
+sition streams. The action stream follows standard causal
+attention and cannot attend to the transition stream, while
+transition queries fully attend to the action representations.
+The two pathways share attention computation but retain
+independent normalization and feed-forward layers. This
+design allows transition prediction to reuse VLA representa-
+tions without introducing additional dependencies into action
+generation.
+Transition Decoding. The transition pathway predicts com-
+pact scene changes rather than explicit future observations.
+A fixed transition decoder DT maps the predicted transition
+tokens to the corresponding future visual representation,
+˜Vt+1 = DT
+(︂
+Vt, ˆTt
+)︂
+.
+(4)
+The decoder directly produces visual tokens instead of recon-
+structing pixel-space images, avoiding an additional image-
+generation and vision-encoding process. Since action genera-
+tion does not depend on the transition pathway, all transition-
+related components can be removed at inference.
+3.3. Three-Stage Training
+3.3.1. Stage I: Joint Action-Transition Initialization
+As shown in Fig. 3, we first initialize the action and transi-
+tion pathways on logged driving data. Given logged visual
+tokens Vlog
+t , the action pathway is supervised with expert
+action tokens A∗
+t , while the transition pathway predicts the
+corresponding transition-token target T ∗
+t .
+The VLA is later exposed to visual representations pro-
+duced by the transition decoder, whose distribution differs
+from that of visual tokens extracted from real observations.
+We therefore additionally include reconstructed contexts dur-
+ing initialization. Given the transition target between two
+logged observations, we reconstruct
+˜Vt+1 = DT
+(︂
+Vlog
+t , T ∗
+t
+)︂
+,
+(5)
+and supervise the VLA to predict the corresponding expert
+action from ˜Vt+1. We refer to this reconstructed-context su-
+pervision as observation adaptation. These samples improve
+robustness to transition-decoder artifacts while preserving
+supervision on the logged distribution.
+
+
+=== PAGE 5 ===
+The Stage-I objective is
+LSFT = Lreal
+A
++ λT Lreal
+T
++ λRLrec
+A ,
+(6)
+where LA and LT denote token-level action and transition
+prediction losses. We initialize λR = 0 and gradually in-
+crease it during training. Reconstructed contexts are gener-
+ated without gradient propagation, and transition supervision
+is applied only to logged observation pairs.
+3.3.2. Stage II: Interaction-Aware Feedback Modeling
+Replay-based trajectory evaluation relies on logged future
+traffic and is most reliable when the evaluated context re-
+mains close to the recorded one. Once the visual context de-
+viates from logged traffic, the recorded future may no longer
+provide an accurate reference for evaluation. We therefore
+introduce a Reward Model to estimate traffic-dependent tra-
+jectory quality from the generated context.
+Following prior work [5, 19, 48, 83], we use PDMS as
+the feedback signal. We retain the replay-based estimates
+of drivable-area compliance, ego progress, and comfort, and
+adapt the NC and TTC components using transition-based
+predictions.
+Rather than replacing replay evaluation entirely, we com-
+bine the two estimates according to their visual correspon-
+dence. Let st ∈[0, 1] denote the similarity between an
+imagined visual context ˜Vt and its logged counterpart Vlog
+t
+.
+For each traffic-dependent component m ∈{NC, TTC},
+we compute
+˜qm
+t = stqm
+t,rep + (1 −st)qm
+t,rm,
+(7)
+where qm
+t,rep and qm
+t,rm denote the replay- and Reward-Model
+estimates (Fig. 3), respectively. Higher correspondence there-
+fore assigns greater weight to replay evaluation, while the
+Reward Model becomes increasingly important as the gener-
+ated context departs from logged traffic.
+The fused NC and TTC estimates are combined with the
+directly evaluated PDMS components to produce the trajec-
+tory reward. To improve reward estimation beyond expert
+demonstrations, we incorporate perturbation-aware supervi-
+sion with diverse suboptimal driving trajectories. The Re-
+ward Model is trained with replay-derived component scores
+while the action-transition model remains fixed. Further
+details are provided in Supp. C.3.
+3.3.3. Stage III: Self-Improvement through Imagined In-
+teraction
+We finally use the learned transition and reward models to
+generate training experience for the VLA. We term the re-
+sulting closed-loop process multi-step imagined interaction.
+Multi-Step Imagined Interaction. Each interaction starts
+from a logged visual context, ˆV1 = Vlog
+1 . At step t, the
+VLA samples action tokens
+ˆAt ∼πθ
+(︂
+· | ˆVt
+)︂
+,
+(8)
+which are decoded into ˆτt = DA( ˆAt). The transition path-
+way simultaneously predicts the corresponding transition
+tokens ˆTt. Instead of advancing along the entire trajectory,
+we execute only an initial interval ∆. The corresponding
+transition tokens ˆT ∆
+t
+are decoded into the next visual con-
+text,
+ˆVt+1 = DT
+(︂
+ˆVt, ˆT ∆
+t
+)︂
+.
+(9)
+The generated visual tokens directly condition the next VLA
+decision. Repeating this procedure yields a sequence of ac-
+tions, trajectories, and visual contexts induced by the current
+policy. For step t, the previously executed trajectory prefixes
+and current prediction form the continuation trajectory
+¯τt =
+⎛
+⎝
+t−1
+⨁︂
+j=1
+ˆτ [0:∆]
+j
+⎞
+⎠⊕ˆτt,
+(10)
+where ⊕expresses all trajectory segments in the coordinate
+frame of the initial observation. The interaction-aware feed-
+back introduced in Stage II evaluates ¯τt under the current
+visual context, producing the step-level reward Rt.
+Interaction Return. Optimizing each step independently ig-
+nores how an early action changes the contexts and planning
+encountered later. We therefore define an interaction-specific
+return-to-go
+Gt =
+T
+∑︂
+j=t
+wj−tRj,
+(11)
+where wj−t controls the contribution of future interaction
+steps. Each action is thus optimized according to both its
+immediate trajectory quality and the downstream outcomes
+induced by its consequences. For each initial context, we
+sample K imagined interactions that share the same starting
+observation but evolve differently according to the sampled
+action tokens. The interaction returns are used to optimize
+the VLA with GRPO [49], as shown in Fig. 3. We further
+employ a horizon curriculum that progressively incorporates
+longer-horizon interaction returns during optimization. The
+complete GRPO objective and optimization details are pro-
+vided in Supp. C.4.
+Joint Updating. During Stage III, the VLA is optimized
+using imagined-interaction returns, while the transition path-
+way and reward model continue to receive supervised up-
+dates from logged observations and replay-derived trajectory
+feedback, respectively.
+Notably, after training, the transition pathway, transi-
+tion decoder, and Reward Model are discarded. Inference
+therefore retains only the vision encoder, VLA, and action
+de-tokenizer, introducing no additional transition-model or
+reward-model overhead.
+
+
+=== PAGE 6 ===
+Table 1. Comparison on NAVSIM Benchmark. 1× Cam (single front-view camera), N× Cam (surround-view cameras), L (LiDAR). Best
+and second-best results within each method category are highlighted in bold and underline, respectively.
+Method
+Venue
+Sensors
+NC ↑
+DAC ↑
+TTC ↑
+C. ↑
+EP ↑
+PDMS ↑
+Human
+-
+-
+100
+100
+100
+99.9
+87.5
+94.8
+VLA-based Methods
+AutoVLA [83]
+NeurIPS’25
+3× Cam
+98.4
+95.6
+98.0
+99.9
+81.9
+89.1
+ReCogDrive [32]
+ICLR’26
+3× Cam
+97.9
+97.3
+94.9
+100.0
+87.3
+90.8
+SpanVLA [84]
+arXiv’26
+3× Cam
+99.1
+97.1
+95.2
+100.0
+86.3
+90.3
+LatentVLA [64]
+arXiv’26
+4× Cam
+98.9
+98.2
+95.2
+100.0
+88.2
+92.4
+SGDrive [27]
+CVPR’26
+1× Cam
+98.6
+97.8
+96.2
+100.0
+85.8
+91.1
+ChainFlow-VLA [60]
+arXiv’26
+4× Cam
+98.8
+98.6
+96.1
+100.0
+90.8
+93.6
+World-Model-based Methods
+LAW [28]
+ICLR’25
+1× Cam
+96.4
+95.4
+88.7
+99.9
+81.7
+84.6
+WoTE [29]
+ICCV’25
+3× Cam + L
+98.5
+96.8
+94.9
+99.9
+81.9
+88.3
+PWM [77]
+NeurIPS’25
+1× Cam
+98.6
+95.9
+95.4
+100.0
+81.8
+88.1
+DriveWAM [51]
+arXiv’26
+1× Cam
+98.3
+98.1
+95.2
+100.0
+84.3
+90.1
+DriveVA [38]
+ECCV’26
+1× Cam
+99.2
+97.5
+98.7
+100.0
+83.5
+90.9
+SimWAM [78]
+arXiv’26
+1× Cam
+98.5
+99.1
+96.1
+99.8
+86.5
+91.9
+World-Model-Augmented VLA Methods
+FSDrive [73]
+NeurIPS’25
+6× Cam
+98.2
+93.8
+93.3
+99.9
+80.1
+85.1
+DriveVLA-W0 [30]
+ICLR’26
+1× Cam
+98.7
+99.1
+95.3
+99.3
+83.3
+90.2
+ExploreVLA [50]
+ECCV’26
+1× Cam
+98.8
+98.4
+96.5
+99.9
+83.5
+90.4
+HyWorldVLA [71]
+arXiv’26
+1× Cam
+98.6
+98.9
+95.1
+99.3
+84.6
+90.6
+DriveWorld-VLA [19]
+ICML’26
+3× Cam
+99.1
+98.2
+96.1
+100.0
+85.9
+91.3
+DynVLA [48]
+ICML’26
+1× Cam
+98.6
+98.7
+95.5
+100.0
+86.8
+91.7
+LWDrive [68]
+arXiv’26
+4× Cam
+98.8
+98.4
+96.2
+99.8
+87.3
+92.0
+WCog-VLA [67]
+arXiv’26
+6× Cam
+99.4
+98.8
+98.5
+100.0
+87.1
+92.9
+InteractVLA (Ours)
+-
+1× Cam
+99.3
+99.0
+98.7
+100.0
+87.5
+93.2
+Table 2. Comparison on NAVSIM v2 and NAVHARD. We
+report EPDMS on NAVSIM v2 navtest and NAVHARD. PAI
+denotes PhysicalAI pretraining.
+Method
+Venue
+NAVSIM v2 ↑NAVHARD ↑
+VLA-based methods
+ReCogDrive [32]
+ICLR’26
+83.6
+25.7
+SGDrive [27]
+CVPR’26
+86.2
+25.5
+DriveVLA-W0 [30]
+ICLR’26
+86.9
+24.4
+DriveWorld-VLA [19] ICML’26
+86.8
+–
+DriveFine [4]
+arXiv’26
+89.7
+30.5
+CAR-VLA [2]
+arXiv’26
+90.3
+35.0
+World-model-based methods
+DriveLaW [63]
+CVPR’26
+88.6
+30.6
+EponaV2 [65]
+arXiv’26
+88.9
+36.1
+Metis [26]
+arXiv’26
+89.5
+32.2
+PerceptDrive [41]
+arXiv’26
+90.2
+34.5
+SimWAM [78]
+arXiv’26
+90.2
+37.6
+4D-WAM [8]
+arXiv’26
+90.6
+35.9
+GeoWAM (+PAI) [42] arXiv’26
+90.7
+39.6
+SUV [72]
+arXiv’26
+91.0
+36.9
+PhysWAM [44]
+arXiv’26
+90.4
+39.8
+VITAL [34]
+arXiv’26
+91.1
+38.6
+InteractVLA (Ours)
+–
+91.7
+41.2
+4. Experiments
+4.1. Experimental Setup
+Benchmark settings.
+We evaluate InteractVLA on
+NAVSIM [5] and Bench2Drive [21]. Both NAVSIM and
+Bench2Drive evaluations include navigation instructions as
+conditioning inputs to the VLA policy. On NAVSIM, we
+use navtrain for training and navtest for evaluation.
+We additionally evaluate NAVSIM v2 [1] on navtest and
+NAVHARD using EPDMS to assess generalization under
+more challenging evaluation settings. Conventional planning
+performance is measured by the Predictive Driver Model
+Score (PDMS) under the standard 4-second non-reactive sim-
+ulation protocol. PDMS jointly assesses no at-fault collisions
+(NC), drivable-area compliance (DAC), time-to-collision
+(TTC), comfort (C.), and ego progress (EP). To assess perfor-
+mance across imagined interactions, we additionally conduct
+two successive decisions at ∆= 1 second intervals, each
+predicting a 4-second trajectory. Concatenating the executed
+segment with the second planned action yields a 5-second
+trajectory, which is evaluated using horizon-matched replay
+simulation and reported separately from standard 4s PDMS.
+We further evaluate closed-loop driving on Bench2Drive us-
+
+
+=== PAGE 7 ===
+Table 3. Comparison on Bench2Drive (CARLA). Best and second-best results are highlighted in bold and underline, respectively.
+Method
+Venue
+Driving Score ↑
+Success Rate (%) ↑
+Efficiency ↑
+Comfort ↑
+ORION [7]
+ICCV’25
+77.74
+54.62
+151.48
+17.38
+AutoVLA [83]
+NeurIPS’25
+78.84
+57.73
+146.93
+39.33
+SimLingo [46]
+CVPR’25
+85.07 ± 0.95
+67.27 ± 2.11
+259.23
+33.67
+PixelPilot [53]
+ECCV’26
+79.14
+58.87
+153.26
+38.01
+CLEAR [52]
+arXiv’26
+86.80
+69.50
+275.40
+25.70
+BevAD-M [14]
+CVPR Findings’26
+88.11 ± 0.98
+72.73 ± 1.98
+–
+–
+AutoMoT [17]
+ICML’26
+89.42
+74.09
+–
+–
+AnchorVLA [39]
+arXiv’26
+89.92
+77.28
+251.14
+28.94
+BLUE [36]
+EMNLP’26
+90.58 ± 0.12
+76.18 ± 0.64
+–
+–
+LinkVLA [59]
+CVPR’26
+91.01
+74.55
+255.84
+34.62
+InteractVLA
+-
+91.13 ± 0.14
+76.27 ± 0.67
+254.60
+37.02
+ing Driving Score, Success Rate, Efficiency, and Comfort,
+following the standard protocol. We report the mean and
+standard deviation of Driving Score and Success Rate over
+three independent evaluation runs with different CARLA
+random seeds. Ablation studies are conducted on NAVSIM,
+unless otherwise stated. Training details are provided in
+Supp. C.1.
+4.2. Main Results
+NAVSIM. Table 1 compares InteractVLA with recent VLA-,
+world-model-, and world-model-augmented VLA methods
+on NAVSIM v1. InteractVLA achieves 93.2 PDMS, out-
+performing DynVLA, LWDrive, and DriveWorld-VLA by
+1.5, 1.2, and 1.9 points, respectively, and improving over
+WCog-VLA despite using only a single front-view camera.
+It also achieves strong safety and progress metrics, including
+98.7 TTC and 87.5 EP. These results show that imagined
+interaction improves planning quality while preserving effec-
+tive driving progress. We further evaluate InteractVLA on
+NAVSIM v2 navtest and NAVHARD using EPDMS, com-
+paring it with representative recent driving methods, with
+an emphasis on VLA- and world-model-based approaches.
+As shown in Table 2, InteractVLA achieves 91.7 EPDMS
+on NAVSIM v2 and 41.2 EPDMS on NAVHARD, outper-
+forming the baselines on both benchmarks. These results
+demonstrate the competitiveness of InteractVLA under more
+challenging planning settings.
+Bench2Drive. As shown in Table 3, InteractVLA achieves
+the highest Driving Score of 91.13 and the second-highest
+Success Rate of 76.27%, while maintaining competitive
+efficiency and comfort. Further analysis across five driv-
+ing skills shows consistent improvements after imagined-
+interaction optimization, particularly in overtaking and give-
+way scenarios (Supp. D.5). These results indicate that in-
+teraction experience generated during training transfers ef-
+fectively to sequential decision-making, helping the policy
+adapt to states induced by its own actions and the evolving
+traffic environment.
+4.3. Planning through Continued Imagined Inter-
+action
+To evaluate continued planning, we execute the first 1-s
+segment of the predicted trajectory and condition the next
+decision on the resulting imagined observation, yielding a 5s
+planning horizon. For a fair comparison, we adapt DynVLA
+to predict action-conditioned transitions, allowing both meth-
+ods to generate their own imagined observations under the
+same evaluation protocol. As shown in Table 4, InteractVLA
+achieves 88.3 PDMS, outperforming DynVLA by 8.4 points.
+Its performance decreases by only 4.9 points relative to stan-
+dard 4s planning, compared with 11.8 points for DynVLA
+and 4.2 points for the human reference. Furthermore, con-
+trolled comparisons of architecture and training strategy con-
+firm the complementary contributions of our Asymmetric
+Dual Transformer and imagined-interaction optimization
+(Supp. D.10). These results demonstrate improved planning
+robustness under policy-induced future states.
+4.4. Ablation Studies
+Components Analysis. Table 5 validates the contribution
+of each component. Removing interaction-aware feedback
+causes the largest degradation, especially under continued
+planning (88.3→81.4), showing that conventional replay-
+based evaluation limits learning once imagined scenes di-
+verge from logged traffic. Without return-to-go, the model
+still retains relatively strong 4s performance (91.9) but drops
+markedly at 5s (83.1), indicating that step-wise optimization
+improves short-horizon planning but fails to account for
+downstream consequences. Observation adaptation provides
+a smaller yet consistent gain, mainly improving robustness
+to reconstructed observations. Further ablations on module
+updates and analysis of imagined-state quality are provided
+in Supp. D.3 and Supp. D.4, respectively.
+Interaction-Aware Feedback. Table 6 compares different
+feedback strategies for continued planning. Replay-based
+feedback performs worst, reflecting its limited reliability
+once imagined observations diverge from logged traffic.
+Learned feedback improves the 5s PDMS, while combin-
+
+
+=== PAGE 8 ===
+Table 4. Continued planning.
+Method
+5s PDMS ↑
+Human
+90.6 (↓4.2)
+DynVLA
+79.9 (↓11.8)
+InteractVLA
+88.3 (↓4.9)
+Table 5. Ablation of the main components.
+Variant
+4s PDMS ↑
+5s PDMS ↑
+w/o Obs. Adapt.
+93.0 (↓0.2)
+87.6 (↓0.7)
+w/o Int.-Aware Fdbk.
+90.2 (↓3.0)
+81.4 (↓6.9)
+w/o Return-to-Go
+91.9 (↓1.3)
+83.1 (↓5.2)
+Table 6. Ablation of feedback.
+Feedback
+5s PDMS ↑
+Replay only
+81.4 (↓6.9)
+Learned only
+84.9 (↓3.4)
+Fixed fusion
+86.5 (↓1.8)
+DynVLA
+InteractVLA
+DynVLA
+InteractVLA
+Figure 4. Qualitative comparison between DynVLA and InteractVLA. Representative driving scenes and the corresponding predicted
+ego trajectories are visualized in BEV. InteractVLA exhibits more consistent trajectory prediction across diverse interactive driving scenarios.
+ing the two further improves performance. The proposed
+adaptive fusion achieves the best result, supporting the use
+of observation correspondence to balance replay-based and
+learned feedback.
+Rollout Diversity and Error Accumulation. We further
+investigate the trade-off between training-data diversity and
+prediction-error accumulation as the interaction horizon in-
+creases (Supp. D.11). Under identical ground-truth actions,
+self-conditioned prediction PSNR decreases from 23.14 to
+18.39 dB over four steps, while ground-truth-conditioned
+prediction remains around 23 dB. Meanwhile, trajectory
+diversity increases from 0.36 to 4.58 m as the training inter-
+action horizon extends from one to four steps. Together with
+the diminishing performance gains in Supp. Fig. 5, these
+results motivate our default three-step interaction horizon,
+balancing diverse imagined experiences against accumulat-
+ing prediction errors and computational cost.
+4.5. Qualitative Visualization
+We further visualize representative interaction-intensive sce-
+narios in Fig. 4. Compared with DynVLA, InteractVLA
+produces more consistent trajectories when responding to
+surrounding traffic and road geometry, such as at intersec-
+tions, in dense traffic, and on curved roads. These scenarios
+require the policy to continually adapt its decisions to an
+evolving environment rather than relying only on the current
+observation. By learning from action-conditioned scene evo-
+lution, InteractVLA is exposed to states and consequences in-
+duced by its own behavior, leading to more reliable planning
+under interactive conditions. These qualitative results fur-
+ther support imagined interaction as an effective mechanism
+for policy self-improvement beyond fixed offline demonstra-
+tions.
+5. Conclusion
+We presented InteractVLA, a framework for self-improving
+autonomous driving through imagined interaction. Inter-
+actVLA converts action-conditioned future prediction into
+policy-dependent training experience, supported by effi-
+cient transition modeling, interaction-aware feedback, and
+multi-step policy optimization. Experiments on NAVSIM
+and Bench2Drive demonstrate strong standard planning per-
+formance and improved continued planning under policy-
+induced future states. These results highlight imagined inter-
+action as a promising direction for enabling driving policies
+to learn from the consequences of their own behavior.
+
+
+=== PAGE 9 ===
+References
+[1] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner,
+Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello,
+Hongyang Li, Igor Gilitschenski, Boris Ivanovic, Marco
+Pavone, Andreas Geiger, and Kashyap Chitta.
+Pseudo-
+simulation for autonomous driving. In CoRL, pages 4709–
+4722, 2025. 6, 13
+[2] Xiaolei Chen, Zhuolin He, Yuxuan Liang, Xu Li, Haotian
+Chen, Fan Shi, Mengyang Zhao, Wenjuan Meng, Zisheng
+Chen, Zhihao Zhu, Zhounan Jin, Hengli Wang, Qingfan
+Wang, Jiamei Liang, Bin Li, and Xiangyang Xue. CAR-
+VLA: Complexity-aware and risk-adaptive reasoning for au-
+tonomous driving. arXiv preprint arXiv:2609.34387, 2026.
+6
+[3] Yuntao Chen, Yuqi Wang, and Zhaoxiang Zhang. Driving-
+GPT: Unifying driving world modeling and planning with
+multi-modal autoregressive transformers. In ICCV, pages
+26890–26900, 2025. 3
+[4] Chenxu Dang, Sining Ang, Yongkang Li, Haochen Tian,
+Jie Wang, Guang Li, Hangjun Ye, Jie Ma, Long Chen, and
+Yan Wang. DriveFine: Refining-augmented masked diffu-
+sion VLA for precise and robust driving. arXiv preprint
+arXiv:2602.14577, 2026. 6
+[5] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo Weng,
+Zhiyu Huang, Zetong Yang, Hongyang Li, Igor Gilitschenski,
+Boris Ivanovic, Marco Pavone, Andreas Geiger, and Kashyap
+Chitta. NAVSIM: Data-driven non-reactive autonomous vehi-
+cle simulation and benchmarking. In NeurIPS, pages 28706–
+28719, 2024. 2, 5, 6, 13
+[6] J. Du, Y. Song, Y. Zhao, X. Pan, J. Lian, Y. Lu, L. Wang,
+C. Liu, and Q. Chen. Deconfounded lifelong learning for
+autonomous driving via dynamic knowledge spaces. arXiv
+preprint arXiv:2603.14354, 2026. 19
+[7] Haoyu Fu, Diankun Zhang, Zongchuang Zhao, Jianfeng Cui,
+Dingkang Liang, Chong Zhang, Dingyuan Zhang, Hongwei
+Xie, Bing Wang, and Xiang Bai. ORION: A holistic end-
+to-end autonomous driving framework by vision-language
+instructed action generation. In ICCV, pages 24823–24834,
+2025. 7, 19, 22
+[8] Jiacheng Fu, Yibo Yuan, Meng Tian, Yue Li, Jiangtong Zhu,
+Jianhua Han, Yueyi Zhang, Jianwu Fang, Jianru Xue, Hang
+Xu, and Zhiwei Xiong. 4D-WAM: 4d consistent world model-
+ing for autonomous driving. arXiv preprint arXiv:2608.10107,
+2026. 6
+[9] Shenyuan Gao, Jiazhi Yang, Li Chen, Kashyap Chitta, Yihang
+Qiu, Andreas Geiger, Jun Zhang, and Hongyang Li. VISTA:
+A generalizable driving world model with high fidelity and
+versatile controllability. In NeurIPS, pages 91560–91596,
+2024. 3
+[10] Y. Gao, D. Liu, Q. Zhang, Y. Zheng, H. Tian, G. Li, H. Ye, L.
+Chen, D. Ding, and D. Zhao. Learning from mistakes: Post-
+training for driving vla with takeover data. arXiv preprint
+arXiv:2603.14972, 2026. 19
+[11] Danijar Hafner, Timothy Lillicrap, Ian Fischer, Ruben Ville-
+gas, David Ha, Honglak Lee, and James Davidson. Learning
+latent dynamics for planning from pixels. In ICML, pages
+2555–2565, 2019. 3
+[12] Danijar Hafner, Timothy Lillicrap, Jimmy Ba, and Moham-
+mad Norouzi. Dream to control: Learning behaviors by latent
+imagination. In ICLR, 2020. 3, 13
+[13] Danijar Hafner, Jurgis Pasukonis, Jimmy Ba, and Timothy
+Lillicrap. Mastering diverse domains through world models.
+arXiv preprint arXiv:2301.04104, 2023. 3
+[14] David Holtz, Niklas Hanselmann, Simon Doll, Marius Cordts,
+and Bernt Schiele. What matters for scalable and robust
+learning in end-to-end driving planners? In CVPR Findings,
+pages 931–941, 2026. 7, 19
+[15] Anthony Hu, Lloyd Russell, Hudson Yeo, Zak Murez, George
+Fedoseev, Alex Kendall, Jamie Shotton, and Gianluca Cor-
+rado. Gaia-1: A generative world model for autonomous
+driving. arXiv preprint arXiv:2309.17080, 2023. 3
+[16] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+Wang, Lewei Lu, Xiaosong Jia, Qiang Liu, Jifeng Dai, Yu
+Qiao, and Hongyang Li. Planning-oriented autonomous driv-
+ing. In CVPR, 2023. 19, 22
+[17] Wenhui Huang, Songyan Zhang, Qihang Huang, Zhidong
+Wang, Zhiqi Mao, Collister Chua, Zhan Chen, Long Chen,
+and Chen Lv. AutoMoT: A unified vision-language-action
+model with asynchronous mixture-of-transformers for end-
+to-end autonomous driving. In ICML, pages 48312–48326,
+2026. 7, 22
+[18] Jyh-Jing Hwang, Runsheng Xu, Hubert Lin, Wei-Chih Hung,
+Jingwei Ji, Kristy Choi, Di Huang, Tong He, Paul Covington,
+Benjamin Sapp, et al. Emma: End-to-end multimodal model
+for autonomous driving. arXiv preprint arXiv:2410.23262,
+2024. 3
+[19] Feiyang Jia, Lin Liu, Ziying Song, Caiyan Jia, Hangjun Ye,
+Xiaoshuai Hao, and Long Chen. DriveWorld-VLA: Unified
+latent-space world modeling with vision–language–action for
+autonomous driving. In ICML, pages 51836–51856, 2026. 1,
+3, 5, 6
+[20] Xiaosong
+Jia,
+Yulu
+Gao,
+Li
+Chen,
+Junchi
+Yan,
+Patrick Langechuan Liu, and Hongyang Li. Driveadapter:
+Breaking the coupling barrier of perception and planning in
+end-to-end autonomous driving. In ICCV, 2023. 22
+[21] Xiaosong Jia, Zhenjie Yang, Qifeng Li, Zhiyuan Zhang, and
+Junchi Yan.
+Bench2Drive: Towards multi-ability bench-
+marking of closed-loop end-to-end autonomous driving. In
+NeurIPS, pages 819–844, 2024. 2, 6, 13, 14
+[22] X. Jia, J. You, Z. Zhang, and J. Yan. DriveTransformer: Uni-
+fied transformer for scalable end-to-end autonomous driving.
+arXiv preprint arXiv:2503.07656, 2025. 19
+[23] Anqing Jiang, Yu Gao, Yiru Wang, Zhigang Sun, Shuo Wang,
+Yuwen Heng, Hao Sun, Shichen Tang, Lijuan Zhu, Jinhao
+Chai, et al. IRL-VLA: Training an vision-language-action pol-
+icy via reward world model. arXiv preprint arXiv:2508.06571,
+2025. 3
+[24] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie
+Chen, Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang,
+and Xinggang Wang. Vad: Vectorized scene representation
+for efficient autonomous driving. In ICCV, 2023. 22
+[25] Leslie Pack Kaelbling, Michael L Littman, and Andrew W
+Moore. Reinforcement learning: A survey. JAIR, 4:237–285,
+1996. 1
+
+
+=== PAGE 10 ===
+[26] Jingyu Li, Zhe Liu, Dongnan Hu, Junjie Wu, Zipei Ma, Wenx-
+iao Wu, Chao Han, Zhihui Hao, Zhikang Liu, Kun Zhan,
+Jiankang Deng, Xiatian Zhu, and Li Zhang. Metis: A general-
+izable and efficient world-action model for autonomous driv-
+ing and urban navigation. arXiv preprint arXiv:2606.15869,
+2026. 6
+[27] Jingyu Li, Junjie Wu, Dongnan Hu, Xiangkai Huang, Bin
+Sun, Zhihui Hao, Xianpeng Lang, Xiatian Zhu, and Li Zhang.
+SGDrive: Scene-to-goal hierarchical world cognition for au-
+tonomous driving. In CVPR, pages 4032–4042, 2026. 6
+[28] Yingyan Li, Lue Fan, Jiawei He, Yuqi Wang, Yuntao Chen,
+Zhaoxiang Zhang, and Tieniu Tan. Enhancing end-to-end
+autonomous driving with latent world model. In ICLR, pages
+42942–42959, 2025. 3, 6
+[29] Yingyan Li, Yuqi Wang, Yang Liu, Jiawei He, Lue Fan, and
+Zhaoxiang Zhang. End-to-end driving with online trajectory
+evaluation via bev world model. In ICCV, pages 27137–
+27146, 2025. 3, 6
+[30] Yingyan Li, Shuyao Shang, Weisong Liu, Bing Zhan,
+Haochen Wang, Yuqi Wang, Yuntao Chen, Xiaoman Wang,
+Yasong An, Chufeng Tang, et al. DriveVLA-W0: World mod-
+els amplify data scaling law in autonomous driving. In ICLR,
+pages 7890–7911, 2026. 1, 3, 6, 14
+[31] Yue Li, Meng Tian, Dechang Zhu, Jiangtong Zhu, Zhenyu
+Lin, Zhiwei Xiong, and Xinhai Zhao. Drive-R1: Bridging
+reasoning and planning in vlms for autonomous driving with
+reinforcement learning. In AAAI, pages 6708–6716, 2026. 3
+[32] Yongkang Li, Kaixin Xiong, Xiangyu Guo, Fang Li, Sixu
+Yan, Gangwei Xu, Lijun Zhou, Long Chen, Haiyang Sun,
+Bing Wang, Kun Ma, Guang Chen, Hangjun Ye, Wenyu Liu,
+and Xinggang Wang. ReCogDrive: A reinforced cognitive
+framework for end-to-end autonomous driving. In ICLR,
+pages 157518–157556, 2026. 6, 19
+[33] Z. Li, S. Wang, S. Lan, Z. Yu, Z. Wu, and J. M. Alvarez.
+Hydra-NeXt: Robust closed-loop driving with open-loop
+training. In ICCV, pages 27305–27314, 2025. 19
+[34] Ao Liang, Youquan Liu, Mingxiao Li, Wei Chow, Lingdong
+Kong, Yue Liao, Dongyue Lu, Yu Yang, Wei Yin, and Runnan
+Chen. VITAL: From visual motion to precise action. arXiv
+preprint arXiv:2610.20604, 2026. 6
+[35] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng
+Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang,
+Qian Zhang, et al. DiffusionDrive: Truncated diffusion model
+for end-to-end autonomous driving. In CVPR, pages 12037–
+12047, 2025. 19
+[36] George Ling, Lijin Yang, Hao Yang, and Zhongzhan Huang.
+BLUE: Toward better language use in efficient vision-
+language-action models for autonomous driving. In EMNLP,
+2026. 7, 19, 22
+[37] H. Liu, T. Li, H. Yang, L. Chen, C. Wang, K. Guo, H. Tian,
+H. Li, H. Li, and C. Lv. Reinforced refinement with self-
+aware expansion for end-to-end autonomous driving. IEEE
+Transactions on Pattern Analysis and Machine Intelligence,
+2026. 19
+[38] Mengmeng Liu, Diankun Zhang, Jiuming Liu, Jianfeng Cui,
+Hongwei Xie, Guang Chen, Hangjun Ye, Michael Ying Yang,
+Francesco Nex, and Hao Cheng. DriveVA: Video action
+models are zero-shot drivers. In ECCV, pages 315–335, 2026.
+6
+[39] Qi Liu, Yabei Li, Hongsong Wang, Heng Zhang, and Lei He.
+AnchorVLA: Bridging discrete decisions and continuous tra-
+jectories for vision-language-action planning. arXiv preprint
+arXiv:2607.03182, 2026. 7, 22
+[40] Qiqi Liu, Huan Xu, Jingyu Li, Bin Sun, Zhihui Hao, Dangen
+She, Xiatian Zhu, and Li Zhang. Uni-World VLA: Interleaved
+world modeling and planning for autonomous driving. arXiv
+preprint arXiv:2603.27287, 2026. 3
+[41] Yushan Liu, Tianxiong Lv, Bohua Wang, Hangqi Fan, Chenxu
+Zhao, He Zheng, Xuchang Zhong, Yifan Xie, Congyang
+Zhao, Zhihao Liao, Leigang Luo, Yang Cai, Xiao-Ping Zhang,
+and Wenbo Ding.
+PerceptDrive: Perception prior world-
+action modeling with adaptive expert routing for end-to-end
+autonomous driving. arXiv preprint arXiv:2607.20175, 2026.
+6
+[42] Yiren Lu, Xin Ye, Jiaming Liu, Philip Jacobson, Jin Yao,
+Yi-chung Chen, Liam Merino, Dhruva Dixith Kurra, Min Cai,
+Tom Lampo, Yu Yin, Danhua Guo, and Burhan Yaman. Ge-
+oWAM: Visual geometry world action models for autonomous
+driving. arXiv preprint arXiv:2608.23486v3, 2026. 6
+[43] NVIDIA. Cosmos 3: Omnimodal world models for physical
+ai. arXiv preprint arXiv:2606.02800, 2026. 1
+[44] Dhruv Parikh, Fengcheng Yu, Quankai Gao, Jiawei Yang, Jun-
+jie Ye, Maulik Bhatt, Thang Vu, Charles Ochoa, Rowan McAl-
+lister, Igor Vasiljevic, Rajgopal Kannan, Viktor Prasanna,
+Vitor Guizilini, and Yue Wang. PhysWAM: Physically con-
+sistent world action model for autonomous driving. arXiv
+preprint arXiv:2609.37970, 2026. 6
+[45] Karl Pertsch, Kyle Stachowicz, Brian Ichter, Danny Driess,
+Suraj Nair, Quan Vuong, Oier Mees, Chelsea Finn, and
+Sergey Levine. Fast: Efficient action tokenization for vision-
+language-action models. arXiv preprint arXiv:2501.09747,
+2025. 14
+[46] Katrin Renz, Long Chen, Elahe Arani, and Oleg Sinavski.
+SimLingo: Vision-only closed-loop autonomous driving with
+language-action alignment. In CVPR, pages 11993–12003,
+2025. 7, 19, 22
+[47] Stéphane Ross, Geoffrey Gordon, and Drew Bagnell.
+A
+reduction of imitation learning and structured prediction to
+no-regret online learning. In AISTATS, pages 627–635, 2011.
+1
+[48] Shuyao Shang, Bing Zhan, Yunfei Yan, Yuqi Wang, Yingyan
+Li, Yasong An, Xiaoman Wang, Jierui Liu, Lu Hou, Lue Fan,
+Zhaoxiang Zhang, and Tieniu Tan. DynVLA: Learning world
+dynamics for action reasoning in autonomous driving. In
+ICML, pages 110028–110045, 2026. 1, 2, 3, 4, 5, 6, 14
+[49] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li,
+Yang Wu, et al. Deepseekmath: Pushing the limits of mathe-
+matical reasoning in open language models. arXiv preprint
+arXiv:2402.03300, 2024. 2, 5
+[50] Zihao Sheng, Xin Ye, Jingru Luo, Sikai Chen, and Liu Ren.
+ExploreVLA: Dense world modeling and exploration for end-
+to-end autonomous driving. In ECCV, pages 266–284, 2026.
+6
+
+
+=== PAGE 11 ===
+[51] Chen Shi, Jinrui Xu, Shaoshuai Shi, Kehua Sheng, Bo Zhang,
+and Li Jiang. DriveWAM: Video generative priors enable scal-
+able world-action modeling for autonomous driving. arXiv
+preprint arXiv:2605.28544, 2026. 6
+[52] Yunxiao Shi, Hong Cai, Mohammad Ghavamzadeh, and
+Fatih Porikli. Clear: Closed-loop reinforcement learning
+at scale for end-to-end autonomous driving. arXiv preprint
+arXiv:2607.02841, 2026. 3, 7, 18
+[53] Pin Tang, Guoqing Wang, Xiangxuan Ren, Zhongdao Wang,
+Guodongfang Zhao, Bailan Feng, and Chao Ma. PixelPi-
+lot: Scalable vision-language-action models for end-to-end
+autonomous driving. In ECCV, pages 465–484, 2026. 7, 22
+[54] Y. Tang, Z. Xu, Z. Meng, and E. Cheng. HiP-AD: Hierarchical
+and multi-granularity planning with deformable attention for
+autonomous driving in a single decoder. In ICCV, pages
+25605–25615, 2025. 19
+[55] Xiaoyu Tian, Junru Gu, Bailin Li, Yicheng Liu, Yang Wang,
+Zhiyong Zhao, Kun Zhan, Peng Jia, Xianpeng Lang, and
+Hang Zhao. DriveVLM: The convergence of autonomous
+driving and large vision-language models. In CoRL, pages
+4698–4726, 2025. 3
+[56] Guoqing Wang, Pin Tang, Xiangxuan Ren, Guodongfang
+Zhao, Bailan Feng, and Chao Ma. Learning vision-language-
+action world models for autonomous driving. In CVPR Find-
+ings, 2026. 1, 3
+[57] Shihao Wang, Zhiding Yu, Xiaohui Jiang, Shiyi Lan, Min Shi,
+Nadine Chang, Jan Kautz, Ying Li, and Jose M Alvarez. Om-
+niDrive: A holistic vision-language dataset for autonomous
+driving with counterfactual reasoning. In CVPR, pages 22442–
+22452, 2025. 1, 3
+[58] Xiaofeng Wang, Zheng Zhu, Guan Huang, Xinze Chen, Jia-
+gang Zhu, and Jiwen Lu. DriveDreamer: Towards real-world-
+driven world models for autonomous driving. In ECCV, pages
+55–72, 2024. 3
+[59] Xinyang Wang, Qian Liu, Wenjie Ding, Zhao Yang, Wei Li,
+Chang Liu, Bailin Li, Kun Zhan, Xianpeng Lang, and Wei
+Chen. Unifying language-action understanding and genera-
+tion for autonomous driving. In CVPR, pages 25193–25203,
+2026. 7, 19, 22
+[60] Xiyang Wang, Xinlin Wang, Tingguang Zhou, Gong Chen,
+Xingtai Gui, Zhi Xu, Xiaolei Wu, Feiyang Tan, Hangn-
+ing Zhou, and Mu Yang.
+ChainFlow-VLA: Causal flow
+planning with vision-language models.
+arXiv preprint
+arXiv:2605.23270, 2026. 6
+[61] Yuqi Wang, Jiawei He, Lue Fan, Hongxin Li, Yuntao Chen,
+and Zhaoxiang Zhang. Driving into the future: Multiview
+visual forecasting and planning with world model for au-
+tonomous driving. In CVPR, pages 14749–14759, 2024. 3
+[62] Penghao Wu, Xiaosong Jia, Li Chen, Junchi Yan, Hongyang
+Li, and Yu Qiao. Trajectory-guided control prediction for
+end-to-end autonomous driving: a simple yet strong baseline.
+In NeurIPS, 2022. 22
+[63] Tianze Xia, Yongkang Li, Lijun Zhou, Jingfeng Yao, Kaixin
+Xiong, Haiyang Sun, Bing Wang, Kun Ma, Guang Chen,
+Hangjun Ye, Wenyu Liu, and Xinggang Wang. DriveLaW:
+Unifying planning and video generation in a latent driving
+world. In CVPR, pages 39701–39712, 2026. 6
+[64] Chengen Xie, Bin Sun, Tianyu Li, Junjie Wu, Zhihui Hao,
+XianPeng Lang, and Hongyang Li. LatentVLA: Efficient
+vision-language models for autonomous driving via latent
+action prediction. arXiv preprint arXiv:2601.05611v1, 2026.
+6
+[65] Jiawei Xu, Zhizhou Zhong, Zhijian Shu, Mingkai Jia, Mingx-
+iao Li, Jia-Wang Bian, Qian Zhang, Kaicheng Zhang, Jin
+Xie, Jian Yang, and Wei Yin.
+EponaV2: Driving world
+model with comprehensive future reasoning. arXiv preprint
+arXiv:2605.14696, 2026. 6
+[66] Tianyi Yan, Tao Tang, Xingtai Gui, Yongkang Li, Jiasen
+Zheng, Weiyao Huang, Lingdong Kong, Wencheng Han, Xia
+Zhou, Xueyang Zhang, et al.
+AD-R1: Closed-loop rein-
+forcement learning for end-to-end autonomous driving with
+impartial world models. In CVPR Findings, pages 1085–1095,
+2026. 1, 2
+[67] Xuerun Yan, Zhexi Lian, Nuoheng Zhang, Shiyu Fang, Hao-
+ran Wang, Chen Lv, Jia Hu, and Binyang Song. WCog-
+VLA: A dual-level world-cognitive vision-language-action
+model for end-to-end autonomous driving. arXiv preprint
+arXiv:2607.08375, 2026. 6
+[68] Chen Yang, Yuhao Wei, Ze Xu, Ziheng Zou, Shuang
+Liang, Delin Ouyang, Lingfeng Qi, Jie Li, and Guofa Li.
+LWDrive: Layer-wise world-model-guided vision-language
+model planning for autonomous driving.
+arXiv preprint
+arXiv:2606.29879, 2026. 6
+[69] L. Yang, J. Huang, Z. Huang, S. Liu, and H. Yang. Judge,
+then drive: A critic-centric vision language action framework
+for autonomous driving. arXiv preprint arXiv:2604.27366,
+2026. 19
+[70] R. Yasarla, D. Hegde, S. Han, et al. Generative scenario
+rollouts for end-to-end autonomous driving. arXiv preprint
+arXiv:2601.11475, 2026. 3, 19
+[71] Quanfu Yu, Xian Wu, Hao Xu, and Liulong Ma.
+Hy-
+WorldVLA: A vision-language-action model with hybrid
+world modeling for autonomous driving.
+arXiv preprint
+arXiv:2607.20988, 2026. 6
+[72] Yibo Yuan, Jiacheng Fu, Jiangtong Zhu, Yi Li, Jianhua Han,
+Meng Tian, Zhuohan Liu, Zhiwei Xiong, Hang Xu, Jianwu
+Fang, and Jianru Xue. SUV: Future scene understanding
+as video generation for end-to-end driving. arXiv preprint
+arXiv:2608.03084, 2026. 6
+[73] Shuang Zeng, Xinyuan Chang, Mengwei Xie, Xinran Liu, Yi-
+fan Bai, Zheng Pan, Mu Xu, and Xing Wei. FutureSightDrive:
+Thinking visually with spatio-temporal cot for autonomous
+driving. In NeurIPS, pages 74992–75011, 2025. 6
+[74] Jiang-Tian Zhai, Ze Feng, Jinhao Du, Yongqiang Mao, Jiang-
+Jiang Liu, Zichang Tan, Yifu Zhang, Xiaoqing Ye, and Jing-
+dong Wang. Rethinking the open-loop evaluation of end-
+to-end autonomous driving in nuscenes.
+arXiv preprint
+arXiv:2305.10430, 2023. 22
+[75] Bing Zhan, Shuyao Shang, Shuo Lu, Yuan Xu, Zhao Wang,
+Yida Wang, Xueyang Zhang, Kun Zhan, and Jiahao Gu. Brain-
+WAM: Action-space coordination of semantic priors and pre-
+dictive dynamics for autonomous driving. arXiv preprint
+arXiv:2608.12854, 2026. 1
+[76] Xiangteng Zhang, Haoyuan Liu, Yang Guan, Jingliang Duan,
+Yao Lyu, Tao Zhang, Shuai Zhang, Kehua Sheng, Bo Zhang,
+
+
+=== PAGE 12 ===
+and Shengbo Eben Li. World action critic (wac) model: Joint
+foresight and criticism for policy learning. arXiv preprint
+arXiv:2610.22825, 2026. 20
+[77] Zhida Zhao, Talas Fu, Yifan Wang, Lijun Wang, and Huchuan
+Lu. From forecasting to planning: Policy world model for col-
+laborative state-action prediction. In NeurIPS, pages 149231–
+149257, 2025. 6
+[78] Zongchuang Zhao, Xin Zhou, Tianyang Xu, Zhengyang Sun,
+Kaixuan Zhou, Yu Wu, Honglin Li, Dingkang Liang, and Xi-
+ang Bai. SimWAM: A simple world action model for end-to-
+end autonomous driving. arXiv preprint arXiv:2608.07468v5,
+2026. 6
+[79] Wenzhao Zheng, Weiliang Chen, Yuanhui Huang, Borui
+Zhang, Yueqi Duan, and Jiwen Lu. OccWorld: Learning
+a 3d occupancy world model for autonomous driving. In
+ECCV, pages 55–72, 2024. 3
+[80] Yupeng Zheng, Pengxuan Yang, Zebin Xing, Qichao Zhang,
+Yuhang Zheng, Yinfeng Gao, Pengfei Li, Teng Zhang,
+Zhongpu Xia, Peng Jia, et al. World4drive: End-to-end au-
+tonomous driving via intention-aware physical latent world
+model. In ICCV, pages 28632–28642, 2025. 3
+[81] Xingcheng Zhou, Xuyuan Han, Feng Yang, Yunpu Ma, Volker
+Tresp, and Alois Knoll. OpenDriveVLA: Towards end-to-end
+autonomous driving with large vision language action model.
+In AAAI, pages 13782–13790, 2026. 3
+[82] Yang Zhou, Xiaofeng Wang, Hao Shao, Letian Wang, Gu-
+osheng Zhao, Jiangnan Shao, Jiagang Zhu, Tingdong Yu,
+Zheng Zhu, Guan Huang, et al. DriveDreamer-Policy: A
+geometry-grounded world-action model for unified genera-
+tion and planning. arXiv preprint arXiv:2604.01765, 2026.
+3
+[83] Zewei Zhou, Tianhui Cai, Seth Zhao, Yun Zhang, Zhiyu
+Huang, Bolei Zhou, and Jiaqi Ma.
+AutoVLA: A vision-
+language-action model for end-to-end autonomous driving
+with adaptive reasoning and reinforcement fine-tuning. In
+NeurIPS, pages 31725–31761, 2025. 1, 3, 5, 6, 7, 22
+[84] Zewei Zhou, Ruining Yang, Xuewei Qi, Yiluan Guo, Sherry X
+Chen, Tao Feng, Kateryna Pistunova, Yishan Shen, Lili
+Su, and Jiaqi Ma. SpanVLA: Efficient action bridging and
+learning from negative-recovery samples for vision-language-
+action model. arXiv preprint arXiv:2604.19710v1, 2026. 1,
+6
+[85] J. Zimmerlin, J. Beisswenger, B. Jaeger, A. Geiger, and K.
+Chitta. Hidden biases of end-to-end driving datasets. arXiv
+preprint arXiv:2412.09602, 2024. 19
+
+
+=== PAGE 13 ===
+InteractVLA: Self-Improving Autonomous Driving through Imagined Interaction
+Supplementary Material
+A. Overall
+§B describes the evaluation protocols for NAVSIM v1,
+NAVSIM v2, and Bench2Drive. §C details how we en-
+code transitions, score imagined trajectories, and update the
+policy with GRPO. §D examines how planning performance
+changes during Stage III, how reliably the transition and
+reward models support continued planning, and how training
+in imagination compares with simulator-based optimization.
+§E illustrates failure cases and alternative rollouts from the
+same scene. §F discusses related end-to-end driving methods
+and driving VLAs.
+A.1. Training-Time Policy Self-Improvement
+A policy trained solely on fixed offline demonstrations sees
+the consequences of the expert’s actions. If the expert yields
+at an intersection, the log records what happens after yield-
+ing, even if the current policy would enter too early. In
+Stage III, the logs supply initial scenes and supervision. In-
+teractVLA generates rollouts online during training with
+the current policy, building on model-based RL [12]. From
+that same intersection, one rollout may yield while another
+enters the path of cross traffic. The imagined continuation
+can thus expose a near collision absent from the demonstra-
+tion. When early entry receives a lower interaction-aware
+return than yielding, the GRPO update favors the safer deci-
+sion (Alg. 1). The updated policy generates the next batch,
+which can reveal failures it still makes. We call this pro-
+cess training-time self-improvement. Fig. 6 tracks planning
+performance across five policy checkpoints. The deployed
+policy has fixed parameters.
+B. Datasets and Evaluation Metrics
+We evaluate InteractVLA on NAVSIM v1 [5], NAVSIM
+v2 [1], and Bench2Drive [21], which provide complementary
+non-reactive and closed-loop evaluation protocols.
+B.1. NAVSIM v1
+NAVSIM v1 [5] is built on nuPlan driving data and evaluates
+planning through non-reactive simulation. Following the
+standard protocol, we report results under the 4s planning
+setting using the Predictive Driver Model Score (PDMS).
+PDMS consists of five components: No At-Fault Colli-
+sion (NC), Drivable Area Compliance (DAC), Ego Progress
+(EP), Time-to-Collision (TTC), and Comfort (C). The final
+score is computed as
+PDMS = NC · DAC · 5 EP + 5 TTC + 2 C
+12
+.
+(12)
+No At-Fault Collision (NC).
+NC measures whether the
+simulated ego trajectory causes an at-fault collision. Col-
+lisions with active road users receive the strongest penalty,
+collisions with static objects receive a softer penalty, and
+collision-free trajectories obtain the maximum score.
+Drivable Area Compliance (DAC).
+DAC measures
+whether the ego vehicle remains within the drivable area
+during simulation. A trajectory receives full credit if the ego
+footprint stays inside the drivable region and zero otherwise.
+Ego Progress (EP). EP measures how much progress the
+ego vehicle makes along the intended route. The achieved
+progress is normalized by the safe progress estimated by the
+PDM-Closed planner, rewarding trajectories that advance
+effectively without sacrificing safety.
+Time-to-Collision (TTC).
+TTC evaluates whether the
+planned ego motion enters an unsafe configuration with sur-
+rounding traffic. The ego state is projected forward and
+checked for potential collisions within a predefined tempo-
+ral horizon. A trajectory receives a penalty if the predicted
+time-to-collision falls below the safety threshold.
+Comfort (C).
+Comfort evaluates trajectory smoothness
+using vehicle dynamics including longitudinal and lateral ac-
+celeration, yaw rate, yaw acceleration, and jerk. A trajectory
+receives full credit when these quantities remain within the
+benchmark-defined comfort bounds.
+All component scores are normalized to [0,1] when com-
+puting PDMS; for consistency with the benchmark conven-
+tion, we report the scores multiplied by 100 in the tables.
+In addition to the standard 4s evaluation, we also report a
+5s continuation setting. The policy continues planning from
+a state induced by its preceding decision, and the resulting
+trajectory is evaluated using the same PDMS metrics. This
+setting is used to assess planning quality under successive
+policy-induced states.
+B.2. NAVSIM v2
+NAVSIM v2 [1] evaluates planning with the Extended Pre-
+dictive Driver Model Score (EPDMS). Building on the
+NAVSIM v1 PDMS, EPDMS also accounts for lane keeping,
+compliance with driving direction and traffic lights, and the
+consistency of vehicle motion across successive plans. For
+example, two plans can each be smooth in isolation yet imply
+an abrupt change in acceleration when the policy replans.
+The extended comfort term captures this discrepancy.
+We report results separately on the standard navtest split
+and the more challenging NAVHARD split. As shown in
+
+
+=== PAGE 14 ===
+Table 2, InteractVLA achieves 91.7 EPDMS on navtest and
+41.2 on NAVHARD.
+B.3. Bench2Drive
+Bench2Drive [21] is a CARLA-based closed-loop bench-
+mark covering diverse interactive driving scenarios. We
+follow the official evaluation protocol and report Driving
+Score (DS), Success Rate (SR), Efficiency, and Comfort.
+Driving Score (DS). Driving Score combines route com-
+pletion with penalties for driving infractions. For each route,
+the completed route percentage is multiplied by penalties
+associated with events such as collisions, red-light violations,
+and other traffic-rule violations. The final score is averaged
+over all evaluation routes.
+Success Rate (SR). Success Rate measures the percentage
+of routes completed successfully without major infractions:
+SR = Nsuccess
+Ntotal
+× 100%.
+(13)
+Efficiency.
+Efficiency measures whether the ego vehicle
+maintains reasonable driving progress relative to surrounding
+traffic. The benchmark compares ego speed with the average
+speed of nearby vehicles at multiple checkpoints along the
+route and averages the resulting ratios.
+Comfort.
+Comfort evaluates driving smoothness from vehi-
+cle dynamics such as acceleration, yaw motion, and jerk. The
+trajectory is divided into temporal segments, and a segment
+is considered comfortable when the corresponding dynamic
+quantities remain within the benchmark-defined bounds. The
+final score is the percentage of comfortable segments.
+C. More Implementation Details
+C.1. Training Details
+InteractVLA is initialized from the Emu3-based DriveVLA-
+W0 [30] and trained on 32 NVIDIA A100 40GB GPUs
+using AdamW and bfloat16 mixed precision. Actions are
+represented with the FAST tokenizer [45], while each 1-
+second observation transition is encoded by eight discrete
+tokens from a 128-entry codebook. The pretrained transition
+tokenizer is kept frozen throughout the three-stage training
+pipeline.
+In Stage I, the action and transition branches are jointly
+optimized with learning rates of 10−4 and 2 × 10−4, respec-
+tively, and a transition-loss weight of λT = 0.5. In Stage II,
+the learned feedback model is implemented as a two-layer
+temporal Transformer with a hidden dimension of 512. We
+collect eight imagined interaction chains per scene from
+10,000 training scenes and fit the feedback model for three
+epochs with a learning rate of 10−4.
+In Stage III, group-relative policy optimization uses
+K = 8 interaction chains per initial observation, sampled
+with temperature 1.0 and top-p = 0.95. The action branch is
+optimized with a learning rate of 5×10−6 and a cosine sched-
+ule with 500 warm-up steps. For the interaction-horizon
+curriculum, the 6-second return term is initially disabled for
+500 steps and then linearly increased to its full weight over
+the next 500 steps. During conventional evaluation, only the
+action branch is retained; the transition branch is used for
+continued planning in imagination.
+C.2. Transition Token Extraction
+Following DynVLA [48], we pretrain a discrete transition to-
+kenizer to extract compact representations of scene changes
+between consecutive observations. Given two adjacent ob-
+servations Ot and Ot+1, we first patchify them into visual
+sequences and feed them into a Transformer-based transi-
+tion encoder. Since visual changes in driving arise from
+both ego motion and the motion of surrounding traffic, we
+decouple the transition representation into ego-centric and
+environment-centric components.
+Specifically, two sets of learnable queries, Qego and Qenv,
+aggregate the encoded features into continuous transition
+representations,
+(Eego
+t
+, Eenv
+t
+) = ET (Ot, Ot+1; Qego, Qenv) .
+(14)
+We maintain separate vector-quantization codebooks Cego
+and Cenv for the two branches. Each continuous representa-
+tion is assigned to its nearest codebook entry, producing dis-
+crete ego-centric and environment-centric transition tokens.
+The final transition-token target is obtained by concatenating
+the two sets,
+T ∗
+t = [T ego
+t
+, T env
+t
+] .
+(15)
+This discrete bottleneck provides a compact representation
+of the scene evolution from Ot to Ot+1.
+To ensure that the learned tokens capture scene dynamics
+rather than static appearance, the tokenizer is trained by re-
+constructing the future state conditioned on the current obser-
+vation and the quantized transition representation. Following
+DynVLA [48], we additionally regularize the ego-centric
+tokens with the relative ego motion between consecutive
+frames, encouraging them to explicitly encode viewpoint
+changes caused by the ego vehicle. The same transition
+representation is also used to reconstruct the future image
+and BEV representation, providing cross-view consistency
+supervision for environment dynamics.
+The overall tokenizer objective is
+Ltok = Limg
+rec + λbevLbev
+rec + λvqLVQ + λegoLego,
+(16)
+where Limg
+rec and Lbev
+rec denote future image and BEV recon-
+struction losses, LVQ is the standard vector-quantization
+objective, and Lego supervises the ego-centric representation
+with relative ego motion.
+
+
+=== PAGE 15 ===
+After pretraining, the transition tokenizer and decoder
+are kept fixed. For each pair of consecutive logged observa-
+tions, the tokenizer extracts T ∗
+t as the supervision target for
+the transition pathway described in the main paper. During
+imagined interaction, the transition pathway predicts these
+discrete tokens directly from the current visual context and
+action representations, without access to the future observa-
+tion.
+C.3. Interaction-Aware Feedback Modeling
+We provide additional implementation details of the Reward
+Model introduced in Sec. 3.3.2, including supervision con-
+struction, transition-feature aggregation, model architecture,
+training objectives, and visual correspondence.
+Supervision Construction. We construct Reward-Model
+training data using model-generated rollouts produced by
+a fixed action-transition model. Each rollout starts from a
+logged observation and contains three successive planning
+steps. At step t, the VLA samples action tokens ˆAt, which
+are decoded by DA into a 4s trajectory ˆτt represented by
+eight relative motion increments at 0.5-s intervals. The tran-
+sition pathway predicts the corresponding transition tokens,
+which are decoded deterministically to obtain the visual con-
+text for the next planning step.
+We execute the first ∆= 1 s of each preceding trajectory
+and compose it with the current 4s prediction. This yields
+continuation trajectories with horizons of 4, 5, and 6 seconds:
+¯τ1 = ˆτ1,
+¯τ2 = ˆτ [0:∆]
+1
+⊕ˆτ2,
+¯τ3 = ˆτ [0:∆]
+1
+⊕ˆτ [0:∆]
+2
+⊕ˆτ3,
+(17)
+where ⊕transforms and concatenates trajectory segments
+in the coordinate frame of the initial observation. The three
+trajectories are evaluated using the NAVSIM replay evalua-
+tor with a simulation interval of 0.1 s and horizon-matched
+metric caches. All evaluations share the same initial scene
+anchor.
+For each valid rollout, we retain the transition representa-
+tions together with the replay-derived NC and TTC scores
+for the three horizons. We process up to 10,000 eligible
+training scenes and sample eight rollouts per scene. Roll-
+outs with incomplete predictions or missing metric-cache
+coverage are discarded.
+Perturbation-Aware Supervision. To improve reward esti-
+mation across diverse driving behaviors, we augment the
+training data with four types of trajectory perturbations:
+speed reduction, speed increase, yaw deviation, and un-
+necessary stops. These perturbations introduce suboptimal
+trajectories with varying safety, progress, and motion char-
+acteristics. We evaluate the perturbed trajectories using the
+replay-based evaluator to obtain supervision signals. By
+incorporating both original and perturbed trajectories, the
+Reward Model learns to distinguish driving behaviors of
+different quality, improving its reliability beyond expert-like
+demonstrations.
+Trajectory-Aligned Transition Representations. The Re-
+ward Model operates on the final normalized hidden states of
+the transition pathway before projection to transition-token
+logits. At each planning step, these states contain four groups
+of N = 8 transition tokens corresponding to four successive
+one-second intervals. We average the tokens within each
+interval,
+zt,j = 1
+N
+N
+∑︂
+n=1
+ht,j,n,
+j ∈{1, 2, 3, 4},
+(18)
+where ht,j,n ∈RD denotes the n-th transition hidden state
+of interval j at planning step t.
+To align the transition representations with the continua-
+tion trajectories in Eq. 17, we construct
+Z4 = [z1,1:4],
+Z5 = [z1,1, z2,1:4],
+Z6 = [z1,1, z2,1, z3,1:4].
+(19)
+Each resulting sequence therefore contains one transition
+feature per second of the evaluated trajectory.
+Reward Model Architecture. Each transition feature is
+projected to a 512-dimensional embedding and augmented
+with a sinusoidal encoding of its interval-end time. The
+resulting sequence is processed by a two-layer Transformer
+encoder with eight attention heads, a feed-forward dimension
+of 1536, GELU activations, and a dropout rate of 0.1. We
+use pre-layer normalization and allow full attention across
+all valid trajectory intervals.
+The final valid representation is passed through layer
+normalization and a two-layer MLP with dimensions 512→
+256 →2 and a SiLU activation. The two outputs estimate
+the NC and TTC component scores:
+qH,rm = σ(fϕ(ZH, tH)) ,
+H ∈{4, 5, 6},
+(20)
+where tH = (1, . . . , H) denotes the interval-end times.
+Both outputs lie in [0, 1]; the TTC output represents compli-
+ance with the TTC criterion rather than a collision time in
+seconds.
+Reward Model Training. Let ℓm
+H denote the predicted logit
+for component m at horizon H, and ym
+H its replay-derived
+target. We optimize
+LRM = EDRM
+[︄
+1
+3
+∑︂
+H∈{4,5,6}
+(︂
+LBCE(ℓNC
+H , yNC
+H )
++LSL1(σ(ℓTTC
+H
+), yTTC
+H
+)
+)︂]︄
+.
+(21)
+
+
+=== PAGE 16 ===
+Binary cross-entropy is applied directly to the numerical
+NC targets returned by the evaluator, while Smooth-L1 with
+transition parameter 1 is used for TTC. All horizons and
+both components are weighted equally.
+The training data include both original imagined trajecto-
+ries and perturbed trajectories, providing supervision across
+a broader range of driving behaviors and trajectory qual-
+ity. Only the Reward Model parameters ϕ are optimized
+in this stage; the action-transition model remains fixed and
+its transition features are cached before training. We train
+the Reward Model for three epochs using a learning rate of
+10−4, weight decay of 0.01, a batch size of 64 rollouts per
+device, and gradient accumulation over two steps.
+Visual Correspondence. Interaction-aware feedback com-
+bines replay-based and Reward-Model estimates according
+to the correspondence between the generated visual con-
+text and its logged counterpart. Let ˆvt,i and vlog
+t,i denote the
+visual-token indices at grid position i, and let e(v) denote
+the corresponding embedding in the frozen visual-tokenizer
+codebook. We compute
+st =
+⎡
+⎣clip[0,1]
+⎛
+⎝1
+M
+M
+∑︂
+i=1
+1 + cos
+(︂
+e(ˆvt,i), e(vlog
+t,i )
+)︂
+2
+⎞
+⎠
+⎤
+⎦
+γ
+,
+(22)
+where M denotes the number of visual tokens and γ = 1 in
+our default configuration. The same correspondence weight
+is used for NC and TTC. The initial planning step uses the
+logged observation and therefore retains the replay score
+directly.
+Reward Aggregation. For m ∈{NC, TTC}, replay and
+Reward-Model estimates are combined using Eq. 7. DAC,
+EP, and Comfort retain the corresponding replay-evaluator
+outputs. The step-level reward is therefore
+Rt = ˜qNC
+t
+qDAC
+t,rep
+5qEP
+t,rep + 5˜qTTC
+t
++ 2qC
+t,rep
+12
+.
+(23)
+All component scores and Rt lie in [0, 1]. For the initial 4s
+prediction, we use the original replay reward. Interaction-
+aware fusion is applied to the subsequent 5s and 6s contin-
+uation trajectories, where the generated visual context may
+deviate from logged traffic.
+C.4. GRPO Optimization
+Algorithm 1 summarizes the complete Stage-III optimiza-
+tion procedure. Starting from the same logged context, we
+sample multiple imagined interactions, propagate feedback
+across interaction steps through the return-to-go, and op-
+timize the action-token policy using group-relative advan-
+tages.
+Interaction Sampling. For each logged initial context, we
+sample K imagined interactions from the current policy. All
+interactions share the same initial visual context but evolve
+differently through stochastic action-token sampling. At
+interaction step t, the k-th rollout samples action tokens
+ˆAt,k, which are decoded into
+ˆτt,k = DA( ˆAt,k).
+(24)
+The transition pathway then generates the next visual context,
+which conditions the subsequent VLA decision.
+Each step receives the interaction-aware reward Rt,k de-
+fined above. To account for downstream consequences, we
+compute the interaction return
+Gt,k =
+T
+∑︂
+j=t
+wj−tRj,k,
+(25)
+where T is the interaction horizon and wj−t controls the
+contribution of future rewards. We set w0 = 0.6, w1 =
+0.3, and w2 = 0.1. This weighting emphasizes immediate
+trajectory quality while preserving credit assignment from
+downstream consequences, whose uncertainty increases with
+the imagined interaction horizon.
+Group-Relative Advantage. For interaction step t, we
+normalize the returns across the K rollouts:
+Advt,k = Gt,k −µt
+σt + ϵ
+.
+(26)
+where
+µt = 1
+K
+K
+∑︂
+k=1
+Gt,k,
+σt =
+⌜⃓⃓
+⎷1
+K
+K
+∑︂
+k=1
+(Gt,k −µt)2. (27)
+This group-relative formulation compares different behav-
+iors generated from the same initial driving context without
+requiring a learned value function.
+Policy Objective. GRPO directly optimizes the sampled
+action-token sequences. Let at,k,n denote the n-th token of
+ˆAt,k. We define the token-level probability ratio
+ρt,k,n(θ) =
+πθ
+(︂
+at,k,n | ˆVt,k, at,k,<n
+)︂
+πθold
+(︂
+at,k,n | ˆVt,k, at,k,<n
+)︂.
+(28)
+The clipped GRPO objective is
+LGRPO = −1
+K
+K
+∑︂
+k=1
+T
+∑︂
+t=1
+1
+| ˆAt,k|
+∑︂
+n
+min
+(︃
+ρt,k,n(θ)Advt,k,
+clip
+(︁
+ρt,k,n(θ), 1 −ϵclip, 1 + ϵclip
+)︁
+Advt,k
+)︃
+.
+(29)
+
+
+=== PAGE 17 ===
+Algorithm 1: Self-Improvement through Multi-Step Imagined Interaction
+Input: Logged sequence {Vlog
+t
+}T
+t=1; VLA πθ; transition pathway T ; action decoder DA; transition decoder DT ; interaction-aware
+evaluator R; interaction horizon T; group size K; execution interval ∆
+Output: Updated VLA πθ
+1 foreach optimization iteration do
+2
+Freeze behavior-model snapshot θold ←θ
+// 1.
+Generate and evaluate multi-step imagined interactions
+3
+for k = 1, . . . , K do
+4
+Initialize ˆV1,k ←Vlog
+1
+5
+for t = 1, . . . , T do
+6
+Jointly generate action and transition tokens: ( ˆAt,k, ˆTt,k) ←InteractVLA( ˆVt,k; θold)
+7
+Decode trajectory: ˆτt,k ←DA( ˆAt,k)
+8
+Construct continuation trajectory: ¯τt,k ←(⨁︁t−1
+j=1 ˆτ [0:∆]
+j,k
+) ⊕ˆτt,k
+9
+Compute interaction-aware reward: Rt,k ←R( ˆVt,k, Vlog
+t
+, ¯τt,k)
+10
+if t < T then
+11
+Generate next imagined observation: ˆVt+1,k ←DT ( ˆVt,k, ˆT ∆
+t,k)
+// 2.
+Propagate feedback across interaction steps
+12
+for t = 1, . . . , T do
+13
+for k = 1, . . . , K do
+14
+Compute interaction return: Gt,k ←∑︁T
+j=t wj−tRj,k
+// 3.
+Compute group-relative advantages
+15
+for t = 1, . . . , T do
+16
+Normalize returns across the K interaction chains: Advt,k ←
+Gt,k−meank(Gt,k)
+stdk(Gt,k)+ϵ
+// 4.
+Optimize with imagined and logged experience
+17
+Update πθ with the clipped GRPO objective using { ˆAt,k, Advt,k}t,k
+18
+Update the transition pathway with logged transition supervision and the reward model with replay-derived trajectory feedback
+All action tokens generated at the same interaction step share
+the corresponding interaction-level advantage. GRPO there-
+fore optimizes the discrete action-token policy, while the
+decoded trajectory determines the resulting state transition
+and reward.
+Optimization Schedule. We employ the horizon curriculum
+described in the main paper, starting from shorter imagined
+interactions and progressively increasing the interaction hori-
+zon. During GRPO optimization, gradients from LGRPO
+are applied only to the VLA action pathway. The transi-
+tion and Reward Model components provide imagined states
+and rewards but the policy objective does not backpropagate
+through these components. Their supervised updates are
+performed separately using logged driving data.
+D. More Experiments
+D.1. Effect of Interaction Horizon
+As shown in Fig. 5, increasing the number of imagined inter-
+action steps during training consistently improves the final
+4s planning performance. PDMS rises from 90.8 with one-
+step interaction to 93.2 with three steps, while extending to
+four steps yields only a marginal gain to 93.4. Meanwhile,
+the Stage III training time increases substantially from about
+3 days for three-step interaction to about 10 days for four
+steps. This indicates that longer imagined interaction pro-
+vides useful downstream experience, but the performance
+gain largely saturates beyond three steps while the training
+cost grows considerably. We therefore use three interaction
+steps as the default setting.
+D.2. Progressive Policy Improvement
+As shown in Fig. 6, we evaluate the planning performance
+of intermediate policy checkpoints throughout Stage III opti-
+mization. As training progresses, the 4s PDMS consistently
+increases from 86.4 to 93.2, while the 5s PDMS improves
+from 79.5 to 88.3, achieving gains of 6.8 and 8.8 points,
+respectively. The larger improvement under continued plan-
+ning indicates that imagined-interaction optimization partic-
+ularly benefits subsequent decisions conditioned on policy-
+induced states. These results demonstrate that the policy
+progressively improves through iterative learning from imag-
+ined experiences.
+
+
+=== PAGE 18 ===
+1-step
+2-step
+3-step
+4-step
+Training Interaction Steps
+90
+91
+92
+93
+94
+4s PDMS 
+90.8
+92.4
+93.2
+93.4
+Figure 5. Training interaction horizon.
+0%
+25%
+50%
+75%
+100%
+Stage III GRPO Training Progress
+78
+82
+86
+90
+94
+PDMS ↑
+86.4
+91.0
+92.1
+92.9
+93.2
+79.5
+84.3
+87.1
+88.0
+88.3
+4s PDMS
+5s PDMS
+Figure 6. Stage III improvement curve.
+Table 7. Ablation on module updates.
+Variant
+4s PDMS ↑5s PDMS ↑
+Freeze Transition
+91.9
+85.5
+Freeze Reward Model
+92.2
+87.8
+Freeze Both
+90.4
+83.1
+Full Model
+93.2
+88.3
+D.3. Module Updates
+We further investigate the effect of updating the training-time
+components during Stage III (Table 7). Freezing the tran-
+sition pathway reduces the 4s/5s PDMS from 93.2/88.3 to
+91.9/85.5, while freezing the Reward Model yields 92.2/87.8.
+Freezing both further decreases performance to 90.4/83.1.
+We also evaluate the two components on held-out
+NAVSIM scenes before and after Stage III. The transition
+pathway gains 1.72 dB in PSNR at the fourth recursive step
+(Table 14), and the Reward Model’s pairwise ranking ac-
+curacy rises from 78.46% to 80.83% (Sec. D.9). Thus, the
+policy gains in Fig. 6 coincide with more accurate multi-step
+predictions and more reliable trajectory rankings.
+D.4. Quality of Imagined States
+We evaluate imagined-state quality in terms of prediction
+fidelity and planning effectiveness. Under logged-action
+conditions, predicted transitions achieve a PSNR of 23.14 dB
+against ground-truth images. We further conduct an action-
+matched evaluation by fixing the first executed action to the
+logged action and comparing different second-step states.
+This action-matched setting differs from the policy-induced
+continuation evaluation in Table 4 and is used specifically
+to isolate the effect of state prediction quality. As shown
+in Table 8, predicted transitions achieve 88.6 PDMS, only
+0.5 points below GT transitions and 1.1 points below the
+oracle, while randomized transitions substantially degrade
+Table 8. Ablation on imagined state quality.
+Second-step State
+5s PDMS ↑
+GT Visual Tokens (Oracle)
+89.7
+GT Transition Tokens + Decoder
+89.1
+Predicted Transitions (Ours)
+88.6
+Randomized Transition Outputs
+41.4
+performance. These results indicate that imagined states
+preserve task-relevant information for continued planning.
+D.5. Driving Skill Analysis
+As shown in Table 9, imagined-interaction optimization im-
+proves all five skills, increasing the unweighted mean suc-
+cess rate from 67.73% to 74.45%. The largest gains occur
+in overtaking (+15.55 points) and give-way (+10.00 points),
+which require interactions with surrounding traffic. Inter-
+actVLA achieves the highest mean among the single-front-
+view methods in this comparison and remains competitive
+with the six-camera BevAD baseline.
+D.6. Comparison with Simulator-Based Training
+Table 10 compares Stage III training cost and closed-loop
+driving performance on Bench2Drive. InteractVLA exceeds
+the reported DS and SR of CLEAR [52] by 4.33 points
+and 6.77 percentage points, respectively. CLEAR uses a
+different architecture and GPU configuration, so we also
+train a CARLA baseline from the same initial InteractVLA
+policy.
+In this controlled comparison, both runs use the same
+architecture, GRPO settings, and 32 NVIDIA A100 40GB
+GPUs. The CARLA baseline executes policy actions in the
+simulator and uses simulator-derived rewards. InteractVLA
+generates interactions through a world model trained on
+recorded driving observations and learns from interaction-
+aware feedback. Under the same Bench2Drive evaluation
+
+
+=== PAGE 19 ===
+Table 9. Comparison across Bench2Drive driving skills. We report the success rates (%) of five driving skills and their
+unweighted mean. Best and second-best results are highlighted in bold and underline, respectively. Baseline results follow
+[36], except LinkVLA [59].
+Method
+Cam
+LiDAR
+Merge ↑
+Overtake ↑
+EmBrake ↑
+GiveWay ↑
+TSign ↑
+Mean ↑
+UniAD-Base [16]
+6×
+✓
+14.10
+17.78
+21.67
+10.00
+14.21
+15.55
+TF++ [85]
+1×
+✓
+58.75
+57.77
+83.33
+40.00
+82.11
+64.39
+DriveTrans [22]
+6×
+×
+17.57
+35.00
+48.36
+40.00
+52.10
+38.60
+Hydra-NeXt [33]
+2×
+×
+40.00
+64.44
+61.67
+50.00
+50.00
+53.22
+DiffusionDrive [35]
+3×
+✓
+50.63
+26.67
+68.33
+50.00
+76.32
+54.38
+ORION [7]
+6×
+×
+25.00
+71.11
+78.33
+30.00
+69.15
+54.72
+HiP-AD [54]
+6×
+×
+50.00
+84.44
+83.33
+40.00
+72.10
+65.98
+SimLingo [46]
+1×
+×
+53.78
+67.41
+81.67
+50.00
+77.20
+66.01
+ReCogDrive [32]
+6×
+×
+29.73
+20.00
+69.09
+20.00
+71.34
+42.03
+GeRo [70]
+6×
+×
+40.06
+78.24
+87.32
+50.00
+76.83
+66.49
+R2SE [37]
+1×
+✓
+53.33
+61.25
+90.00
+50.00
+84.21
+67.76
+DeLL [6]
+1×
+×
+61.25
+62.22
+80.00
+60.00
+81.05
+68.90
+TakeVLA [10]
+1×
+×
+63.64
+64.44
+91.67
+50.00
+85.48
+71.05
+CriticVLA [69]
+1×
+×
+61.28
+76.30
+88.33
+50.00
+81.06
+71.39
+BevAD [14]
+6×
+×
+71.67
+74.07
+75.56
+76.67
+75.44
+74.68
+BLUE [36]
+1×
+×
+61.44
+80.00
+93.27
+50.00
+84.74
+73.89
+LinkVLA [59]
+1×
+×
+60.00
+80.00
+93.33
+50.00
+83.68
+73.40
+InteractVLA (Stage I)
+1×
+×
+58.75
+66.67
+91.67
+40.00
+81.58
+67.73
+InteractVLA (Full)
+1×
+×
+62.50
+82.22
+93.33
+50.00
+84.21
+74.45
+protocol, the two policies differ by only 0.02 points in DS
+and 0.05 percentage points in SR. Imagined interactions
+reduce Stage III training time from 11 to 3 days (3.67×
+speedup) and GPU-hours from 8,448 to 2,304, a 72.7% re-
+duction in both measures.
+D.7. Inference Efficiency.
+We compare the inference efficiency of InteractVLA with
+DynVLA under the same setting, using a single NVIDIA
+A100 GPU with batch size 1 and BF16 precision. Inter-
+actVLA achieves an inference latency of 0.39 s per planning
+step, compared with 0.47 s for DynVLA. This improvement
+is primarily attributed to the absence of autoregressive tex-
+tual or visual chain-of-thought generation at inference time.
+Instead, our world-modeling pathway serves as a training-
+time interaction engine for generating imagined experience
+and is removed at deployment. Consequently, InteractVLA
+directly predicts driving trajectories at inference, without
+additional reasoning rollouts.
+D.8. Ablation on Compact Transition Tokens
+Table 11 studies different transition modeling strategies dur-
+ing imagined interaction. Removing transition modeling
+yields the lowest interaction cost of 0.39 s/sample, but de-
+creases the 4s PDMS to 91.3, indicating that explicitly mod-
+eling state transitions provides useful supervision for ac-
+tion learning. Full future prediction improves the PDMS
+to 92.5, but substantially increases the interaction cost to
+1.20 s/sample. In contrast, our compact transition tokens
+achieve the best PDMS of 93.2 with only 0.55 s/sample,
+reducing the interaction cost by 54.2% compared with full
+prediction.
+We attribute this improvement to two possible factors.
+First, predicting compact transition tokens avoids recon-
+structing redundant visual details, allowing the model to
+focus its capacity on action-relevant information and ac-
+tion prediction. Second, transition tokens explicitly capture
+scene dynamics, such as the motion and state changes of
+surrounding agents, which are more directly coupled with
+the consequences of ego actions than full observation re-
+construction. Together, these results suggest that compact
+transition modeling provides a more effective and efficient
+interface between world dynamics and action learning.
+D.9. Reward Model Reliability
+NAVSIM v1 evaluates ego trajectories against surrounding
+traffic that follows its logged motion. We therefore supervise
+the Reward Model’s NC and TTC estimates with replay-
+
+
+=== PAGE 20 ===
+Table 10. Comparison of closed-loop training approaches. We report RL training cost and Bench2Drive performance. The
+two InteractVLA runs share the same initial policy, GRPO settings, and hardware.
+Method
+Training
+GPUs
+Time ↓
+GPU-hours ↓
+DS ↑
+SR (%) ↑
+CLEAR
+Simulator-based RL
+32 V100 + 8 H100
+∼6 days
+5,760
+86.80
+69.50
+InteractVLA
+Simulator-based RL (CARLA)
+32 A100
+11 days
+8,448
+91.15 ± 0.13
+76.32 ± 0.62
+InteractVLA
+Imagined-interaction RL
+32 A100
+3 days
+2,304
+91.13 ± 0.14
+76.27 ± 0.67
+Table 11. Ablation on compact transition modeling. We compare different transition representations during imagined interaction.
+Variant
+Interaction Time (s/sample) ↓
+4s PDMS ↑
+w/o Transition
+0.39 (only action)
+91.3
+Full Prediction
+1.20
+92.5
+Compact Transition Tokens
+0.55
+93.2
+derived scores. To evaluate these estimates on navtest, we
+combine them with replay-based DAC, EP, and Comfort to
+compute PDMS. In Table 12, the demonstration-only model
+assigns high scores even to yaw deviations and unneces-
+sary stops. Training with trajectory perturbations brings the
+predicted scores closer to the replay reference in all four
+categories. On the normalized 0–1 PDMS scale, the mean
+absolute error across the four category scores decreases from
+0.00625 before Stage III to 0.00250 afterward.
+We next rank 32 candidate trajectories per navtest scene
+by replay-derived PDMS. Before Stage III, the predicted
+ranking has a Spearman correlation of 0.570 with this
+reference and correctly orders 78.46% of trajectory pairs.
+WAC [76] reports 0.551 and 77.11%, respectively, on inde-
+pendently generated candidates. After Stage III, pairwise
+accuracy increases to 80.83%.
+During imagined rollouts, the Reward Model estimates
+NC and TTC from predicted transitions. As imagined states
+diverge from logged observations, the interaction-aware feed-
+back gives less weight to replay and more to these learned
+estimates (Sec. C.3). GRPO uses this feedback to compute
+relative advantages within each group of K = 8 interactions
+sampled from the same initial observation (Sec. C.4). To test
+whether the model distinguishes trajectories within a group,
+we compare its ranking of these eight policy samples with
+the ranking from independently computed reference rewards.
+The within-group Spearman correlation is 0.832.
+D.10. Ablation on Architecture and Training Strat-
+egy
+We investigate the contributions of model architecture and
+training strategy by evaluating two architectures under dif-
+ferent training pipelines. For the autoregressive DynVLA
+architecture, we adapt the prediction order to generate action-
+conditioned transition tokens while preserving its original
+autoregressive formulation. Both architectures use the same
+Table 12. Reward Model evaluation on perturbed tra-
+jectories. Replay-derived PDMS and predicted scores on
+NAVSIM v1 navtest use a 0–100 scale. The last column
+shows our model before Stage III.
+Perturbation
+GT PDMS Demo-only RM Ours
+Speed Reduction
+91.9
+93.2
+92.1
+Speed Increase
+86.2
+94.1
+85.6
+Yaw Deviation
+71.6
+93.4
+72.3
+Unnecessary Stop
+62.7
+93.1
+63.7
+Table 13. Ablation on architecture and training strategy.
+We compare different architectures and training pipelines
+under standard and continued planning.
+Architecture
+Training
+4s PDMS
+↑
+5s PDMS
+↑
+DynVLA
+DynVLA
+91.7
+79.9
+Asymmetric Dual
+Transformer
+DynVLA
+91.5
+80.3
+DynVLA
+InteractVLA
+91.9
+82.8
+Asymmetric Dual
+Transformer
+InteractVLA
+93.2
+88.3
+transition-token representation and independently generate
+imagined states.
+As shown in Table 13, the two architectures achieve com-
+parable performance under DynVLA training. Imagined-
+interaction optimization improves both architectures, with
+5s PDMS gains of 2.9 and 8.0 points for DynVLA and our
+Asymmetric Dual Transformer, respectively. The larger im-
+provement of our architecture suggests that its asymmetric
+design more effectively leverages imagined interactions for
+policy optimization, particularly under continued planning.
+
+
+=== PAGE 21 ===
+Table 14. Prediction error accumulation. PSNR (dB, ↑) at
+each rollout depth. We evaluate self-conditioned predictions
+before and after Stage III.
+Self-conditioned
+Depth
+GT
+Before Stage III
+After Stage III
+1
+23.14
+23.14
+23.39
+2
+23.03
+22.57
+22.75
+3
+22.76
+21.02
+21.79
+4
+23.40
+18.39
+20.11
+Table 15. Interaction horizon and trajectory diversity.
+Trajectory diversity and planning performance across train-
+ing interaction horizons.
+Steps
+Diversity (m) ↑
+PDMS ↑
+1
+0.36
+90.8
+2
+1.26
+92.4
+3
+2.31
+93.2
+4
+4.58
+93.4
+D.11. Error Accumulation and Interaction-Horizon
+Trade-off
+Prediction Error Accumulation.
+We compare GT-
+conditioned prediction (GT) and self-conditioned rollout
+(SC) on held-out NAVSIM scenes under identical logged ac-
+tions. GT uses the logged visual context at each step, while
+SC conditions on its own preceding prediction. In Table 14,
+GT maintains a PSNR of approximately 23 dB across four
+steps. Before Stage III, SC drops from 23.14 to 18.39 dB
+over the same horizon. Stage III improves SC fidelity at ev-
+ery depth. The largest gain occurs at step four, where PSNR
+rises to 20.11 dB, indicating less error accumulation during
+recursive prediction.
+Interaction Horizon and Trajectory Diversity. We fur-
+ther measure training-data diversity using the group-wise
+average pairwise L2 distance between sampled trajectories
+over a fixed time window, avoiding differences caused solely
+by trajectory duration. As shown in Table 15, trajectory
+diversity increases from 0.36 to 4.58 m as the training in-
+teraction horizon extends from one to four steps. However,
+planning improvements gradually saturate, with only a 0.2-
+point PDMS gain from three to four steps, despite training
+time increasing from approximately 3 to 10 days. Together
+with the accumulated prediction errors, these results moti-
+vate our default three-step interaction horizon as a trade-off
+between diverse imagined experiences, prediction fidelity,
+and computational efficiency.
+Figure 7. Failure cases of InteractVLA. The policy may behave
+conservatively in dense traffic and turning scenarios, deviate from
+the ground truth to avoid potential conflicts, or overlook latent risks
+from surrounding vehicles, highlighting the challenge of interaction-
+aware planning.
+E. More Visualizations
+E.1. Failure Cases
+As shown in Figure 7, the remaining failures mainly stem
+from imperfect interaction forecasting in complex urban
+scenarios. In the two cases on the left, the ego vehicle is
+overly conservative in dense traffic and during a right turn,
+leading to slightly slower progress than the expert trajectory.
+In the upper-right case, the model performs a lane change
+to the left, deviating from the ground truth, likely because
+it anticipates the leading vehicle may start abruptly. In the
+lower-right case, the model initiates motion after observing a
+green light and the turning vehicle ahead nearly clearing the
+intersection, but overlooks the potential risk of a following
+vehicle behind it. These examples indicate that, while the
+model generally captures the high-level driving intent, it
+can still struggle to accurately anticipate subtle multi-agent
+interactions, especially when balancing safety and efficiency.
+E.2. Imagined Interaction
+Fig. 8 visualizes K = 8 imagined rollouts generated from
+the same logged context during training. For relatively sim-
+ple scenes, the predicted futures remain visually consistent
+across rollouts. In contrast, intersections and dense-traffic
+scenarios exhibit more pronounced variations, where fu-
+ture observations are more strongly affected by interactions
+among the ego vehicle and surrounding traffic. This diver-
+sity provides richer imagined experience for learning under
+interactive driving scenarios.
+F. Additional Related Work
+To complement the related work discussed in the main paper,
+we provide additional background on conventional end-to-
+end driving approaches and recent Vision-Language-Action
+(VLA) models considered in our closed-loop comparison on
+Bench2Drive.
+Conventional End-to-End Autonomous Driving. Before
+
+
+=== PAGE 22 ===
+Figure 8. Visualization of imagined interaction rollouts. Each row shows a logged observation (left) followed by eight imagined rollouts
+from the same scene. The rollouts are similar in simple scenes and more diverse at intersections and in dense traffic.
+the emergence of VLA-based driving models, end-to-end
+autonomous driving primarily focused on directly mapping
+sensory observations to trajectories or low-level control com-
+mands. TCP [62] jointly predicts trajectories and vehicle
+controls, using trajectory prediction to facilitate multi-step
+control. UniAD [16] formulates autonomous driving as a
+planning-oriented framework that jointly models perception,
+prediction, and planning through shared query representa-
+tions. VAD [24] further introduces a fully vectorized scene
+representation, representing surrounding agents and map
+elements as structured constraints for trajectory planning.
+DriveAdapter [20] bridges perception and planning through
+feature-level adaptation between a perception student and
+a privileged planning teacher. In a different direction, AD-
+MLP [74] demonstrates that strong open-loop planning per-
+formance can be obtained using only ego-state information,
+highlighting the limitations of evaluating planning solely
+under logged open-loop settings. Together, these methods
+establish strong foundations for end-to-end trajectory plan-
+ning, but do not explicitly leverage the semantic reasoning
+and world knowledge provided by large vision-language
+models.
+Vision-Language-Action Models for Autonomous Driv-
+ing. Recent works incorporate pretrained vision-language
+models into end-to-end driving to enhance semantic under-
+standing, reasoning, and action generation. ORION [7]
+combines long-term temporal aggregation, language-based
+driving reasoning, and generative trajectory prediction, with
+the goal of better aligning semantic reasoning with contin-
+uous driving actions. AutoVLA [83] unifies reasoning and
+trajectory generation within an autoregressive VLA and fur-
+ther introduces reinforcement fine-tuning based on GRPO
+to adaptively balance fast trajectory prediction and explicit
+reasoning. SimLingo [46] jointly addresses closed-loop driv-
+ing, vision-language understanding, and language-action
+alignment through a camera-only VLA formulation. PixelPi-
+lot [53] instead performs planning in the image plane and
+deterministically lifts predicted trajectories into 3D, provid-
+ing a sensor-agnostic interface for scalable VLA training.
+More recent approaches explore specialized architectures
+and action representations to improve closed-loop perfor-
+mance and inference efficiency. AutoMoT [17] adopts an
+asynchronous Mixture-of-Transformers architecture, shar-
+ing attention between reasoning and action pathways while
+executing different tasks at different frequencies.
+An-
+chorVLA [39] introduces trajectory-pattern anchors as an
+explicit interface between high-level driving decisions and
+continuous trajectory refinement, avoiding lengthy autore-
+gressive coordinate generation. BLUE [36] observes that
+language reasoning is not equally beneficial for all driving
+situations and introduces a lightweight gate that selectively
+activates language generation when needed. LinkVLA [59]
+unifies language and action tokens within a shared discrete
+codebook, strengthening language-action alignment while
+reducing the overhead of autoregressive trajectory genera-
+tion.
+Relation to InteractVLA. InteractVLA complements ad-
+vances in VLA reasoning, language-action alignment, ac-
+tion representation, and inference efficiency by training the
+driving policy on the downstream consequences of its own
+decisions in imagined traffic.
