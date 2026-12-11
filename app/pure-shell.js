@@ -395,6 +395,84 @@
     if (contentEl && contentEl.scrollTop) contentEl.scrollTop = 0;
   }
 
+  function normalizeWheelDelta(delta, deltaMode, pageSize) {
+    if (!delta) return 0;
+    if (deltaMode === 1) return delta * 16;
+    if (deltaMode === 2) return delta * (pageSize || window.innerHeight || 600);
+    return delta;
+  }
+
+  function getActiveSidebarForScroll() {
+    var sidebar = document.getElementById('dpr-sidebar-v2');
+    if (!sidebar) return null;
+    if (isOverlayViewport()) {
+      if (!sidebar.classList.contains('is-open')) return null;
+    } else if (sidebar.classList.contains('is-collapsed')) {
+      return null;
+    }
+    var rect = sidebar.getBoundingClientRect();
+    if (!rect || rect.width <= 20 || rect.right <= 0) return null;
+    var bodyEl = sidebar.querySelector('.dpr-sidebar-body');
+    return { sidebar: sidebar, bodyEl: bodyEl, rect: rect };
+  }
+
+  function pointInRect(x, y, rect) {
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
+  function bindIndependentPaneScrolling() {
+    // 1. 捕获阶段按指针实时坐标分发滚轮，彻底破解 macOS/Safari/Chrome 惯性滚动锁定（右→左、左→右均无需点击）
+    window.addEventListener('wheel', function (e) {
+      if (e.ctrlKey || e.metaKey) return;
+      if (e.target && e.target.closest && e.target.closest('select')) return;
+      var info = getActiveSidebarForScroll();
+      if (!info || !info.bodyEl) return;
+
+      var inSidebar = pointInRect(e.clientX, e.clientY, info.rect);
+      var targetInSidebar = !!(e.target && info.sidebar.contains(e.target));
+
+      if (inSidebar) {
+        var dy = normalizeWheelDelta(e.deltaY, e.deltaMode, info.bodyEl.clientHeight);
+        if (dy !== 0) {
+          e.preventDefault();
+          var maxScroll = Math.max(0, info.bodyEl.scrollHeight - info.bodyEl.clientHeight);
+          info.bodyEl.scrollTop = Math.min(maxScroll, Math.max(0, info.bodyEl.scrollTop + dy));
+        } else if (Math.abs(e.deltaX) > 0) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      // 指针已移至右侧正文，但浏览器仍把 wheel 目标锁在左侧栏时，强制接管并滚动右侧正文
+      if (targetInSidebar) {
+        var pageDy = normalizeWheelDelta(e.deltaY, e.deltaMode, window.innerHeight);
+        var pageDx = normalizeWheelDelta(e.deltaX, e.deltaMode, window.innerWidth);
+        if (pageDy !== 0 || pageDx !== 0) {
+          e.preventDefault();
+          try {
+            window.scrollBy({ top: pageDy, left: pageDx, behavior: 'instant' });
+          } catch (_) {
+            window.scrollBy(pageDx, pageDy);
+          }
+        }
+      }
+    }, { passive: false, capture: true });
+
+    // 2. 触控端（iPad 横屏等双栏场景）：手指落入侧栏瞬间中止右侧残留惯性，首次拖动即刻响应左侧
+    document.addEventListener('touchstart', function (e) {
+      var info = getActiveSidebarForScroll();
+      if (!info || !e.touches || !e.touches[0]) return;
+      var t = e.touches[0];
+      if (pointInRect(t.clientX, t.clientY, info.rect)) {
+        try {
+          window.scrollTo({ top: window.scrollY, left: window.scrollX, behavior: 'instant' });
+        } catch (_) {
+          window.scrollTo(window.scrollX, window.scrollY);
+        }
+      }
+    }, { passive: true, capture: true });
+  }
+
   function init() {
     if (window.history && 'scrollRestoration' in window.history) {
       try {
@@ -409,6 +487,7 @@
     applyFontScale(currentFontScale(), false);
     observeSidebarClass();
     observeContent();
+    bindIndependentPaneScrolling();
     updateScrollUi();
 
     document.addEventListener('click', function (e) {

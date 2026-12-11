@@ -25,6 +25,7 @@ function testThemeCssStructureAndResponsiveTiers() {
   assert.ok(css.includes('body.dpr-no-fs-picker .paper-meta-obsidian-row'), 'must hide unsupported obsidian picker on mobile browsers');
   assert.ok(css.includes('body.dpr-dark.dpr-paper-page'), 'must override legacy app.css dark purple paper-page rules');
   assert.ok(css.includes('html.dpr-dark') && css.includes('body.dpr-dark .content'), 'dark mode must paint html and .content canvas dark');
+  assert.ok(css.includes('overscroll-behavior: contain'), 'sidebar must isolate overscroll from main content');
   assert.ok(css.includes('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important'), 'mobile paper hero actions must use 2-column grid');
 }
 
@@ -57,6 +58,7 @@ function testHomepageAndSidebarCleaned() {
   const shell = fs.readFileSync('app/pure-shell.js', 'utf8');
   assert.ok(shell.includes('dpr-no-fs-picker'), 'pure-shell must detect missing showDirectoryPicker on mobile/tablet browsers');
   assert.ok(shell.includes('scrollInstantTop') && shell.includes('dpr-route-rendered'), 'pure-shell must reset scroll to top on route navigation');
+  assert.ok(shell.includes('bindIndependentPaneScrolling'), 'pure-shell must route wheel/touch scroll independently between sidebar and content');
 
   const plugin = fs.readFileSync('app/docsify-plugin.js', 'utf8');
   assert.ok(plugin.includes('auto2top: true'), 'Docsify config must enable auto2top');
