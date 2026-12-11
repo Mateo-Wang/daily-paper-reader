@@ -3412,9 +3412,59 @@ window.$docsify = {
         }
       };
 
+      // 解析论文 PDF 原文与来源页链接（兼容仅有 source_url / paper_id / 路由名的历史笔记）
+      const resolvePaperLinks = (meta, routeFile = '') => {
+        const toSafeHttpUrl = (raw) => {
+          const val = String(raw || '').trim();
+          if (!val) return '';
+          try {
+            const parsed = new URL(val, typeof window !== 'undefined' ? window.location.href : 'https://arxiv.org/');
+            return /^https?:$/.test(parsed.protocol) ? parsed.href : '';
+          } catch {
+            return '';
+          }
+        };
+        const extractArxivId = (raw) => {
+          const val = String(raw || '').trim();
+          if (!val) return '';
+          const direct = val.match(/^(\d{4}\.\d{4,5}(?:v\d+)?)$/);
+          if (direct) return direct[1];
+          const fromUrl = val.match(/arxiv\.org\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5}(?:v\d+)?)/i);
+          if (fromUrl) return fromUrl[1];
+          const fromRoute = val.match(/(?:^|\/)(\d{4}\.\d{4,5}(?:v\d+)?)(?:[-./]|$)/);
+          if (fromRoute) return fromRoute[1];
+          return '';
+        };
+
+        const rawSource = toSafeHttpUrl(meta && (meta.source_url || meta.url));
+        const rawPdf = toSafeHttpUrl(meta && (meta.pdf || meta.pdf_url));
+        const arxivId =
+          extractArxivId(meta && (meta.paper_id || meta.id)) ||
+          extractArxivId(rawSource) ||
+          extractArxivId(rawPdf) ||
+          extractArxivId(routeFile);
+
+        let pdfUrl = rawPdf;
+        if (!pdfUrl && rawSource && (/\.pdf(?:[?#]|$)/i.test(rawSource) || /arxiv\.org\/pdf\//i.test(rawSource))) {
+          pdfUrl = rawSource;
+        }
+        if (!pdfUrl && arxivId) {
+          pdfUrl = `https://arxiv.org/pdf/${arxivId}.pdf`;
+        }
+
+        let sourceUrl = rawSource;
+        if (!sourceUrl && arxivId) {
+          sourceUrl = `https://arxiv.org/abs/${arxivId}`;
+        }
+
+        const isArxiv = Boolean(arxivId) || /arxiv\.org/i.test(`${sourceUrl} ${pdfUrl}`);
+        return { pdfUrl, sourceUrl, isArxiv, arxivId };
+      };
+
       // 根据 front matter 生成论文页面 HTML
-      const renderPaperFromMeta = (meta) => {
+      const renderPaperFromMeta = (meta, routeFile = '') => {
         if (!meta) return '';
+        const resolvedLinks = resolvePaperLinks(meta, routeFile);
 
         // 老页面仅有检索轴 tags；映射为受控领域词表供读者查看。
         const publicTagFallback = {
@@ -3514,11 +3564,11 @@ window.$docsify = {
         lines.push('<button type="button" class="paper-favorite-toggle" data-paper-favorite-toggle aria-pressed="false" title="收藏论文"><span class="paper-favorite-icon" data-paper-favorite-icon aria-hidden="true">☆</span><span data-paper-favorite-label>收藏</span></button>');
         lines.push('<span class="paper-favorite-status" data-paper-favorite-status aria-live="polite"></span>');
         lines.push('</div>');
-        if (meta.pdf) {
-          const safePdf = escapeHtml(meta.pdf);
+        if (resolvedLinks.pdfUrl) {
+          const safePdf = escapeHtml(resolvedLinks.pdfUrl);
           lines.push('<div class="paper-hero-pdf-actions">');
           lines.push(`<button type="button" class="dpr-pdf-preview-toggle paper-meta-pdf-preview" data-pdf-preview-toggle data-pdf-url="${safePdf}" aria-expanded="false">预览 PDF</button>`);
-          lines.push(`<a class="dpr-pdf-download-link" href="${safePdf}" target="_blank" rel="noopener" download>下载 PDF</a>`);
+          lines.push(`<a class="dpr-pdf-download-link" href="${safePdf}" target="_blank" rel="noopener noreferrer">打开 PDF</a>`);
           lines.push('</div>');
         }
         lines.push('</div>');
@@ -3558,6 +3608,20 @@ window.$docsify = {
           }
         }
         lines.push(`<p><strong>代码开源</strong>: ${escapeHtml(codeStatus)}${codeLink ? ` · <a href="${escapeHtml(codeLink)}" target="_blank" rel="noopener noreferrer">项目链接</a>` : ''}</p>`);
+        if (resolvedLinks.pdfUrl || resolvedLinks.sourceUrl) {
+          const pdfRowParts = ['<span class="paper-meta-link-label"><strong>原文</strong>:</span>'];
+          if (resolvedLinks.pdfUrl) {
+            pdfRowParts.push(
+              `<a class="dpr-paper-link-btn dpr-paper-pdf-btn" data-paper-pdf-link href="${escapeHtml(resolvedLinks.pdfUrl)}" target="_blank" rel="noopener noreferrer">打开 PDF 原文</a>`,
+            );
+          }
+          if (resolvedLinks.sourceUrl && resolvedLinks.sourceUrl !== resolvedLinks.pdfUrl) {
+            pdfRowParts.push(
+              `<a class="dpr-paper-link-btn dpr-paper-source-btn" data-paper-source-link href="${escapeHtml(resolvedLinks.sourceUrl)}" target="_blank" rel="noopener noreferrer">${resolvedLinks.isArxiv ? 'arXiv 页面' : '原文页面'}</a>`,
+            );
+          }
+          lines.push(`<p class="paper-meta-link-row paper-meta-pdf-row" data-paper-pdf-row>${pdfRowParts.join(' ')}</p>`);
+        }
         lines.push(
           '<p class="paper-meta-link-row paper-meta-obsidian-row" data-obsidian-export-row>' +
           '<span class="paper-meta-link-label"><strong>Obsidian</strong>:</span> ' +
@@ -3605,7 +3669,7 @@ window.$docsify = {
 
         // 生成论文页面 HTML + 正文；正文保留论文摘要和完整解读。
         // ★ 保护正文中的 LaTeX 公式不被 marked 破坏
-        const paperHtml = renderPaperFromMeta(meta);
+        const paperHtml = renderPaperFromMeta(meta, file);
         return paperHtml + protectLatex(stripLegacyQuickReadSection(body));
       });
 

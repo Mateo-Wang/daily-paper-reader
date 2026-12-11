@@ -382,6 +382,10 @@ def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evi
                  code_url=str(analysis.get("code_url") or "").strip(),
                  display_tags=(normalize_public_tags(analysis.get("display_tags"))
                                or renderer.public_display_tags(paper.get("llm_tags") or [])))
+    if not str(paper.get("pdf_url") or "").strip():
+        pid = str(paper.get("id") or "").strip()
+        if re.fullmatch(r"\d{4}\.\d{4,5}(?:v\d+)?", pid):
+            paper["pdf_url"] = f"https://arxiv.org/pdf/{pid}.pdf"
     evidence_notices = {
         "partial_full_text": "阅读依据：论文部分全文，受输入长度限制。",
         "abstract_only": "阅读依据：仅获得论文摘要，未获得正文。",
