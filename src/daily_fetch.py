@@ -38,9 +38,9 @@ NS = {
     "arxiv": "http://arxiv.org/schemas/atom",
 }
 
-DEFAULT_CATEGORIES = ("cs.RO", "cs.CV", "cs.AI", "cs.LG", "eess.SY")
+DEFAULT_CATEGORIES = ("cs.RO", "cs.CV", "cs.AI", "cs.LG", "cs.CL", "eess.SY")
 
-# 跨全部分类的定向高优先级查询（覆盖驾驶/世界模型/VLA/具身等可能落在非核心分类或标题用词变体的论文）
+# 跨全部分类的定向高优先级查询（全覆盖 9 条研究轴，兜底落在 cs.GR / eess.IV / stat.ML 等非核心分类的重磅论文）
 DEFAULT_TARGETED_QUERIES: dict[str, str] = {
     "driving_core": (
         'all:("autonomous driving" OR "driving world" OR "driving worlds" '
@@ -48,12 +48,34 @@ DEFAULT_TARGETED_QUERIES: dict[str, str] = {
     ),
     "wam_vla_core": (
         'all:("world action model" OR "world-action model" OR "vision-language-action" '
-        'OR "video world model" OR "interactive world model")'
+        'OR "video world model" OR "interactive world model" OR "world simulator")'
     ),
     "embodied_core": (
         'all:("humanoid locomotion" OR "dexterous manipulation" OR "bimanual manipulation" '
-        'OR "embodied agent" OR "sim-to-real")'
+        'OR "embodied agent" OR "sim-to-real" OR "visuomotor policy")'
     ),
+    "geometry_3d_core": (
+        'all:("4D Gaussian" OR "feed-forward 3D" OR "3D reconstruction" '
+        'OR "spatial intelligence" OR "point tracking" OR "visual odometry")'
+    ),
+    "flow_realtime_core": (
+        'all:("flow matching" OR "rectified flow" OR "meanflow" '
+        'OR "consistency model" OR "diffusion policy" OR "speculative decoding")'
+    ),
+    "memory_ttt_agent_core": (
+        'all:("test-time training" OR "test-time adaptation" OR "fast weights" '
+        'OR "linear attention" OR "looped transformer" OR "long-horizon memory")'
+    ),
+    "rlvr_eval_core": (
+        'all:("RLVR" OR "GRPO" OR "reward hacking" OR "closed-loop evaluation" '
+        'OR "reinforcement fine-tuning" OR "sim-to-real gap")'
+    ),
+}
+
+# 核心更新通道（按 lastUpdatedDate 补扫近 3 天大修/发代码/录用更新的 v2/v3 重磅工作）
+DEFAULT_UPDATED_QUERIES: dict[str, str] = {
+    "driving_updated": DEFAULT_TARGETED_QUERIES["driving_core"],
+    "wam_vla_updated": DEFAULT_TARGETED_QUERIES["wam_vla_core"],
 }
 
 
@@ -160,18 +182,20 @@ def fetch_arxiv_window(
     search_query: str,
     cutoff_utc: datetime,
     *,
+    sort_by: str = "submittedDate",
     page_size: int = 200,
-    max_items: int = 2000,
+    max_items: int = 4000,
     sleep_sec: float = 1.5,
     fetcher: Callable[[str], str] = http_get_text,
 ) -> tuple[list[dict], dict]:
-    """按 submittedDate 倒序持续翻页，直到最旧条目早于 cutoff_utc 或达到 max_items。"""
+    """按 submittedDate 或 lastUpdatedDate 倒序持续翻页，直到最旧条目早于 cutoff_utc 或达到 max_items。"""
     collected: list[dict] = []
     pages = 0
     reached_cutoff = False
     earliest_dt: datetime | None = None
     latest_dt: datetime | None = None
     errors: list[str] = []
+    date_field = "updated" if sort_by == "lastUpdatedDate" else "published"
 
     for start in range(0, max_items, page_size):
         url = (
@@ -179,7 +203,7 @@ def fetch_arxiv_window(
             + urllib.parse.urlencode(
                 {
                     "search_query": search_query,
-                    "sortBy": "submittedDate",
+                    "sortBy": sort_by,
                     "sortOrder": "descending",
                     "start": str(start),
                     "max_results": str(page_size),
@@ -199,13 +223,13 @@ def fetch_arxiv_window(
             break
 
         for p in batch:
-            pub_dt = parse_iso_utc(p.get("published"))
-            if pub_dt is not None:
-                if latest_dt is None or pub_dt > latest_dt:
-                    latest_dt = pub_dt
-                if earliest_dt is None or pub_dt < earliest_dt:
-                    earliest_dt = pub_dt
-            if pub_dt is None or pub_dt >= cutoff_utc:
+            stamp_dt = parse_iso_utc(p.get(date_field)) or parse_iso_utc(p.get("published"))
+            if stamp_dt is not None:
+                if latest_dt is None or stamp_dt > latest_dt:
+                    latest_dt = stamp_dt
+                if earliest_dt is None or stamp_dt < earliest_dt:
+                    earliest_dt = stamp_dt
+            if stamp_dt is None or stamp_dt >= cutoff_utc:
                 collected.append(p)
 
         if earliest_dt is not None and earliest_dt < cutoff_utc:
@@ -219,6 +243,7 @@ def fetch_arxiv_window(
 
     stats = {
         "query": search_query,
+        "sort_by": sort_by,
         "pages": pages,
         "raw_in_window": len(collected),
         "reached_cutoff": reached_cutoff,
@@ -291,9 +316,10 @@ def run_fetch(
     categories: tuple[str, ...] = DEFAULT_CATEGORIES,
     lookback_days: int = 7,
     targeted_lookback_days: int = 14,
+    updated_lookback_days: int = 3,
     hf_days: int = 5,
     page_size: int = 200,
-    max_items_per_cat: int = 2000,
+    max_items_per_cat: int = 4000,
     extra_ids_path: Path | None = None,
     state_path: Path = STATE_PATH,
     docs_dir: Path = DOCS_DIR,
@@ -305,10 +331,11 @@ def run_fetch(
     day_utc = day_dt.astimezone(timezone.utc)
     cat_cutoff = day_utc - timedelta(days=lookback_days)
     targeted_cutoff = day_utc - timedelta(days=targeted_lookback_days)
+    updated_cutoff = day_utc - timedelta(days=updated_lookback_days)
 
     seen = load_seen_ids(state_path=state_path, docs_dir=docs_dir)
     by_id: dict[str, dict] = {}
-    channel_stats: dict[str, dict] = {"categories": {}, "targeted": {}, "hf_daily": {}, "backfill_ids": {}}
+    channel_stats: dict[str, dict] = {"categories": {}, "targeted": {}, "updated": {}, "hf_daily": {}, "backfill_ids": {}}
     coverage_gaps: list[str] = []
 
     def merge_paper(p: dict, channel_tag: str) -> None:
@@ -361,6 +388,24 @@ def run_fetch(
             merge_paper(p, f"targeted:{name}")
         if st["errors"]:
             coverage_gaps.append(f"targeted query {name} errors: {st['errors']}")
+
+    # Channel B2: Recent major v2/v3 revisions (lastUpdatedDate) for core driving/WAM/VLA topics
+    if updated_lookback_days > 0:
+        for name, q in DEFAULT_UPDATED_QUERIES.items():
+            items, st = fetch_arxiv_window(
+                q,
+                updated_cutoff,
+                sort_by="lastUpdatedDate",
+                page_size=min(page_size, 150),
+                max_items=300,
+                sleep_sec=sleep_sec,
+                fetcher=fetcher,
+            )
+            channel_stats["updated"][name] = st
+            for p in items:
+                merge_paper(p, f"updated:{name}")
+            if st["errors"]:
+                coverage_gaps.append(f"updated query {name} errors: {st['errors']}")
 
     # Channel C: Multi-day HF Daily + extra IDs resolved directly via arXiv id_list
     hf_papers, hf_st = fetch_hf_daily_window(day_dt, hf_days=hf_days, fetcher=fetcher)
@@ -425,9 +470,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", type=Path, required=True, help="输出目录")
     parser.add_argument("--lookback-days", type=int, default=7, help="分类分页回溯天数（默认 7 天）")
     parser.add_argument("--targeted-lookback-days", type=int, default=14, help="主题定向查询回溯天数（默认 14 天）")
+    parser.add_argument("--updated-lookback-days", type=int, default=3, help="核心主题 v2/v3 更新补扫天数（默认 3 天）")
     parser.add_argument("--hf-days", type=int, default=5, help="HF Daily 回溯天数（默认 5 天）")
     parser.add_argument("--page-size", type=int, default=200, help="arXiv API 单页条数（默认 200）")
-    parser.add_argument("--max-items-per-cat", type=int, default=2000, help="单分类最大翻页上限（默认 2000）")
+    parser.add_argument("--max-items-per-cat", type=int, default=4000, help="单分类最大翻页上限（默认 4000）")
     parser.add_argument("--extra-ids", type=Path, help="可选外部 arXiv ID / Awesome 清单 JSON")
     parser.add_argument("--allow-partial", action="store_true", help="允许存在覆盖缺口时仍返回 0")
     args = parser.parse_args(argv)
@@ -437,6 +483,7 @@ def main(argv: list[str] | None = None) -> int:
         out_dir=args.out_dir,
         lookback_days=args.lookback_days,
         targeted_lookback_days=args.targeted_lookback_days,
+        updated_lookback_days=args.updated_lookback_days,
         hf_days=args.hf_days,
         page_size=args.page_size,
         max_items_per_cat=args.max_items_per_cat,

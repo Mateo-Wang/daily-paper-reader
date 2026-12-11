@@ -102,3 +102,35 @@ def test_run_fetch_dedups_merges_hf_and_flags_gaps(tmp_path: Path):
     assert "2612.14000" in ids
     assert "2612.11222" in ids  # backfilled via HF -> id_list!
     assert manifest["complete"] is True
+    assert "cs.CL" in daily_fetch.DEFAULT_CATEGORIES
+    assert len(daily_fetch.DEFAULT_TARGETED_QUERIES) >= 7
+    assert "updated" in manifest["channels"]
+
+
+def test_fetch_arxiv_window_supports_last_updated_sort():
+    seen_urls: list[str] = []
+
+    def fake_fetcher(url: str) -> str:
+        seen_urls.append(url)
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<feed xmlns="http://www.w3.org/2005/Atom">'
+            '<entry>'
+            '<id>http://arxiv.org/abs/2609.00123v2</id>'
+            '<title>Major v2 Driving World Model Update</title>'
+            '<summary>Now with full code release and closed-loop NAVSIM eval.</summary>'
+            '<published>2026-09-01T00:00:00Z</published>'
+            '<updated>2026-12-10T12:00:00Z</updated>'
+            '<author><name>Author B</name></author>'
+            '<category term="cs.CV" />'
+            '</entry>'
+            '</feed>'
+        )
+
+    cutoff = datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc)
+    items, stats = daily_fetch.fetch_arxiv_window(
+        'all:"driving world"', cutoff, sort_by="lastUpdatedDate", page_size=50, sleep_sec=0, fetcher=fake_fetcher
+    )
+    assert any("sortBy=lastUpdatedDate" in u for u in seen_urls)
+    assert stats["sort_by"] == "lastUpdatedDate"
+    assert [p["id"] for p in items] == ["2609.00123"]

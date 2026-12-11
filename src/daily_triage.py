@@ -34,8 +34,8 @@ DEFAULT_AXIS_PATTERNS: dict[str, dict[str, list[str]]] = {
             "bench2drive", "argoverse", "kitti", "motion forecasting", "trajectory prediction",
             "motion planning for driving", "v2x", "vehicle-to-everything", "planning for autonomous",
             "drivelm", "openscene", "highway driving", "urban driving", "autonomous-driving",
-            # “driving + 名词”泛指驾驶任务；排除 driving force/factor 等非驾驶用法
-            r"re:driving[ -](?!forces?\b|factors?\b|mechanisms?\b|signals?\b)[a-z]+",
+            # 精确限定“driving + 真实驾驶名词”，避免把 driving this / driving performance / driving premature 误判为驾驶
+            r"re:driving[ -](?:worlds?|polic(?:y|ies)|scenes?|models?|simulators?|simulations?|videos?|scenarios?|agents?|vlas?|vlms?|behaviors?|planners?|planning|benchmarks?|datasets?|trajector(?:y|ies)|environments?|stacks?|systems?|maneuvers?|decisions?|control|perception|prediction|safety|skills?|scores?|experiments?)",
         ],
         "weak": [
             "lane", "traffic", "radar", "lidar", "bev", "bird's-eye", "occupancy", "trajectory planning",
@@ -46,33 +46,39 @@ DEFAULT_AXIS_PATTERNS: dict[str, dict[str, list[str]]] = {
         "strong": [
             "robot", "robots", "robotic", "manipulation", "humanoid", "quadruped", "dexterous", "grasping",
             "bimanual", "vision-language-action", "vla", "embodied", "teleoperation", "sim-to-real",
-            "loco-manipulation", "mobile manipulator", "visuomotor",
+            "loco-manipulation", "mobile manipulator", "mobile manipulation", "visuomotor",
+            "egocentric", "vision-language navigation", "embodied navigation", "whole-body",
         ],
         "weak": ["tactile", "locomotion", "navigation", "gripper", "end-effector", "policy learning"],
     },
     "representation_geometry": {
         "strong": [
-            "3d reconstruction", "4d reconstruction", "gaussian splatting", "3dgs", "scene flow", "point tracking",
-            "depth estimation", "slam", "spatial intelligence", "self-supervised", "point cloud",
-            "feed-forward reconstruction", "vggt", "dinov", "representation learning",
+            "3d reconstruction", "4d reconstruction", "gaussian splatting", "3dgs", "4d gaussian", "scene flow",
+            "point tracking", "depth estimation", "slam", "spatial intelligence", "spatial understanding",
+            "self-supervised", "point cloud", "feed-forward reconstruction", "feed-forward 3d", "vggt", "dinov",
+            "representation learning", "visual odometry", "visual-wheel odometry", "3d tracking", "3d object tracking",
+            "native vision-language", "vision-language model", "vision-language models", "multimodal embedding",
         ],
         "weak": ["multi-view", "multiview", "pose estimation", "odometry", "occupancy", "geometry"],
     },
     "generative_dynamics": {
         "strong": [
-            "world model", "world models", "world-action", "world action model", "world action models", "jepa", "video generation",
-            "video diffusion", "action-conditioned", "latent dynamics", "generative simulation",
+            "world model", "world models", "world-action", "world action model", "world action models",
+            "world simulator", "world simulation", "4d world", "neural simulator", "jepa", "video generation",
+            "video diffusion", "video prediction", "action-conditioned", "latent dynamics", "generative simulation",
             "interactive world", "video world model",
         ],
         "weak": ["dynamics model", "future prediction", "diffusion", "simulator"],
     },
     "action_realtime": {
         "strong": [
-            "flow matching", "meanflow", "consistency model", "action chunking", "diffusion policy",
-            "action tokenizer", "action tokenization", "one-step generation", "real-time control",
-            "asynchronous execution", "control barrier", "whole-body control", "inference latency",
+            "flow matching", "rectified flow", "pi-flow", "π-flow", "meanflow", "consistency model",
+            "action chunking", "diffusion policy", "action tokenizer", "action tokenization", "one-step generation",
+            "real-time control", "asynchronous execution", "control barrier", "whole-body control",
+            "inference latency", "speculative decoding", "certified motion planning", "safety certificate",
+            "safety certificates", "duplex inference", "streaming video",
         ],
-        "weak": ["real-time", "latency", "distillation", "mpc", "quantization", "speculative decoding"],
+        "weak": ["real-time", "latency", "distillation", "mpc", "quantization", "motion planning"],
     },
     "reasoning_causality": {
         "strong": [
@@ -83,23 +89,29 @@ DEFAULT_AXIS_PATTERNS: dict[str, dict[str, list[str]]] = {
     },
     "memory_adaptation_agents": {
         "strong": [
-            "long-horizon memory", "long-term memory", "kv cache", "test-time training", "test-time adaptation",
-            "fast weights", "linear attention", "looped transformer", "agent harness", "agentic",
-            "skill library", "continual learning", "test-time scaling", "test-time search",
+            "long-horizon memory", "long-term memory", "episodic memory", "working memory", "competing memories",
+            "memory-augmented", "kv cache", "test-time training", "test-time adaptation", "test-time compute",
+            "fast weights", "linear attention", "state space model", "state-space model", "mamba",
+            "looped transformer", "agent harness", "agentic", "skill library", "continual learning",
+            "test-time scaling", "test-time search",
         ],
         "weak": ["memory", "long-context", "streaming", "tool use", "long-horizon"],
     },
     "rl_data_rewards": {
         "strong": [
-            "reinforcement learning", "rlvr", "grpo", "ppo", "preference optimization", "dpo", "reward model",
-            "reward hacking", "data scaling", "offline rl", "on-policy distillation", "reward learning",
+            "reinforcement learning", "reinforcement fine-tuning", "rlvr", "grpo", "ppo", "preference optimization",
+            "dpo", "reward model", "process reward", "verifiable reward", "verifiable rewards", "reward hacking",
+            "data scaling", "offline rl", "online rl", "real-world rl", "on-policy distillation",
+            "reward learning", "post-training",
         ],
         "weak": ["reward", "synthetic data", "human video", "self-improvement", "data engine"],
     },
     "evaluation_science": {
         "strong": [
-            "benchmark", "closed-loop evaluation", "failure mode", "failure modes", "shortcut", "negative result",
-            "audit", "sim-to-real gap", "out-of-distribution", "meta-analysis", "evaluation protocol",
+            "benchmark", "closed-loop evaluation", "failure mode", "failure modes", "failure analysis",
+            "shortcut", "negative result", "audit", "sim-to-real gap", "out-of-distribution", "meta-analysis",
+            "evaluation protocol", "red-teaming", "stress testing", "stress-testing", "adversarial robustness",
+            "diagnostic benchmark",
         ],
         "weak": ["robustness", "diagnostic", "rethinking", "pitfall", "generalization"],
     },
@@ -111,12 +123,15 @@ DEFAULT_TRIAGE_POLICY = {
     "strong_hit": 3.0,
     "extra_strong_hit": 1.0,
     "weak_hit": 0.5,
+    "title_strong_bonus": 1.5,
+    "max_title_bonus_axes": 2,
     "max_hits_per_axis": 4,
     "hf_bonus": 1.0,
     "awesome_bonus": 1.0,
     "window_days": 21,
     "shortlist_size": 250,
     "min_driving_share": 0.35,
+    "min_per_axis": 8,
     "max_backfill_share": 0.1,
 }
 
@@ -144,7 +159,8 @@ def load_policy(profile: dict | None) -> dict:
 
 def axis_hits(text: str, patterns: dict = DEFAULT_AXIS_PATTERNS) -> dict[str, dict[str, list[str]]]:
     """返回各轴命中的 strong / weak 词；weak 仅在同轴 strong 命中时保留。"""
-    lowered = text.lower()
+    # 去掉 LaTeX 行内公式美元符，避免 "$π$-Flow" / "$\\pi_0$" 这类写法被边界符号阻断匹配
+    lowered = text.replace("$", "").lower()
     result: dict[str, dict[str, list[str]]] = {}
     for axis, groups in patterns.items():
         strong_re, weak_re = _compile(groups.get("strong", [])), _compile(groups.get("weak", []))
@@ -194,24 +210,43 @@ def published_in_window(paper: dict, window_start: datetime) -> bool:
 
 
 def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: datetime | None = None,
-                    hf_ids: set[str] | None = None, awesome_ids: set[str] | None = None) -> dict:
-    """按相关度排序并生成平衡后的候选清单。返回 {"shortlist": [...], "dropped": [...], "policy": {...}}。"""
+                    hf_ids: set[str] | None = None, awesome_ids: set[str] | None = None,
+                    hf_meta: dict[str, dict] | None = None) -> dict:
+    """按相关度排序并生成平衡后的候选清单。返回 {"shortlist": [...], "dropped": [...], "axis_leaders": {...}, "hf_watchlist": [...], "policy": {...}}。"""
     policy = load_policy(profile)
     now = now or datetime.now(timezone.utc)
     window_start = now - timedelta(days=int(policy["window_days"]))
-    hf_ids = {base_id(x) for x in (hf_ids or set())}
+    hf_meta_norm: dict[str, dict] = {base_id(k): v for k, v in (hf_meta or {}).items()}
+    hf_ids = {base_id(x) for x in (hf_ids or set())} | set(hf_meta_norm)
     awesome_ids = {base_id(x) for x in (awesome_ids or set())}
+    title_bonus = float(policy.get("title_strong_bonus", 1.5))
+    max_title_axes = int(policy.get("max_title_bonus_axes", 2))
 
     scored: list[dict] = []
     dropped: list[dict] = []
+    hf_watchlist: list[dict] = []
     for paper in papers:
-        hits = axis_hits(f"{paper.get('title', '')}\n{paper.get('abstract', '')}")
-        if not hits:
-            dropped.append({"id": paper.get("id"), "title": paper.get("title"), "reason": "no_axis_match"})
-            continue
+        title = paper.get("title", "") or ""
+        abstract = paper.get("abstract", "") or ""
         bid = base_id(paper.get("id"))
+        hits = axis_hits(f"{title}\n{abstract}")
+        if not hits:
+            dropped.append({"id": paper.get("id"), "title": title, "reason": "no_axis_match"})
+            if bid in hf_ids:
+                hf_watchlist.append({
+                    "id": paper.get("id"),
+                    "title": title,
+                    "upvotes": (hf_meta_norm.get(bid) or {}).get("upvotes", 0),
+                    "status": "no_axis_match",
+                })
+            continue
+        title_hits = axis_hits(title)
         score = relevance_score(hits, policy)
+        if title_hits and title_bonus > 0:
+            score += title_bonus * min(len(title_hits), max_title_axes)
         signals = []
+        if title_hits:
+            signals.append("title_hit")
         if bid in hf_ids:
             score += float(policy["hf_bonus"])
             signals.append("hf_daily")
@@ -219,44 +254,103 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
             score += float(policy["awesome_bonus"])
             signals.append("awesome_list")
         backfill = not published_in_window(paper, window_start)
-        scored.append({
+        row = {
             "id": paper.get("id"),
-            "title": paper.get("title"),
+            "title": title,
             "published": paper.get("published"),
             "categories": paper.get("categories", []),
             "triage_score": round(score, 3),
             "axes": sorted(hits),
+            "title_axes": sorted(title_hits),
             "matched_terms": hits,
             "discovery_signals": signals,
             "backfill": backfill,
             "is_driving": "driving" in hits,
-        })
+        }
+        if bid in hf_meta_norm and "upvotes" in hf_meta_norm[bid]:
+            row["hf_upvotes"] = hf_meta_norm[bid]["upvotes"]
+        scored.append(row)
 
     scored.sort(key=lambda row: (row["triage_score"], row.get("published") or ""), reverse=True)
     size = int(policy["shortlist_size"])
     max_backfill = int(size * float(policy["max_backfill_share"]))
     min_driving = int(round(size * float(policy["min_driving_share"])))
+    min_per_axis = int(policy.get("min_per_axis", 0)) if size >= 60 else 0
 
     fresh = [row for row in scored if not row["backfill"]]
     backfill = [row for row in scored if row["backfill"]][:max_backfill]
     pool = fresh + backfill
     pool.sort(key=lambda row: (row["triage_score"], row.get("published") or ""), reverse=True)
 
+    # 1. 优先保障驾驶中心方向最低占比
     driving_pool = [row for row in pool if row["is_driving"]]
     reserved = driving_pool[:min_driving]
     reserved_ids = {row["id"] for row in reserved}
+
+    # 2. 保障 9 条轴各自的前排代表作不被多轴堆词论文挤出清单
+    if min_per_axis > 0 and len(reserved) < size:
+        for axis in DEFAULT_AXIS_PATTERNS:
+            axis_count = sum(1 for row in reserved if axis in row["axes"])
+            if axis_count >= min_per_axis:
+                continue
+            for row in fresh:
+                if len(reserved) >= size or axis_count >= min_per_axis:
+                    break
+                if row["id"] not in reserved_ids and axis in row["axes"]:
+                    reserved.append(row)
+                    reserved_ids.add(row["id"])
+                    axis_count += 1
+
     rest = [row for row in pool if row["id"] not in reserved_ids]
     shortlist = reserved + rest[:max(0, size - len(reserved))]
     shortlist.sort(key=lambda row: (row["triage_score"], row.get("published") or ""), reverse=True)
     for rank, row in enumerate(shortlist, 1):
         row["triage_rank"] = rank
 
+    # 生成 9 条轴各自的 Top-10 雷达榜，防止精读阶段遗漏单轴神作
+    axis_leaders: dict[str, list[dict]] = {}
+    for axis in DEFAULT_AXIS_PATTERNS:
+        leaders = [row for row in shortlist if axis in row["axes"]][:10]
+        axis_leaders[axis] = [
+            {
+                "triage_rank": row["triage_rank"],
+                "id": row["id"],
+                "triage_score": row["triage_score"],
+                "title": row["title"],
+                "signals": row["discovery_signals"],
+            }
+            for row in leaders
+        ]
+
+    # HF Daily 高赞但排名靠后（>50）或落榜的条目写入审计表，防止创意标题的大厂重磅被关键词漏掉
     shortlisted = {row["id"] for row in shortlist}
+    for row in shortlist:
+        bid = base_id(row["id"])
+        if bid in hf_ids and row["triage_rank"] > 50:
+            hf_watchlist.append({
+                "id": row["id"],
+                "title": row["title"],
+                "upvotes": (hf_meta_norm.get(bid) or {}).get("upvotes", 0),
+                "triage_rank": row["triage_rank"],
+                "triage_score": row["triage_score"],
+                "status": "below_top50",
+            })
     for row in scored:
         if row["id"] not in shortlisted:
             reason = "backfill_cap" if row["backfill"] and row not in backfill else "below_shortlist_cut"
             dropped.append({"id": row["id"], "title": row["title"], "reason": reason,
                             "triage_score": row["triage_score"]})
+            bid = base_id(row["id"])
+            if bid in hf_ids:
+                hf_watchlist.append({
+                    "id": row["id"],
+                    "title": row["title"],
+                    "upvotes": (hf_meta_norm.get(bid) or {}).get("upvotes", 0),
+                    "triage_score": row["triage_score"],
+                    "status": reason,
+                })
+    hf_watchlist.sort(key=lambda item: (item.get("upvotes", 0), item.get("triage_score", 0)), reverse=True)
+
     return {
         "generated_at": now.isoformat(),
         "window_start": window_start.isoformat(),
@@ -265,10 +359,28 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
         "shortlist_size": len(shortlist),
         "driving_in_shortlist": sum(row["is_driving"] for row in shortlist),
         "backfill_in_shortlist": sum(row["backfill"] for row in shortlist),
+        "axis_counts": {axis: sum(1 for row in shortlist if axis in row["axes"]) for axis in DEFAULT_AXIS_PATTERNS},
+        "axis_leaders": axis_leaders,
+        "hf_watchlist": hf_watchlist,
         "policy": policy,
         "shortlist": shortlist,
         "dropped": dropped,
     }
+
+
+def _read_hf_meta(path: Path | None) -> dict[str, dict]:
+    if not path or not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        out: dict[str, dict] = {}
+        for item in data:
+            if isinstance(item, dict) and item.get("id"):
+                out[base_id(item["id"])] = item
+            elif isinstance(item, str):
+                out[base_id(item)] = {"id": item}
+        return out
+    return {}
 
 
 def _read_ids(path: Path | None, key: str = "id") -> set[str]:
@@ -295,10 +407,21 @@ def main(argv: list[str] | None = None) -> int:
     now = None
     if args.day:
         now = datetime.strptime(args.day, "%Y%m%d").replace(hour=23, minute=59, tzinfo=timezone(timedelta(hours=8)))
-    report = rank_candidates(papers, profile, now=now, hf_ids=_read_ids(args.hf), awesome_ids=_read_ids(args.awesome))
+    hf_meta = _read_hf_meta(args.hf)
+    report = rank_candidates(
+        papers,
+        profile,
+        now=now,
+        hf_ids=_read_ids(args.hf),
+        awesome_ids=_read_ids(args.awesome),
+        hf_meta=hf_meta,
+    )
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"候选 {report['total_candidates']} → 命中 {report['matched']} → 清单 {report['shortlist_size']}"
-          f"（驾驶 {report['driving_in_shortlist']}，旧作 {report['backfill_in_shortlist']}）")
+    print(
+        f"候选 {report['total_candidates']} → 命中 {report['matched']} → 清单 {report['shortlist_size']}"
+        f"（驾驶 {report['driving_in_shortlist']}，旧作 {report['backfill_in_shortlist']}，"
+        f"HF 复核 {len(report['hf_watchlist'])}）"
+    )
     return 0
 
 

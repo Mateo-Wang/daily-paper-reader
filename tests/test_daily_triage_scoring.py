@@ -133,4 +133,31 @@ def test_assign_daily_tiers_uses_gate_and_keeps_priority_rules():
 
 def test_driving_noun_phrases_count_but_driving_force_does_not():
     assert "driving" in axis_hits("Closed-loop self-correction for world-action driving models")
+    assert "driving" in axis_hits("Seoul Drive Model: Turning Real-World Streets into Programmable Driving Worlds")
     assert "driving" not in axis_hits("The key driving force behind scaling laws")
+    # 回归测试：避免非驾驶论文因 driving this / driving premature / driving performance 冒充驾驶
+    assert "driving" not in axis_hits("MobileRUA: household mobile manipulation, driving this progress forward")
+    assert "driving" not in axis_hits("Beyond Debate Collapse: driving premature consensus in multi-agent debate")
+    assert "driving" not in axis_hits("HARP improves robot manipulation policies, driving performance gains")
+
+
+def test_core_foundation_papers_are_not_dropped_and_axis_leaders_populated():
+    papers = [
+        cand("2612.15428", "π²-Flow: Analyzing and Improving π-Flow", "Fast one-step rectified flow analysis"),
+        cand("2612.15118", "How Native Are Native Vision-Language Models?", "Diagnostic study of native multimodal models"),
+        cand("2612.16102", "Don't Waste Tokens: Relaxed Resampling Speculative Decoding", "Lossless inference speedup"),
+        cand("2612.14810", "Tube Certified Motion Planning with Bounded Disturbances", "Formal safety certificates"),
+        cand("2612.14306", "WOLF: Monocular Visual-Wheel Odometry", "Foundation model odometry"),
+        cand("2612.99999", "Creative Title Without Keywords", "Novel breakthrough in physics simulation"),
+    ]
+    report = rank_candidates(
+        papers,
+        {},
+        now=NOW,
+        hf_meta={"2612.99999": {"id": "2612.99999", "upvotes": 85}},
+    )
+    shortlisted_ids = {row["id"] for row in report["shortlist"]}
+    for pid in ("2612.15428", "2612.15118", "2612.16102", "2612.14810", "2612.14306"):
+        assert pid in shortlisted_ids, f"expected {pid} to be recalled"
+    assert "action_realtime" in report["axis_leaders"]
+    assert any(w["id"] == "2612.99999" and w["status"] == "no_axis_match" for w in report["hf_watchlist"])

@@ -49,11 +49,12 @@ X和小红书当前使用公开网页索引发现线索，不能保证平台内�
 
 ## 质量筛选与入库
 
-- **初筛用固定工具**：`python src/daily_triage.py --candidates <候选JSON> --out <run_dir>/shortlist.json --day YYYYMMDD`（默认取前 250 篇供阅读摘要）
-  （可加 `--hf`、`--awesome`）。只衡量与研究轴的相关度：驾驶强词/弱词分级，驾驶权重 1.6、机器人 1.0，
+- **候选抓取用固定工具**：`python src/daily_fetch.py --day YYYYMMDD --out-dir <run_dir>`（默认 7 天核心分类 `cs.RO/CV/AI/LG/CL/eess.SY` 全量分页 + 14 天 9 轴跨分类定向查询 + 3 天核心主题 `v2/v3` 更新补扫 + 5 天 HF Daily 与外部 ID 反查补齐 + `curl` 自动重试），输出 `arxiv_unseen.json`、`hf_daily.json`、`fetch_manifest.json`；存在覆盖缺口（`coverage_gaps` 非空）时默认非零退出，严禁临时手写固定条数抓取脚本或静默吞掉丢包分类。
+- **初筛用固定工具**：`python src/daily_triage.py --candidates <候选JSON> --out <run_dir>/shortlist.json --day YYYYMMDD`（默认取前 250 篇供阅读摘要，同时输出 9 轴各自 Top-10 `axis_leaders` 与 `hf_watchlist` 复核表）
+  （可加 `--hf`、`--awesome`）。只衡量与研究轴的相关度：驾驶强词/弱词分级，驾驶权重 1.6、机器人 1.0，标题强命中加分且 9 轴各有前 8 保底，
   不按 arXiv 分类或热度加权，清单中驾驶至少占 35%，旧作不超过 10%。不得每天临时手写关键词脚本。
 - **打分后统一过闸**：`assign_daily_tiers` 调用 `src/daily_scoring.py`，用画像权重复算总分，
-  执行总分≥8.0、领域契合≥7.0、每日最多 15 篇（驾驶保留 5 个名额）、旧作每日最多 2 篇且须写 `backfill_reason`。
+  执行总分≥7.6、领域契合≥6.5、每日最多 25 篇（驾驶保留 8 个名额）、旧作每日最多 3 篇且须写 `backfill_reason`。
   被拒清单在 `codex_daily.LAST_GATE_REPORT`，发布脚本应写入当日审计文件；分数中位数过高时会打印通胀警告。
 - 门槛与名额都在 `scripts/codex_research_profile.json` 的 `selection_policy` 中配置。
 - 评价机制新意、证据、可迁移性、负结果与可操作实验启发，不按关键词、流量、大厂名气或来源配额凑数。
