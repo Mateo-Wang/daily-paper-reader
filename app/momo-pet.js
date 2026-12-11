@@ -646,10 +646,7 @@
     }
   }
 
-  function mountHomeToggleSwitch() {
-    var header = document.querySelector('.dpr-home-notice-card .dpr-home-panel-header');
-    if (!header || header.querySelector('[data-dpr-pet-toggle]')) return;
-    var visible = isPetVisible();
+  function createToggleSwitchElement(visible) {
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'dpr-pet-switch' + (visible ? ' is-on' : '');
@@ -665,17 +662,29 @@
     btn.addEventListener('click', function () {
       setPetVisible(!isPetVisible());
     });
-    header.appendChild(btn);
+    return btn;
+  }
+
+  function mountHomeToggleSwitch() {
+    var visible = isPetVisible();
+    var targets = [
+      document.querySelector('[data-dpr-pet-switch-slot]'),
+      document.querySelector('.dpr-home-hero-actions'),
+      document.querySelector('.dpr-home-notice-card .dpr-home-panel-header'),
+    ];
+    targets.forEach(function (container) {
+      if (!container || container.querySelector('[data-dpr-pet-toggle]')) return;
+      container.appendChild(createToggleSwitchElement(visible));
+    });
   }
 
   function observeHomeHeader() {
     mountHomeToggleSwitch();
     if (homeObserver || typeof MutationObserver !== 'function') return;
-    var target = document.getElementById('main') || document.body;
     homeObserver = new MutationObserver(function () {
       mountHomeToggleSwitch();
     });
-    homeObserver.observe(target, { childList: true, subtree: true });
+    homeObserver.observe(document.body, { childList: true, subtree: true });
     window.addEventListener('hashchange', function () {
       window.setTimeout(mountHomeToggleSwitch, 60);
       window.setTimeout(mountHomeToggleSwitch, 240);

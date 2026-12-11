@@ -46,7 +46,7 @@ function testDragClampingAndPersistenceRatios() {
 
 function testToggleSwitchAndCssContract() {
   const momoLoad = html.indexOf("path: 'app/momo-pet.js'");
-  const mainDeferredLoad = html.indexOf("path: 'app/chat.discussion.js'");
+  const mainDeferredLoad = html.indexOf("path: 'app/pure-shell.js'");
   assert.ok(momoLoad >= 0, 'the pet module should be loaded');
   assert.ok(momoLoad < mainDeferredLoad, 'the independent pet enhancement should be started separately');
   assert.ok(src.includes('data-dpr-pet-toggle'), 'homepage visibility toggle switch must be mounted');

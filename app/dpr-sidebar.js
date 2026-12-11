@@ -1753,11 +1753,13 @@
 
   function renderSidebarFooterControls(collapsed) {
     var collapseLabel = collapsed ? '展开侧边栏' : '收起侧边栏';
+    var isDark = document.body && document.body.classList && document.body.classList.contains('dpr-dark');
     return (
       '<div class="dpr-sidebar-footer">' +
       '  <button type="button" class="dpr-sidebar-footer-btn dpr-sidebar-collapse-btn" data-sidebar-collapse aria-label="' +
       safeAttr(collapseLabel) + '" title="' + safeAttr(collapseLabel) + '">☰</button>' +
-      '  <button type="button" class="dpr-sidebar-footer-btn dpr-sidebar-settings-btn" data-sidebar-settings aria-label="打开设置" title="打开设置">⚙️</button>' +
+      '  <button type="button" class="dpr-sidebar-footer-btn dpr-sidebar-theme-btn" data-dpr-theme-toggle aria-label="' +
+      (isDark ? '切换浅色模式' : '切换深色模式') + '" title="' + (isDark ? '切换浅色模式' : '切换深色模式') + '"><span class="dpr-theme-glyph" aria-hidden="true">' + (isDark ? '☀️' : '🌙') + '</span></button>' +
       '</div>'
     );
   }
@@ -2794,7 +2796,7 @@
       var collapseBtn = e.target.closest('.dpr-sidebar-collapse-btn');
       if (collapseBtn) {
         e.preventDefault();
-        if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) {
+        if (isOverlaySidebarViewport()) {
           toggleMobile(false);
         } else {
           toggleSidebarCollapsed();

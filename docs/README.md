@@ -1,42 +1,19 @@
-<!-- dpr-frontier-home -->
-<section class="dpr-home-frontier-card dpr-home-panel" aria-label="AI 前沿">
-  <div class="dpr-home-panel-header">
-    <h3 class="dpr-home-frontier-title">AI 前沿</h3>
-    <a class="dpr-home-frontier-history" href="#/frontier/README">历史精选 <span aria-hidden="true">›</span></a>
-  </div>
-  <p class="dpr-home-frontier-summary">本周精选 <strong>1</strong> 篇前沿论文 · 累计共推荐 <strong>7</strong> 篇前沿论文</p>
-  <div class="dpr-home-frontier-week">
-    <span class="dpr-home-frontier-week-label">└─ 2026 第 41 周</span>
-    <ul>
-    <li class="dpr-home-frontier-item"><a href="#/frontier/2026-W41/qwen-qwen-image-2-1">Qwen/Qwen-Image-2.1</a></li>
-    </ul>
-  </div>
-</section>
-<!-- dpr-frontier-home -->
-
-<section class="dpr-home-notice-card dpr-home-panel" aria-label="更新公告">
-  <div class="dpr-home-panel-header">
-    <h3 class="dpr-home-notice-title">更新公告</h3>
-  </div>
-  <div class="dpr-home-notice-entry">
-    <span class="dpr-home-notice-date">11-29</span>
-    <div>
-      <span class="dpr-home-notice-entry-title">论文调研评分与追踪升级</span>
-      <span class="dpr-home-notice-entry-summary">综合研究质量、方法启发与领域契合度，新增九轴覆盖轮询和论文卡片进展原地更新。</span>
+<section class="dpr-home-hero dpr-home-panel" aria-label="每日研究概览">
+  <div class="dpr-home-hero-glow" aria-hidden="true"></div>
+  <div class="dpr-home-hero-inner">
+    <div class="dpr-home-hero-copy">
+      <p class="dpr-home-hero-eyebrow">DAILY PAPER READER · PHYSICAL AI &amp; AUTONOMOUS DRIVING</p>
+      <h1 class="dpr-home-hero-title">每日论文精读库</h1>
+      <p class="dpr-home-hero-subtitle">聚焦自动驾驶、具身智能、世界模型与基础方法，全自动多源检索与六节式深度拆解。</p>
     </div>
-  </div>
-  <div class="dpr-home-notice-entry">
-    <span class="dpr-home-notice-date">11-29</span>
-    <div>
-      <span class="dpr-home-notice-entry-title">论文解读模板升级</span>
-      <span class="dpr-home-notice-entry-summary">固定六大章节，按论文复杂度灵活展开，完整保留摘要并标注实验出处。</span>
-    </div>
-  </div>
-  <div class="dpr-home-notice-entry">
-    <span class="dpr-home-notice-date">11-28</span>
-    <div>
-      <span class="dpr-home-notice-entry-title">多源 Agent 调研与研究脉络</span>
-      <span class="dpr-home-notice-entry-summary">按研究问题扩展检索，新增宏观脉络与盲区反查，取消每日入库篇数上限。社交公开线索回溯原始材料核验。</span>
+    <div class="dpr-home-hero-actions">
+      <a class="dpr-home-hero-btn is-primary" href="#/research/README">
+        <span>研究脉络地图</span>
+        <span aria-hidden="true">→</span>
+      </a>
+      <a class="dpr-home-hero-btn is-secondary" href="#/tutorial/README">
+        <span>文献综述阅读区</span>
+      </a>
     </div>
   </div>
 </section>
@@ -97,18 +74,12 @@
 </section>
 </div>
 
-<section class="dpr-home-hotwords-card dpr-home-panel" data-dpr-home-hotwords aria-label="AI 精选研究主题">
+<section class="dpr-home-surveys-card dpr-home-panel" data-dpr-home-surveys aria-label="文献综述阅读区">
   <div class="dpr-home-panel-header">
     <div>
-      <p class="dpr-home-hotwords-eyebrow">DEEPSEEK CURATED</p>
-      <h3 class="dpr-home-hotwords-title">AI 精选研究主题</h3>
-      <p class="dpr-home-hotwords-range">正在整理近两周论文与 AI 前沿…</p>
+      <p class="dpr-home-surveys-eyebrow">LITERATURE SURVEYS</p>
+      <h3 class="dpr-home-surveys-title">文献综述阅读区</h3>
+      <p class="dpr-home-surveys-range">正在加载已上传的文献综述…</p>
     </div>
-    <span class="dpr-home-hotwords-live" aria-label="由 DeepSeek 提炼">CURATED</span>
   </div>
-  <div class="dpr-home-hotwords-empty">
-    <strong>正在等待精选主题</strong>
-    <span>DeepSeek 会从近期论文与 AI 前沿中提炼少量值得关注的技术信号。</span>
-  </div>
-  <p class="dpr-home-hotwords-hint">点击主题，可在左侧论文库中继续检索</p>
 </section>
