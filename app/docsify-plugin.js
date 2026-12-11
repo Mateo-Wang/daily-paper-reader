@@ -3621,12 +3621,7 @@ window.$docsify = {
         lines.push('</div>');
         lines.push('');
 
-        const figures = parseFiguresMeta(meta);
-        const tables = parseTablesMeta(meta);
-        if (figures.length || tables.length) {
-          lines.push(renderPaperMediaCarousels(figures, tables));
-        }
-
+        // 已停用论文图表/表格图片轮播，查看原文图表统一通过顶部「打开 PDF」跳转。
         // 注意：在 Markdown 中插入 HTML block（如 <hr>）后，需要一个“空行”才能让后续的 `##` 等 Markdown 正常解析。
         // 这里通过追加两个空行，确保最终输出以 `<hr>\n\n` 结尾。
         lines.push('<hr>');

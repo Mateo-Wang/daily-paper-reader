@@ -432,8 +432,7 @@ def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evi
         str(paper.get("evidence_notice") or ""),
     )
     path.write_text(content, encoding="utf-8")
-    if evidence["complete_text"]:
-        path.with_suffix(".txt").write_text(evidence["complete_text"], encoding="utf-8")
+    # 不再把原始 PDF 提取的 .txt 全文存入 docs/，仅保留精读 .md 笔记与 PDF 链接，大幅控制仓库体积。
     section = "deep" if evidence["level"] == "full_text" else "quick"
     entry = {"paper_id": paper["id"], "route": route, "title": paper["title"],
              "section": section, "tags": [{"kind": "paper", "label": t} for t in paper["display_tags"]],
@@ -442,7 +441,7 @@ def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evi
              "priority_rank": paper.get("priority_rank")}
     return {"paper": {k: v for k, v in paper.items() if not k.startswith("_")}, "entry": entry,
             "provenance": provenance, "analysis": analysis,
-            "paths": [str(relative)] + ([str(relative.with_suffix('.txt'))] if evidence["complete_text"] else [])}
+            "paths": [str(relative)]}
 
 
 def render_daily(renderer, root: Path, day: str, records: list[dict], client: CodexClient,

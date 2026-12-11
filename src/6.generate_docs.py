@@ -1475,6 +1475,9 @@ def maybe_generate_paper_media(
     paper_id: str,
     pdf_url: str,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    # 默认关闭 PDF 图表/表格截图提取，避免仓库膨胀；仅显式设置 DPR_ENABLE_PAPER_MEDIA=1 时开启。
+    if str(os.getenv("DPR_ENABLE_PAPER_MEDIA", "")).strip().lower() not in {"1", "true", "yes"}:
+        return [], []
     source_key = str(paper.get("source") or "").strip().lower()
     if source_key not in {"arxiv", "biorxiv"}:
         return [], []
