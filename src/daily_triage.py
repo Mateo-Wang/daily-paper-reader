@@ -128,6 +128,7 @@ DEFAULT_TRIAGE_POLICY = {
     "max_hits_per_axis": 4,
     "hf_bonus": 1.0,
     "awesome_bonus": 1.0,
+    "x_bonus": 1.0,
     "window_days": 21,
     "shortlist_size": 250,
     "min_driving_share": 0.35,
@@ -211,20 +212,25 @@ def published_in_window(paper: dict, window_start: datetime) -> bool:
 
 def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: datetime | None = None,
                     hf_ids: set[str] | None = None, awesome_ids: set[str] | None = None,
-                    hf_meta: dict[str, dict] | None = None) -> dict:
-    """按相关度排序并生成平衡后的候选清单。返回 {"shortlist": [...], "dropped": [...], "axis_leaders": {...}, "hf_watchlist": [...], "policy": {...}}。"""
+                    hf_meta: dict[str, dict] | None = None, x_ids: set[str] | None = None) -> dict:
+    """按相关度排序并生成平衡后的候选清单。返回 {"shortlist": [...], "dropped": [...], "axis_leaders": {...}, "hf_watchlist": [...], "x_watchlist": [...], "policy": {...}}。"""
     policy = load_policy(profile)
     now = now or datetime.now(timezone.utc)
     window_start = now - timedelta(days=int(policy["window_days"]))
     hf_meta_norm: dict[str, dict] = {base_id(k): v for k, v in (hf_meta or {}).items()}
     hf_ids = {base_id(x) for x in (hf_ids or set())} | set(hf_meta_norm)
     awesome_ids = {base_id(x) for x in (awesome_ids or set())}
+    x_ids_norm = {base_id(x) for x in (x_ids or set())}
+    for paper in papers:
+        if "x_social" in (paper.get("fetch_channels") or []):
+            x_ids_norm.add(base_id(paper.get("id")))
     title_bonus = float(policy.get("title_strong_bonus", 1.5))
     max_title_axes = int(policy.get("max_title_bonus_axes", 2))
 
     scored: list[dict] = []
     dropped: list[dict] = []
     hf_watchlist: list[dict] = []
+    x_watchlist: list[dict] = []
     for paper in papers:
         title = paper.get("title", "") or ""
         abstract = paper.get("abstract", "") or ""
@@ -237,6 +243,12 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
                     "id": paper.get("id"),
                     "title": title,
                     "upvotes": (hf_meta_norm.get(bid) or {}).get("upvotes", 0),
+                    "status": "no_axis_match",
+                })
+            if bid in x_ids_norm:
+                x_watchlist.append({
+                    "id": paper.get("id"),
+                    "title": title,
                     "status": "no_axis_match",
                 })
             continue
@@ -253,6 +265,9 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
         if bid in awesome_ids:
             score += float(policy["awesome_bonus"])
             signals.append("awesome_list")
+        if bid in x_ids_norm:
+            score += float(policy.get("x_bonus", 1.0))
+            signals.append("x_social")
         backfill = not published_in_window(paper, window_start)
         row = {
             "id": paper.get("id"),
@@ -335,6 +350,14 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
                 "triage_score": row["triage_score"],
                 "status": "below_top50",
             })
+        if bid in x_ids_norm:
+            x_watchlist.append({
+                "id": row["id"],
+                "title": row["title"],
+                "triage_rank": row["triage_rank"],
+                "triage_score": row["triage_score"],
+                "status": "shortlisted",
+            })
     for row in scored:
         if row["id"] not in shortlisted:
             reason = "backfill_cap" if row["backfill"] and row not in backfill else "below_shortlist_cut"
@@ -349,7 +372,15 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
                     "triage_score": row["triage_score"],
                     "status": reason,
                 })
+            if bid in x_ids_norm:
+                x_watchlist.append({
+                    "id": row["id"],
+                    "title": row["title"],
+                    "triage_score": row["triage_score"],
+                    "status": reason,
+                })
     hf_watchlist.sort(key=lambda item: (item.get("upvotes", 0), item.get("triage_score", 0)), reverse=True)
+    x_watchlist.sort(key=lambda item: item.get("triage_score", 0), reverse=True)
 
     return {
         "generated_at": now.isoformat(),
@@ -362,6 +393,7 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
         "axis_counts": {axis: sum(1 for row in shortlist if axis in row["axes"]) for axis in DEFAULT_AXIS_PATTERNS},
         "axis_leaders": axis_leaders,
         "hf_watchlist": hf_watchlist,
+        "x_watchlist": x_watchlist,
         "policy": policy,
         "shortlist": shortlist,
         "dropped": dropped,
@@ -388,8 +420,15 @@ def _read_ids(path: Path | None, key: str = "id") -> set[str]:
         return set()
     data = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(data, dict):
-        return {str(x) for values in data.values() for x in (values if isinstance(values, list) else [values])}
-    return {str(item.get(key) if isinstance(item, dict) else item) for item in data}
+        items = [x for values in data.values() for x in (values if isinstance(values, list) else [values])]
+    else:
+        items = list(data)
+    out: set[str] = set()
+    for item in items:
+        val = item.get(key) if isinstance(item, dict) else item
+        if val:
+            out.add(str(val))
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -398,6 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="输出 shortlist JSON")
     parser.add_argument("--hf", type=Path, help="HF Daily JSON（含 id）")
     parser.add_argument("--awesome", type=Path, help="Awesome 清单 JSON（{来源: [id,...]}）")
+    parser.add_argument("--x-ids", type=Path, help="Twitter/X 线索提取到的 arXiv ID JSON")
     parser.add_argument("--profile", type=Path, default=PROFILE_PATH)
     parser.add_argument("--day", help="运行日 YYYYMMDD（北京时间），默认当前时间")
     args = parser.parse_args(argv)
@@ -415,12 +455,13 @@ def main(argv: list[str] | None = None) -> int:
         hf_ids=_read_ids(args.hf),
         awesome_ids=_read_ids(args.awesome),
         hf_meta=hf_meta,
+        x_ids=_read_ids(args.x_ids),
     )
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(
         f"候选 {report['total_candidates']} → 命中 {report['matched']} → 清单 {report['shortlist_size']}"
         f"（驾驶 {report['driving_in_shortlist']}，旧作 {report['backfill_in_shortlist']}，"
-        f"HF 复核 {len(report['hf_watchlist'])}）"
+        f"HF 复核 {len(report['hf_watchlist'])}，X 线索 {len(report['x_watchlist'])}）"
     )
     return 0
 

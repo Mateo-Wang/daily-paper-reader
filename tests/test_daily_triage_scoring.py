@@ -161,3 +161,16 @@ def test_core_foundation_papers_are_not_dropped_and_axis_leaders_populated():
         assert pid in shortlisted_ids, f"expected {pid} to be recalled"
     assert "action_realtime" in report["axis_leaders"]
     assert any(w["id"] == "2612.99999" and w["status"] == "no_axis_match" for w in report["hf_watchlist"])
+
+
+def test_x_social_ids_receive_signal_and_appear_in_x_watchlist():
+    papers = [
+        cand("2612.77777", "Driving World Model from X", "autonomous driving world model"),
+        cand("2612.77778", "Mystery Release Spotted on X", "brand new architecture without keywords"),
+    ]
+    report = rank_candidates(papers, {}, now=NOW, x_ids={"2612.77777", "2612.77778"})
+    by_id = {row["id"]: row for row in report["shortlist"]}
+    assert "x_social" in by_id["2612.77777"]["discovery_signals"]
+    watch = {w["id"]: w["status"] for w in report["x_watchlist"]}
+    assert watch["2612.77777"] == "shortlisted"
+    assert watch["2612.77778"] == "no_axis_match"

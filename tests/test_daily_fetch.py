@@ -90,6 +90,7 @@ def test_run_fetch_dedups_merges_hf_and_flags_gaps(tmp_path: Path):
         categories=("cs.CV",),
         lookback_days=7,
         hf_days=2,
+        enable_community_feeds=False,
         page_size=50,
         state_path=state_path,
         docs_dir=docs_dir,
@@ -134,3 +135,107 @@ def test_fetch_arxiv_window_supports_last_updated_sort():
     assert any("sortBy=lastUpdatedDate" in u for u in seen_urls)
     assert stats["sort_by"] == "lastUpdatedDate"
     assert [p["id"] for p in items] == ["2609.00123"]
+
+
+def test_run_fetch_merges_and_tags_x_ids(tmp_path: Path):
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"seen": []}), encoding="utf-8")
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    x_ids_path = tmp_path / "x_ids.json"
+    x_ids_path.write_text(json.dumps(["2612.88888v1"]), encoding="utf-8")
+
+    def fake_fetcher(url: str) -> str:
+        if "huggingface.co" in url:
+            return "[]"
+        if "id_list=" in url:
+            return _make_feed([("2612.88888", "X Discovered World Model", "2026-12-10T10:00:00Z", ["cs.CV"])])
+        return _make_feed([("2612.14000", "Regular Paper", "2026-12-09T10:00:00Z", ["cs.CV"])])
+
+    out_dir = tmp_path / "run"
+    manifest = daily_fetch.run_fetch(
+        day_str="20261211",
+        out_dir=out_dir,
+        categories=("cs.CV",),
+        lookback_days=7,
+        updated_lookback_days=0,
+        hf_days=1,
+        page_size=50,
+        x_ids_path=x_ids_path,
+        enable_community_feeds=False,
+        state_path=state_path,
+        docs_dir=docs_dir,
+        fetcher=fake_fetcher,
+        sleep_sec=0,
+    )
+    unseen = {p["id"]: p for p in json.loads((out_dir / "arxiv_unseen.json").read_text(encoding="utf-8"))}
+    assert "2612.88888" in unseen
+    assert "x_social" in unseen["2612.88888"]["fetch_channels"]
+    assert manifest["x_ids_count"] == 1
+
+
+def test_community_awesome_and_lab_rss_feeds_backfill_recent_papers(tmp_path: Path):
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"seen": []}), encoding="utf-8")
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+
+    rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Lab Blog</title>
+  <item>
+    <title>New Driving Foundation Model</title>
+    <link>https://deepmind.google/blog/new-driving-model</link>
+    <pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate>
+    <description>Read our paper at https://arxiv.org/abs/2612.77001v1</description>
+  </item>
+  <item>
+    <title>Old Blog Post</title>
+    <link>https://deepmind.google/blog/old-post</link>
+    <pubDate>Thu, 01 Oct 2026 12:00:00 GMT</pubDate>
+    <description>Old paper https://arxiv.org/abs/2610.00001</description>
+  </item>
+</channel></rss>"""
+
+    def fake_fetcher(url: str) -> str:
+        if "huggingface.co" in url:
+            if "sort=trending" in url:
+                return json.dumps([{"paper": {"id": "2612.77002", "title": "Trending Paper", "upvotes": 99}}])
+            return "[]"
+        if "raw.githubusercontent.com" in url:
+            return "- [New WAM](https://arxiv.org/abs/2612.77003)\n- [Very Old](https://arxiv.org/abs/2401.00001)\n"
+        if "rss" in url or "feed" in url:
+            return rss_xml
+        if "id_list=" in url:
+            return _make_feed([
+                ("2612.77001", "Lab RSS Paper", "2026-12-10T10:00:00Z", ["cs.CV"]),
+                ("2612.77002", "HF Trending Paper", "2026-12-09T10:00:00Z", ["cs.RO"]),
+                ("2612.77003", "Awesome World Model Paper", "2026-12-08T10:00:00Z", ["cs.CV"]),
+            ])
+        return _make_feed([("2612.14000", "Regular Paper", "2026-12-09T10:00:00Z", ["cs.CV"])])
+
+    out_dir = tmp_path / "run"
+    manifest = daily_fetch.run_fetch(
+        day_str="20261211",
+        out_dir=out_dir,
+        categories=("cs.CV",),
+        lookback_days=7,
+        updated_lookback_days=0,
+        hf_days=1,
+        lab_rss_days=7,
+        enable_community_feeds=True,
+        page_size=50,
+        state_path=state_path,
+        docs_dir=docs_dir,
+        fetcher=fake_fetcher,
+        sleep_sec=0,
+    )
+    unseen = {p["id"]: p for p in json.loads((out_dir / "arxiv_unseen.json").read_text(encoding="utf-8"))}
+    lab_feeds = json.loads((out_dir / "lab_feeds.json").read_text(encoding="utf-8"))
+    assert "2612.77001" in unseen and "lab_rss" in unseen["2612.77001"]["fetch_channels"]
+    assert "2612.77002" in unseen  # HF trending
+    assert "2612.77003" in unseen and "awesome_feed" in unseen["2612.77003"]["fetch_channels"]
+    assert "2401.00001" not in unseen  # old awesome ID filtered out by recent prefix
+    assert any(p["title"] == "New Driving Foundation Model" for p in lab_feeds)
+    assert not any(p["title"] == "Old Blog Post" for p in lab_feeds)
+    assert manifest["lab_rss_posts_count"] >= 1
+    assert manifest["awesome_recent_count"] >= 1
