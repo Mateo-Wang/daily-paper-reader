@@ -943,6 +943,10 @@
     return result;
   }
 
+  function countVisibleFavorites(model) {
+    return allModelPapers(model).filter(isPaperFavorite).length;
+  }
+
   function findPaperByFavoriteId(model, id) {
     var target = String(id || '');
     var found = null;
@@ -1858,7 +1862,7 @@
     var filterAllActive = state.filter === 'all' ? 'is-active' : '';
     var filterUnreadActive = state.filter === 'unread' ? 'is-active' : '';
     var filterFavoritesActive = state.filter === 'favorites' ? 'is-active' : '';
-    var favoriteCount = Object.keys(favoriteMap()).length;
+    var favoriteCount = countVisibleFavorites(state.model);
     root.innerHTML =
       '<button type="button" class="dpr-sidebar-mobile-toggle" aria-label="切换侧边栏">' +
       '<span></span><span></span><span></span></button>' +
@@ -2446,6 +2450,10 @@
       state.unreadCountEl.textContent = String(summary.total.unread);
       state.unreadCountEl.setAttribute('data-count', String(summary.total.unread));
     }
+    var favoriteCountEl = state.rootEl && $('.dpr-sidebar-favorite-count', state.rootEl);
+    if (favoriteCountEl) {
+      favoriteCountEl.textContent = String(countVisibleFavorites(state.model));
+    }
   }
 
   function applyFilterAndSearch() {
@@ -3012,7 +3020,7 @@
     });
     document.addEventListener('dpr-favorites-changed', function () {
       if (!state.rootEl || !state.bodyEl) return;
-      var count = Object.keys(favoriteMap()).length;
+      var count = countVisibleFavorites(state.model);
       var countEl = $('.dpr-sidebar-favorite-count', state.rootEl);
       if (countEl) countEl.textContent = String(count);
       Array.from(state.selectedFavoriteIds).forEach(function (id) {

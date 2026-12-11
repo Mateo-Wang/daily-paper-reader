@@ -9,7 +9,7 @@ const css = fs.readFileSync('app/app.css', 'utf8');
 const data = JSON.parse(fs.readFileSync('data/favorites.json', 'utf8'));
 
 assert.ok(index.indexOf("path: 'app/favorites.js'") < index.indexOf("path: 'app/dpr-sidebar.js'"), 'favorites must load before sidebar rendering');
-assert.ok(index.includes("path: 'app/paper-ambient.js'"), 'paper-only ambient enhancement should be loaded');
+assert.ok(index.includes("path: 'app/pure-shell.js'"), 'pure-shell enhancement should be loaded');
 assert.equal(data.version, 1);
 assert.ok(data.favorites && typeof data.favorites === 'object' && !Array.isArray(data.favorites));
 Object.entries(data.favorites).forEach(([paperId, favorite]) => {
@@ -17,6 +17,8 @@ Object.entries(data.favorites).forEach(([paperId, favorite]) => {
 });
 
 assert.ok(sidebar.includes('data-filter="favorites"'), 'sidebar should expose an 已收藏 entry');
+assert.ok(sidebar.includes('countVisibleFavorites(state.model)'), 'favorite badge must count only existing papers in sidebar model');
+assert.ok(!sidebar.includes('Object.keys(favoriteMap()).length'), 'favorite badge must not count stale deleted favorites');
 assert.ok(sidebar.includes('data-favorite-filter="tag"'), 'favorite list should filter by tag');
 assert.ok(sidebar.includes('data-favorite-filter="score"'), 'favorite list should filter by score');
 assert.ok(sidebar.includes('data-favorite-filter="date"'), 'favorite list should filter by date');
