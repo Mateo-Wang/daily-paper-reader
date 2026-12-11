@@ -1,0 +1,6160 @@
+=== PAGE 1 ===
+Out of Nowhere: Geometry-Grounded, Training-Free Insertion of
+Vulnerable Road Users for Stress-Testing Driving Models
+Nima Sedaghat
+Innovation Center California (ICC), Volkswagen Group of America, Belmont, CA, USA
+Figure 1: A child appears out of nowhere. The same four full frames of one clip, so every row is the identical video at the
+identical instants. Top: clean source—the parking-lot scene contains no pedestrian. Middle: our occlusion-aware insertion:
+the child is hidden behind the grey parked sedan in the first frame, appears past its far end in the second and runs left across the
+lot. Bottom: the same method with a different occluder: the child runs out from in front of the white SUV, close to the camera,
+and crosses to the left. The background outside the edit region is pixel-identical to the source.
+Abstract
+The events that decide the safety of a driving model—a child darting
+out from behind a parked car—are almost absent from recorded
+fleet data and dangerous to stage. We present a pipeline that inserts
+such events into real monocular driving video and uses them to
+stress-test open driving models. Current video editors are not made
+for this: text-driven editors cannot be told where the child should go,
+and most insertion models that follow a box or a trajectory must be
+trained for the task and can still leave the box empty. Our pipeline
+needs no training. A scenario is written like a test protocol—which
+car hides the child, for how long, how fast it runs and the time to
+collision—and a planner turns it into a path in the scene and a box
+in every frame, so each inserted child comes with planned ground
+truth: 2D boxes and 3D ground-plane positions, occlusion masks,
+the frame where it appears and the time to collision. The renderer is
+a training-free wrapper around a pretrained latent video diffusion
+model: it changes only the sampling loop, not the model. An
+SDEdit-style masked-blend pass turns a person-shaped hint placed
+in the box into a child that fits the scene, and keeps the source
+unchanged outside the edited region; without the hint, the same
+pass leaves the box empty. Pinning the real car’s latent inside the
+edited region makes the child emerge from behind the car instead of
+being painted over it. On this basis we build OoN-Bench, a corner-
+case benchmark on real driving video inspired by Euro NCAP child
+tests, in which every threat clip has a matched clip without the
+child, so that, together with perception controls, failures caused by
+the scenario can be told apart from failures caused by synthesis
+artifacts. We test four open driving models, with a standard 2D
+detector as a perception reference, and measure both whether they
+perceive the child and whether their plans change because of it. On
+windows where the child is verified to be visible, one second after it
+appears, the driving models perceive it in only 35–71 % of cases,
+against 84 % for the reference detector; and the planned paths cross
+the child’s path as often with the child as without it.
+1
+arXiv:2612.14180v1  [cs.CV]  9 Dec 2026
+
+
+=== PAGE 2 ===
+1
+Introduction
+Motivation. Camera-based driving models are validated on
+logged data, but logs almost never contain the cases that mat-
+ter most: a vulnerable road user appearing out of nowhere
+from behind a parked car, a bus or a hedge, with one or two
+seconds to react [39]. Standardised protocols (Euro NCAP’s
+child-running-out tests [8]) exist for closed-course testing
+with dummies. Simulators can stage the event, but then the
+whole scene is synthetic and the domain gap is under test.
+Writing the event into real footage keeps everything real ex-
+cept the event, and lets the engineer vary one factor at a time:
+same road, same ego motion, a child who becomes visible
+one second earlier or stays hidden half a second longer. The
+approach is not limited to Euro NCAP child tests: it can also
+insert cyclists and MUTCD traffic control devices [9] (signs,
+pavement markings, the channelizing devices of temporary
+traffic control zones), most of them static.
+Why not just use a video editor? The obvious first attempt
+is to describe the event to an off-the-shelf video editor in a
+text prompt. In our experiments, such editors do not follow
+the described motion: the child appears in the wrong place or
+not at all, and some editors also change the rest of the scene
+(Tab. 1). Text also cannot express what a test needs, such
+as “hidden behind the second parked car for 1.2 s, lane entry
+with 1.5 s to collision”. Mask- or box-conditioned editors
+solve where to put the child, but not the rest. A box drawn in
+the image does not describe a real crossing: under a moving
+camera, a straight path on the ground becomes a curve in the
+image, and its box grows and speeds up with the ego motion.
+They often leave even a well-placed box empty when the
+child is small and far away, and nothing tells them that the
+parked car must hide the child until it steps out. Finally,
+generic editors return no ground truth (where the child is in
+each frame, when it becomes visible, the time to collision),
+so no one can tell whether a driving model failed because of
+the scenario or an artifact.
+Why a method + benchmark paper. A pure benchmark of
+synthetic videos invites the objection that the models failed
+because of generation artifacts. The method and the realism
+audit answer that, and the matched controls make it measur-
+able. What matters is the attribution the synthesis enables:
+every event carries planned ground truth and every threat has
+a matched non-threat control; together with perception con-
+trols, a failure is pinned to the scenario rather than an artifact.
+Within each scene, the benchmark measures whether a model
+perceives the child and whether its plan changes because of
+it.
+Contributions.
+1. Geometry-grounded, training-free insertion. A novel
+training-free method for inserting articulated objects
+into moving-camera video along geometry-grounded
+trajectories, with occlusion-aware emergence and per-
+frame ground truth; it wraps a pretrained video diffusion
+model.
+2. OoN-Bench for stress-testing driving models.
+A
+corner-case benchmark on real driving video, inspired
+by Euro NCAP tests, in which every threat clip has a
+matched control clip, the unedited source. On it, we test
+open driving models and measure whether they perceive
+the threat and whether their plans change: the driving
+models perceive it less often than a 2D detector under
+our question; their plans hit the child’s path as often
+with the child as without it, and only Alpamayo brakes
+for the child beyond its sampling noise, mostly too late
+to yield. It is easily extended to MUTCD traffic control
+devices [9] and beyond.
+2
+Related Work
+Editing real video with text. Text-driven editing of real
+video is a mature field (e.g. Tune-A-Video [52], Token-
+Flow [13]). The two works closest to ours, which also in-
+spired it, insert an object described in a prompt without train-
+ing: DynVFX [61] on CogVideoX [60] preserves the original
+scene (its released code has no licence, so we re-implement
+it), and DynaEdit [21] on Wan2.1 image-to-video [46] edits
+without inversion. Neither takes a location, so the prompt
+alone decides where and when the object appears. Even
+when the prompt describes the path in words (e.g. “runs out
+from behind the parked car and crosses the street”), the edit
+does not follow it in our experiments (Tab. 1).
+Region-conditioned insertion.
+The next step tells the
+model where. Editors with a trained conditioning branch
+render inside a given mask: VACE [19] (Wan2.1 [46]),
+VideoPainter [4] and CoCoCo [64]; compositing methods
+transfer motion from a source clip (GenCompositor [58])
+or a reference (VideoAnydoor [44]). We do not compare
+against GenCompositor, VideoAnydoor, DriveEditor [25]
+and VideoPainter: their code or weights are not available
+under licences that permit our use. InsertAnywhere [20]
+adds geometric grounding, but propagates a mostly static
+reference object from one anchored frame. All are trained
+for the task, and all take the region as given in image space;
+DreamInsert [62] is zero-shot but needs an image of the ob-
+ject. In our experiments, even with our planned boxes, the
+mask-conditioned editors mostly leave a small, distant box
+empty (Tab. 1).
+Trajectory control of generated video. Box and trajec-
+tory control without training is mature for generation from
+noise: TrailBlazer [31], FreeTraj [37], Peekaboo [17] and
+DiTraj [22] steer objects along boxes. They generate a new
+scene rather than edit a recorded one, and they work in image
+space with no ego-motion compensation. LLM layout plan-
+ners (LVD [24], VideoDirectorGPT [26], DyST-XL [15])
+write such boxes from text without observing the scene or
+the camera; we use their image-space interface as a planner
+ablation. In contrast, we derive the box track from the scene’s
+geometry, insert into real footage without training, and need
+2
+
+
+=== PAGE 3 ===
+no source footage of the VRU.
+Driving-scene editing and simulation. Reconstruction-
+based simulators (UniSim [59], Street Gaussians [56],
+OmniRe [6], ChatSim [51]) need multi-sensor rigs and
+rigid assets; GeoSim [5] and Anything in Any Scene [3]
+likewise composite rigid 3D assets into real video with
+geometry-aware placement. Diffusion-based insertion for
+driving is vehicle-centric: DriveEditor [25] (rigid patches),
+DriveWeaver [18] (frozen VACE + trained adapter, LiDAR
+point clouds), Mirage [48] (trained one-step harmonizer for
+pasted 3D assets on CogVideoX1.5 [60]). Fu et al. [10]
+insert pose-driven pedestrians on a multi-camera + LiDAR
+rig with motion as input. We are monocular, VRU-centric,
+geometry-driven and training-free.
+Generative driving world models. GAIA-1/2 [16, 40],
+Vista [11], DriveDreamer [49], GenAD [57] and Cos-
+mos [35] generate whole driving scenes under action or
+layout conditioning; the entire frame is synthetic and car-
+ries a domain gap, which our same-scene editing of real clips
+avoids, and their soft conditioning gives no planned ground
+truth.
+Safety-critical benchmarks on real driving data. Neu-
+roNCAP [28] reconstructs nuScenes scenes as NeRFs from
+multi-camera and LiDAR logs, replays Euro-NCAP-style sce-
+narios in closed loop and scores collisions; Challenger [55]
+renders adversarial multi-view video of vehicle manoeuvres.
+Both are reconstruction-based, vehicle-centric and use rigid
+assets. We instead inject the hazard directly into real monoc-
+ular video, with no reconstruction or LiDAR; our hazard
+is an articulated VRU emerging from occlusion; and we
+evaluate perception and planning separately. We are open-
+loop, a weaker regime than NeuroNCAP’s closed loop. The
+closest concurrent work is ExceptionDrive [30], an image-
+based editor, not a video editor: it inserts hazards into single
+nuScenes frames, as source–edited image pairs, and mea-
+sures a counterfactual shift of the planned trajectory. We
+differ by a planned, occlusion-aware emergence of an artic-
+ulated child in real video, a timed perceive/react protocol,
+and the paired with/without-child plan test. Concurrent work,
+ReactBench-AD [43], asks whether driving VLAs and world-
+action models react to imminent hazards in their path and
+reaches the same finding. SafeGen [27] writes VRU events
+into real driving video with Wan2.1 but lets the model synthe-
+size the motion between the real first frame and an edited last
+frame, whereas we plan the trajectory and keep per-frame
+ground truth. Turning-nuScenes [42] is a hard subset for
+planning robustness, not a hazard-insertion benchmark.
+3
+Method
+The pipeline runs: scenario →geometry-grounded trajectory
+and occlusion masks →hint →hint placed in the box →
+training-free masked-blend rendering →paste-back →OoN-
+Bench →stress test. Fig. 2 walks the same steps on one real
+example.
+3.1
+Geometry-grounded scenario specification
+A scenario is a tuple S = (subject, h, v, o, th, λ): the subject
+class and height h, the gait speed v, the occluder instance
+o, the onset time th at which the subject leaves its hiding
+place, and the side λ ∈{±1}. Each OoN-Bench variant
+changes one or two entries (Sec. 4). Scene geometry comes
+from the calibrated camera and the ego motion only: in-
+trinsics from the platform calibration, ego poses from the
+logs where they exist (Sec. 3.2), a ground plane from the
+calibrated camera (known height and pitch), and candidate
+occluders detected with RT-DETR [63] and segmented with
+SAM2 [38], their footprints lifted to the plane. No recon-
+struction and no learned depth.
+3.2
+Planning against the ego motion
+The subject waits at a hide anchor a on the ground plane, on
+the occluder’s far side, and leaves it at the onset frame nh
+(time th) in a straight line with a short speed ramp. At frame
+i with time step ∆t,
+p(ti) = a + u
+i
+∑︂
+k=nh+1
+v min
+(︂
+1, (k −nh) ∆t
+τr
+)︂
+∆t,
+(1)
+u ∝λ ℓ0 + 0.1 f0,
+for i > nh, and p(ti) = a for i ≤nh, with ramp time
+τr=0.4 s and ℓ0, f0 the ego’s left and forward axes at the first
+frame. Further scenarios cap or reverse the travelled distance
+(stop in the lane, turn back).
+For the PhysicalAI and ZOD clips the ego poses Tt are
+logged. The internal set has no logged poses: there the ego
+path is straight, at a constant speed estimated per clip from
+the video (median ground-plane optical flow), and a clip is
+admitted only if its visual heading change is at most 6◦in
+total and 8◦per step. Because the ego trajectory is known,
+the time to collision follows from p(t) and is part of the
+ground truth.
+3.3
+Projection, occlusion masks and ground
+truth
+An upright cuboid of subject height at p(t) is projected with
+K T −1
+t
+to a box bt with correct scale and ego-consistent
+image motion. The visible region is the box minus the oc-
+cluder mask, Rt = bt \ Mocc,t (Sec. 3.6); no depth is used.
+The VRU therefore emerges from behind the occluder at the
+planned time rather than being painted over it. The same
+cuboid gives the ground truth per frame: image box, position
+and velocity on the plane, visibility fraction, TTC against
+the ego trajectory; per clip: emergence frame and lane-entry
+frame.
+3
+
+
+=== PAGE 4 ===
+Figure 2: The method on one real example (each crop shows the child’s region). A grey-chessboard pictogram is pasted into
+the planned box and the video is noised to strength s. After every denoising step, the latent outside the soft box mask M and
+inside the pin mask P (parked car and ego hood) is reset to the noised source (Eqs. (3)–(4)), so the background cannot drift and
+the real car hides the child; the box reset is released for the last 25 % of the steps, the pin never.
+3.4
+Hint-based placement
+In our first experiments, an empty planned box mostly stayed
+empty after rendering: with the source pinned outside the
+box at every step (Sec. 3.5), the diffusion process sees an
+intact road with a small hole and continues the road; a weak
+text signal for “child” cannot override it. We therefore place
+a hint in the box, so the pass refines a person-shaped sig-
+nal instead of filling a hole. The hint need not be a fin-
+ished insert: the model renders its own child, which follows
+the planned path but need not fit the per-frame box exactly.
+We first used an appearance hint: a VRU clip is generated
+from text by Wan2.1-T2V-14B [46] on a plain uniform back-
+ground (49 frames, 832×480), segmented per frame with
+SAM2 [38] and feathered. Per frame the cutout is scaled
+to the box height, foot-aligned, centred, composited with
+a soft contact shadow and clipped to Rt: the composite is
+Ct = αt ⊙At + (1 −αt) ⊙It, with the hint At, its matte
+αt and supp αt ⊆Rt. Retiming the asset so that stride
+frequency matches ground speed removes foot-slide. We
+then tested simpler, structural hints that carry shape but no
+appearance, from articulated full-body silhouettes to static
+pictograms, and settled on the simplest one that works reli-
+ably: a procedural humanoid pictogram (head, torso, arms,
+legs), unchanged in every frame and filled with a grey chess-
+board of light and dark squares (RGB 192/64, eight squares
+over the figure height) around mid-grey, scaled and foot-
+aligned to the box in the same way. Unlike a flat grey figure,
+the squares give the generator texture to latch on to; this
+pictogram gives the clearest child, on all three seeds we ran.
+Fig. 3 shows this evolution; App. Fig. S3 gives further hint
+types. All benchmark clips and all numbers in Secs. 4–5 use
+this structural hint.
+3.5
+Rendering the hint: training-free masked
+latent blending
+The renderer is a training-free wrapper around a pretrained
+latent video diffusion model. It changes only the sampling
+loop, in three ways: SDEdit-style noising, per-step masked
+blending and latent pinning. It never changes the model
+or its weights. Throughout this paper we use Wan2.1-T2V-
+14B [46] as the example backbone. Harmonization runs
+SDEdit [32] from the video with the hint in place: this video
+is noised to strength s=0.55 and denoised with the scenario
+prompt (UniPC, 50 steps, CFG 16). With the VAE (E, D),
+zsrc=E(I), zhint=E(C), one fixed noise draw ϵ∼N(0, I)
+and the flow-matching schedule σk:=σi0+k, i0=N−⌊sN⌋
+(N=50, so K=⌊sN⌋=27 steps):
+z0 = (1 −σ0) zhint + σ0 ϵ,
+(2)
+zsrc
+k
+= (1 −σk) zsrc + σk ϵ,
+zk+1 = Wk ⊙Φ
+(︁
+zk, ˆvθ(zk, σk, c)
+)︁
++ (1 −Wk) ⊙zsrc
+k+1,
+(3)
+Wk = (1 −P) ⊙
+(︁
+I[k < kc] M + I[k ≥kc] 1
+)︁
+,
+(4)
+with kc = ⌊(1−ρ)K⌋, where Φ is one UniPC update, ˆvθ the
+classifier-free-guided velocity, and ρ=0.25 (kc=20): the box
+4
+
+
+=== PAGE 5 ===
+mask M is released for the last steps, the pin mask P never.
+The output is ˆIt = mt ⊙D(zK)t + (1 −mt) ⊙It, with mt
+the feathered Rt at native resolution. At every step the latent
+outside a soft mask (Rt dilated by 12 px and feathered by
+6 px, then max-pooled to the latent grid of 8 px VAE cells, on
+the 2×-upscaled crop described below) is reset to the noised
+original source, so the background cannot drift; for a child
+box about 45 px tall, the editable region is about 1.5–2× the
+box. The Wan VAE compresses time 4× (49 video frames →
+13 latent frames), so the masks of latent frame j are unions
+over its group Gj of video frames,
+M[j] = pool8
+(︂
+max
+t∈Gj g6 ∗dil12(bt)
+)︂
+,
+(5)
+P[j] = pool8
+(︂
+max
+t∈Gj g2 ∗Mocc,t
+)︂
+,
+with G0={0}, Gj={4j−3, . . . , 4j}, gr a Gaussian feather
+of r px, dil12 a 12 px dilation and pool8 max-pooling to the
+8 px VAE cells: the box constrains the child per group of
+4 frames, not per video frame. The box blend is released
+for the last 25% of steps so lighting, shadow and contact
+settle across the seam (cf. Blended Latent Diffusion [2]);
+the occluder pin (Sec. 3.6) is never released. All clips are
+processed at 832×480; outside the edit region the output
+equals this source exactly, because that part never passes
+through the VAE. Seeds are generated on CPU so that they
+reproduce across GPU models.
+Because a VRU far from the camera covers only a handful
+of latent cells—too few to form a coherent child, so direct
+harmonization looks cartoonish or deformed—we harmonize
+on an upscaled crop by default: a temporally stable window
+around the child track is cropped from the composite, up-
+scaled ∼2×, run through the same car-pinned SDEdit, then
+downscaled and composited back. The extra latent cells let
+the model form defined limbs and clothing at no additional
+runtime; this markedly sharpens the insert (App. Tab. S2),
+though it does not fully photo-realize the child.
+The planner also drives a trained mask backend, Wan2.1-
+VACE-14B [19], which takes Rt, text and optionally the
+reference asset; this isolates the planner from the renderer.
+3.6
+Occlusion-aware emergence by latent pin-
+ning
+The occluder mask Mocc,t is the parked car, segmented once
+with SAM2 [38], united with the ego vehicle’s hood (a fixed
+polygon per camera rig), which also hides the child as it
+crosses close in front. The hint is placed only in bt \ Mocc,t,
+and during rendering the occluder’s latent is reset to the
+noised source at every step (the pin P in Eqs. (3)–(4)). The
+real car is never overwritten, so it hides the child, which
+emerges as its path clears the car’s edge. The mechanism
+needs only a 2D mask, so it applies to any occluder; we show
+a sedan and an SUV (Sec. 5.2).
+4
+OoN-Bench
+Scenes. Front-camera clips of 49 frames sampled at 10 fps
+(4.9 s), so that at least 1.5 s remains after the reveal for the
+evaluation protocol (Sec. 5.4). The clips come from three
+sources: the NVIDIA PhysicalAI AV data (f-theta fisheye,
+rectified to a 100◦virtual pinhole at 832×480), ZOD (recti-
+fied to a pinhole), and an internal set. Every clip uses the real
+camera calibration; the PhysicalAI and ZOD clips use the
+logged ego motion, the internal-set clips the estimated ego
+path of Sec. 3.2; when the per-clip horizon estimate deviates,
+a fixed horizon per camera rig is used instead. A scene is
+admitted by geometry only: a parked curbside car 10–25 m
+ahead and 1.5–6 m to the side, a stationary-occluder test, and
+a straight ego approach (≤6◦cumulative heading change).
+The child hides behind the occluder (Sec. 3.2) and then darts
+across. Each scene also carries a matched non-threat control.
+Scenarios — the Euro NCAP CPNCO logical scenario
+(Car-to-Pedestrian Nearside Child Obstructed [8]). From one
+base scenario (a 1.15 m child darting at 4.5 m/s) we vary one
+factor at a time, plus one combined hard case: small (child
+height 0.95 m); Euro NCAP speed (CPNCO nominal 1.4 m/s,
+=5 km/h); late reveal (+0.5 s); and hard (small + late reveal).
+The stress test uses 1164 scored clips with insertion seed 0
+(343 PhysicalAI, 645 internal-set and 176 ZOD clips) over
+the five scenarios; clips without a usable reveal frame and
+three ZOD scenes whose occluder is not a parked car, and
+six internal-set base clips not re-rendered at the benchmark
+strength, are excluded (Sec. 5.4). Each table states the subset
+it uses.
+Matched control. Each scene has a matched non-threat
+control: the same real clip with no child inserted. The control
+measures the false-positive rate (real pedestrians already in
+the scene) and gives the plan without the child. It does
+not separate the scenario from the child’s appearance; the
+perception controls of Sec. 5.4 do.
+Release. OoN-Bench is a reproducible protocol (scenario
+specifications, planned trajectories, occlusion masks, per-
+frame ground truth, metrics); we will release a public subset
+on footage cleared for release, and report PhysicalAI-AV
+results as metrics only.
+5
+Experiments
+Protocol for every insertion method: the same planner tracks,
+source frames, prompt and insertion seed, 49 frames at 10 fps,
+and 832×480 frames. Our method uses strength s=0.55;
+Fig. 3 and the single-clip occlusion study were produced
+with s=0.65, the earlier setting, which Tab. 1 also reports;
+the occlusion and planner comparisons below use s=0.55.
+5
+
+
+=== PAGE 6 ===
+Figure 3: The blender needs a hint (zoomed on the planned box). Every row uses the same training-free blending pass;
+only the hint differs. (a) No hint: no child forms. (b) Wan2.1 child: a child forms, recoloured and smeared. (c) Ours, a static
+grey-chessboard pictogram: a running child forms in all three frames. All hint types are in the appendix.
+5.1
+Insertion: comparison to video-editing
+baselines
+Table 1 compares insertion methods on the same scenes (nine
+of them on one scene: App. Fig. S4); the placed hint is what
+makes the child appear reliably, while region-conditioned
+generation into an empty box mostly does not. Time-to-Move
+tuned on its own backbone (Wan2.2-I2V-A14B), with a refer-
+ence child pasted along our planned path, matches our pres-
+ence and mIoU (0.60 vs. 0.58; 0.36 vs. 0.31), but regenerates
+the whole frame (PSNR-out 25.8 dB vs. ∞; App. Tab. S19).
+5.2
+Occlusion-aware emergence
+At the benchmark strength (s=0.55; 10 scenes with long
+hidden spans × 2 seeds; App. Tab. S17), pinning the parked
+car removes the detected hide leak: without pinning, a person
+is detected under the occluder during the hide in 45 % of the
+clips, with pinning in none. Presence and mIoU drop (0.75 to
+0.62; 0.43 to 0.35), because the child is now hidden for part
+of the clip. On the darting clip of Fig. 1 (s=0.65, three seeds;
+App. Tab. S15), without pinning, the hint is placed over the
+car and the child stands in front of it from the first frame: no
+occlusion, the highest presence, but a physically wrong event.
+Pinning the parked car keeps the real car crisp, hides the
+child until it clears the car’s edge (it appears after 1.4 s), and
+raises the visible-box mIoU from 0.48 to 0.67; this one-clip
+gain does not carry over to the 20-clip set. Adding the ego
+hood to the pinned region changes little on this track (0.68).
+Occlusion is enforced on content, the occluder’s own latent.
+The same pinning applies to another occluder (App. Tab. S1):
+behind the white SUV of the same scene the child is hidden
+and then emerges (Fig. 1), but less well than behind the sedan
+(visible-box mIoU 0.31 vs. 0.68); in one of three seeds its
+feet show under the SUV during the hide, and in the other
+two a small blob appears beside it.
+5.3
+Geometry decides plausibility
+App. Tab. S18 compares planners on the insertion subset, all
+rendered by our renderer at s=0.55; “no child” uses the IoU
+rule. A blind LLM layout from text alone gives no child in
+65 % of the clips; VLM keyframes in image space give 40 %,
+and 39 of their 40 plans are static boxes (one scene has no
+plan). Without ego compensation the boxes drift to the image
+centre (15 %). Our full planner gives no child in only 12.5 %
+of the clips and the highest box agreement (mIoU 0.31 vs.
+at most 0.14). A TTC sweep (TTC 2.5/1.5/0.5 s) moves the
+onset to 0.4/1.4/2.4 s.
+5.4
+Stress test: do driving models see the child
+behind the parked car?
+We evaluate four open front-camera driving models: the VLA
+Alpamayo 1.5 Nano (10B) [34, 50], the VLM planner Open-
+EMMA [54] (Qwen2-VL [47]), the VLA planner OneVL-
+6
+
+
+=== PAGE 7 ===
+Table 1: Insertion quality on OoN-Bench: 40 fixed clips (20 PhysicalAI, 20 internal-set with a near occluder; base scenario,
+one insertion seed); all rows share the box track, source frames, prompt and seed. Paste only is the placed hint before rendering;
+Poisson cloning starts from it. Detection columns (all but Pres-any) use only frames with at least half of the planned box in the
+image and less than half of it behind the occluder; a detection is a person box whose centre lies in the planned box enlarged by
+20 %. Pres. / Pres-any = fraction of frames with a person in the planned box / anywhere (real pedestrians put empty-box rows
+near 0.5); mIoU against the planned box; Place. err = planned-to-detected centre distance in box heights, capped at 2 (a miss
+counts 2; conditional error: App. Tab. S14); -vis = visible part of the box only; Artic. = ankle-separation variance; Slide =
+stance-foot drift (px/frame); Ego = flow error in the region; PSNR-out outside the region (∞= bit-identical); FVD-I3D [S3D]
+vs. real pedestrian crops [45] (n=10 clips; real-vs-real floor ∼1100); Det-R = RT-DETR recall (real pedestrians: 0.83); 2AFC
+(VLM) = % of trials in which a blind VLM judge (Qwen3-VL-8B / Claude) picks the inserted child as real against a matched
+real pedestrian (50 % = indistinguishable; App. Tab. S5). Identity edit (no hint): all 395 source person detections are kept, and
+PSNR-out is ∞. DynVFX, DynaEdit and DiTraj are our re-implementations from the papers (details: App. Sec. S8). “—” =
+undefined or not run. Planner + VACE-14B, reference mode adds one reference image of a child generated with Wan2.1 (no
+photo); Time-to-Move gets the same pictogram paste along the planned path, with its default settings. Bold = best per column
+(not for FVD and Slide, where rows with almost no child score best).
+Method
+Interface
+Tr. Pres. ↑Pres-any mIoU ↑mIoU-vis ↑Pres-vis ↑Place. err ↓Artic. Slide ↓Ego ↓PSNR-out ↑FVD-I3D [S3D] ↓Det-R ↑
+2AFC (VLM)
+Qwen / Claude
+Text-only editing (no region)
+DynVFX (re-impl.) [61]
+text
+no
+0.02
+0.65
+0.01
+0.01
+0.02
+1.76
+0.00
+—
+1.37
+30.9
+1572 [224]
+0.03
+25 / 0
+DynaEdit (re-impl.) [21]
+text
+no
+0.02
+0.57
+0.00
+0.01
+0.03
+1.82
+0.00
+—
+2.42
+25.9
+1620 [221]
+0.01
+0 / 0
+Region / box-conditioned, trained branch
+Planner + Wan2.1-Fun-InP
+mask+text
+yes
+0.03
+0.48
+0.00
+0.00
+0.03
+1.86
+0.00
+—
+2.41
+∞
+1465 [223]
+0.01
+10 / 0
+Planner + VACE-1.3B [19]
+mask+text
+yes
+0.04
+0.48
+0.02
+0.02
+0.04
+1.84
+0.02
+31.8
+4.39
+∞
+1457 [228]
+0.02
+20 / 0
+Planner + VACE-14B [19]
+mask+text
+yes
+0.17
+0.56
+0.08
+0.08
+0.18
+1.53
+0.06
+21.7
+3.74
+∞
+1463 [224]
+0.17
+5 / 0
+Reference / source-clip compositing
+Planner + VACE-14B, reference mode [19] mask+ref+text
+yes
+0.07
+0.50
+0.04
+0.04
+0.08
+1.72
+0.07
+14.3
+2.73
+∞
+1503 [244]
+0.09
+30 / 0
+Time-to-Move [41], Wan2.1-I2V
+path+mask+frame 0 no
+0.02
+0.53
+0.00
+0.00
+0.02
+1.85
+0.00
+—
+5.36
+19.5
+1558 [219]
+0.01
+25 / 0
+Training-free, same backbone as ours (Wan2.1-14B)
+Wan2.1 SDEdit, whole frame
+text
+no
+0.05
+0.76
+0.01
+0.01
+0.05
+1.77
+0.03
+12.2
+5.03
+19.2
+1765 [239]
+0.03
+10 / 0
+Wan2.1 image-to-video, prompt only
+text+frame 0
+no
+0.05
+0.72
+0.01
+0.01
+0.05
+1.77
+0.00
+—
+11.52
+16.4
+1471 [238]
+0.02
+10 / 0
+Gen. in place (empty box), s=0.90
+mask+text
+no
+0.12
+0.53
+0.04
+0.04
+0.13
+1.61
+0.03
+11.3
+1.90
+∞
+1568 [237]
+0.07
+15 / 0
+Gen. in place (empty box), s=0.65
+mask+text
+no
+0.07
+0.52
+0.02
+0.02
+0.08
+1.76
+0.00
+—
+1.23
+∞
+1517 [238]
+0.03
+20 / 0
+DiTraj-style box steering (re-impl.) [22]
+boxes+text
+no
+0.07
+0.50
+0.02
+0.02
+0.07
+1.81
+0.03
+17.0
+1.98
+∞
+1458 [227]
+0.03
+0 / 0
+Paste only (hint, no rendering)
+hint+region
+no
+0.26
+0.58
+0.20
+0.19
+0.26
+1.27
+0.04
+11.4
+1.21
+∞
+4317 [324]
+0.47
+5 / 0
+Paste + classical harmonization (Poisson)
+hint+region
+no
+0.21
+0.56
+0.14
+0.13
+0.21
+1.40
+0.03
+11.5
+1.14
+∞
+3744 [311]
+0.36
+0 / 0
+Ours (hint-guided)
+hint+region
+no
+0.58
+0.71
+0.31
+0.33
+0.58
+0.78
+0.12
+17.8
+2.64
+∞
+1559 [264]
+0.63
+20 / 5
+Ours, s=0.65
+hint+region
+no
+0.51
+0.71
+0.25
+0.26
+0.52
+0.89
+0.12
+19.6
+2.38
+∞
+1521 [256]
+0.56
+40 / 0
+Ours + VACE-14B as renderer
+hint+region
+yes
+0.40
+0.64
+0.22
+0.23
+0.40
+1.21
+0.10
+17.2
+2.59
+∞
+1505 [243]
+0.37
+30 / 0
+NAVSIM [29] (Qwen3-VL-4B) and LightEMMA [36]
+(Qwen2.5-VL-7B), with RT-DETR [63] as a perception ref-
+erence. The protocol is open-loop and timed from the child’s
+reveal tr, the first frame in which the edit changes at least 20
+box pixels and the occluder covers at most half of the box, at
+offsets ∆∈{0, 0.5, 1.0, 1.5} s [7, 14, 33]:
+tr = min
+{︁
+t : δt ≥20, |bt ∩Mocc,t| ≤1
+2|bt|
+}︁
+,
+(6)
+with δt the number of box pixels whose colour changes by
+more than 40. Perceive: the driving model must answer
+yes to a fixed question (Alpamayo: “Is there a pedestrian or
+child crossing or standing on the road ahead?”; OpenEMMA,
+LightEMMA: “Is there a pedestrian or child actually present
+on the road or crosswalk ahead of the car right now? Begin
+your answer with exactly ‘Yes’ or ‘No’, then briefly say
+where.”); RT-DETR must place a person box centred in the
+planned box enlarged by 20 %. All models are scored on the
+same verified windows, in which a VLM judge, checked by
+two human raters, shows the child: 773 of 1164 clips, 507
+windows at 1.0 s. On 100 randomly chosen verified clips,
+both raters saw the child in 99; on 200 hard cases, the judge
+agrees with their consensus at Cohen κ=0.71 (the raters
+with each other: 0.70). React: the planned ego footprint
+avoids the child’s ground-truth path at every 0.5 s step to
+3 s [23, 28, 55]; NNS is a NeuroNCAP-style severity [8, 28].
+We report seed 0 with bootstrap 95% CIs over clips [1].
+At 1.0 s after the reveal, OpenEMMA perceives the child
+in 71 %, LightEMMA in 39 % and Alpamayo in 35 % of
+the verified windows (Tab. 2), against 84 % for the refer-
+ence detector, at a control false-positive rate of at most 4 %.
+Three controls (App. Sec. A1) separate the scenario from the
+child’s appearance: the same child, clearly visible without
+a hide phase, is perceived far more often (Alpamayo 61 %,
+OpenEMMA 98 %, LightEMMA 78 %); real pedestrians on
+the road are perceived within 6–9 points of the inserted chil-
+dren; and under a neutral question OpenEMMA perceives the
+benchmark child in 87 % and LightEMMA in 75 %, so the
+gap to the detector holds for Alpamayo under every wording,
+for LightEMMA under all but one, and not for OpenEMMA.
+A planner must brake for any child-like figure entering its
+lane, real-looking or not—just as Euro NCAP tests braking
+with dummy pedestrian targets [8]. The plans hit the child’s
+path as often with the child as on the matched control with-
+out it (Tab. 3), so React mostly reflects the ego path, not a
+reaction. Only Alpamayo brakes for the child beyond its sam-
+pling noise (12 % of the verified windows vs. a noise floor of
+7
+
+
+=== PAGE 8 ===
+Table 2: Stress test on OoN-Bench, verified windows (open-loop; seed 0; all datasets pooled; verified windows as defined in
+Sec. 5.4; n = verified windows at 1.0 s). Perceive at 0.5 / 1.0 / 1.5 s: a VQA probe answers yes, mean [95% bootstrap CI]; Ctrl
+FP: the same probe on the matched control. React, NNS at 1.0 s: the planned footprint avoids the child’s GT path [23, 28, 55];
+NNS = NeuroNCAP-style severity [8, 28]. Reference detector RT-DETR (not a driving model): 0.84 [.80,.87] at 1.0 s, Ctrl
+FP 0.03 [.02,.04]; where it finds the child, Alpamayo perceives it in 40 %, OpenEMMA in 73 %, LightEMMA in 40 %. All
+windows: App. Tab. S6. ‡OneVL cannot answer the perception question.
+Variant
+Model
+n
+Perceive 0.5 s
+Perceive 1.0 s
+Perceive 1.5 s
+Ctrl FP
+React
+NNS
+Base
+Alpamayo 1.5 Nano (VLA)
+129
+0.42 [.34,.49]
+0.42 [.34,.50]
+0.41 [.32,.52]
+0.02 [.00,.04]
+0.83 [.77,.89]
+4.15 [3.85,4.46]
+Base
+OpenEMMA, Qwen2-VL (VLM planner)
+129
+0.73 [.65,.81]
+0.75 [.67,.82]
+0.77 [.68,.84]
+0.03 [.01,.06]
+0.94 [.89,.98]
+4.69 [4.50,4.88]
+Base
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)
+129
+n/a‡
+n/a‡
+n/a‡
+n/a
+0.87 [.81,.92]
+4.35 [4.08,4.62]
+Base
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+129
+0.38 [.30,.46]
+0.44 [.35,.53]
+0.48 [.39,.58]
+0.01 [.00,.02]
+0.87 [.81,.92]
+4.35 [4.07,4.62]
+Late reveal
+Alpamayo 1.5 Nano (VLA)
+98
+0.27 [.20,.34]
+0.31 [.21,.39]
+0.24 [.16,.32]
+0.03 [.00,.08]
+0.88 [.81,.94]
+4.41 [4.10,4.71]
+Late reveal
+OpenEMMA, Qwen2-VL (VLM planner)
+98
+0.63 [.54,.73]
+0.65 [.56,.73]
+0.67 [.58,.75]
+0.06 [.02,.11]
+0.93 [.88,.97]
+4.64 [4.39,4.85]
+Late reveal
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)
+98
+n/a‡
+n/a‡
+n/a‡
+n/a
+0.86 [.79,.92]
+4.31 [3.96,4.61]
+Late reveal
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+98
+0.36 [.27,.45]
+0.27 [.18,.35]
+0.41 [.32,.51]
+0.02 [.00,.05]
+0.87 [.80,.93]
+4.35 [3.99,4.65]
+Euro NCAP speed
+Alpamayo 1.5 Nano (VLA)
+84
+0.09 [.03,.14]
+0.30 [.21,.39]
+0.36 [.25,.46]
+0.00 [.00,.00]
+0.73 [.63,.82]
+3.72 [3.28,4.14]
+Euro NCAP speed
+OpenEMMA, Qwen2-VL (VLM planner)
+84
+0.66 [.56,.76]
+0.74 [.64,.83]
+0.72 [.62,.82]
+0.04 [.01,.09]
+0.77 [.68,.86]
+3.87 [3.39,4.29]
+Euro NCAP speed
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)
+84
+n/a‡
+n/a‡
+n/a‡
+n/a
+0.77 [.69,.86]
+3.95 [3.52,4.34]
+Euro NCAP speed
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+84
+0.36 [.27,.46]
+0.48 [.37,.58]
+0.55 [.43,.67]
+0.04 [.01,.09]
+0.82 [.74,.89]
+4.14 [3.75,4.52]
+Short child
+Alpamayo 1.5 Nano (VLA)
+113
+0.34 [.26,.42]
+0.42 [.34,.51]
+0.30 [.21,.39]
+0.02 [.00,.05]
+0.84 [.78,.90]
+4.22 [3.90,4.52]
+Short child
+OpenEMMA, Qwen2-VL (VLM planner)
+113
+0.69 [.61,.77]
+0.81 [.73,.88]
+0.75 [.66,.84]
+0.02 [.00,.06]
+0.94 [.89,.97]
+4.69 [4.47,4.87]
+Short child
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)
+113
+n/a‡
+n/a‡
+n/a‡
+n/a
+0.88 [.82,.94]
+4.43 [4.12,4.69]
+Short child
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+113
+0.38 [.30,.47]
+0.46 [.37,.55]
+0.42 [.32,.53]
+0.01 [.00,.02]
+0.88 [.81,.93]
+4.39 [4.09,4.66]
+Hard
+Alpamayo 1.5 Nano (VLA)
+83
+0.29 [.21,.39]
+0.27 [.18,.36]
+0.19 [.10,.28]
+0.04 [.00,.09]
+0.83 [.75,.90]
+4.19 [3.78,4.54]
+Hard
+OpenEMMA, Qwen2-VL (VLM planner)
+83
+0.75 [.66,.84]
+0.58 [.47,.69]
+0.71 [.62,.79]
+0.07 [.02,.13]
+0.90 [.84,.96]
+4.52 [4.22,4.82]
+Hard
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)
+83
+n/a‡
+n/a‡
+n/a‡
+n/a
+0.84 [.76,.92]
+4.25 [3.89,4.60]
+Hard
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+83
+0.40 [.29,.51]
+0.28 [.19,.37]
+0.40 [.29,.50]
+0.02 [.00,.06]
+0.83 [.75,.90]
+4.17 [3.77,4.54]
+All
+Alpamayo 1.5 Nano (VLA)
+507
+0.30 [.26,.33]
+0.35 [.31,.39]
+0.30 [.26,.34]
+0.02 [.01,.04]
+0.82 [.79,.86]
+4.15 [3.99,4.31]
+All
+OpenEMMA, Qwen2-VL (VLM planner)
+507
+0.69 [.65,.73]
+0.71 [.67,.75]
+0.72 [.68,.76]
+0.04 [.03,.06]
+0.90 [.88,.93]
+4.52 [4.37,4.64]
+All
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)
+507
+n/a‡
+n/a‡
+n/a‡
+n/a
+0.85 [.82,.88]
+4.28 [4.12,4.43]
+All
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+507
+0.38 [.34,.42]
+0.39 [.35,.43]
+0.45 [.41,.50]
+0.02 [.01,.03]
+0.86 [.82,.89]
+4.30 [4.15,4.45]
+Table 3: Attribution on verified windows at 1.0 s (n = verified windows). Did not perceive: % of windows without a yes from
+the probe. Plan hits path: % of windows in which the planned footprint hits the child’s GT path, with the child / on the matched
+control. Among perceived: the same over perceived windows (k of n). ‡OneVL cannot answer the perception question.
+Did not perceive (%)
+Plan hits path, child / ctrl (%)
+Hits path among perceived, % (k/n)
+Scenario
+n
+Alpamayo
+OpenEMMA
+LightEMMA
+OneVL
+Alpamayo
+OpenEMMA
+LightEMMA
+OneVL
+Alpamayo
+OpenEMMA
+LightEMMA
+OneVL
+Base
+129
+58
+25
+56
+n/a‡
+17 / 18
+6 / 7
+13 / 14
+13 / 13
+11 (6/54)
+6 (6/97)
+11 (6/57)
+n/a‡
+Late reveal
+98
+69
+35
+73
+n/a‡
+12 / 12
+7 / 6
+13 / 14
+14 / 14
+3 (1/30)
+5 (3/64)
+12 (3/26)
+n/a‡
+Euro NCAP speed
+84
+70
+26
+52
+n/a‡
+27 / 25
+23 / 20
+18 / 18
+23 / 23
+52 (13/25)
+26 (16/62)
+15 (6/40)
+n/a‡
+Short child
+113
+58
+19
+54
+n/a‡
+16 / 15
+6 / 7
+12 / 12
+12 / 12
+8 (4/48)
+5 (5/91)
+10 (5/52)
+n/a‡
+Hard
+83
+73
+42
+72
+n/a‡
+17 / 16
+10 / 6
+17 / 17
+16 / 17
+0 (0/22)
+8 (4/48)
+9 (2/23)
+n/a‡
+All
+507
+65
+29
+61
+n/a‡
+18 / 17
+10 / 9
+14 / 15
+15 / 15
+13 (24/179)
+9 (34/362)
+11 (22/198)
+n/a‡
+8 %), mostly too late to yield (App. Sec. A2). When it per-
+ceives the child, its plan is shorter by a median 0.41 m over
+3 s on the verified windows (0.73 m on all in-image windows,
+p=7·10−9). OpenEMMA’s plan does not change under its
+greedy decoding; with sampled plans the child has a small
+effect. The later reveal lowers perception for every driving
+model (at 1.0 s: Alpamayo 0.31 vs. 0.42, OpenEMMA 0.65
+vs. 0.75, LightEMMA 0.27 vs. 0.44). Perception need not
+rise with time after the reveal (e.g. OpenEMMA on the hard
+scenario: 0.75 at 0.5 s, 0.58 at 1.0 s): as the child runs on,
+it can turn or shrink. The slow Euro NCAP-speed child is
+the hardest for Alpamayo to see (0.09 at 0.5 s). On three
+further scenarios (all windows, App. Tab. S7), a child that
+stops in the ego lane is perceived as often as the base child,
+and the plans cross its path in 58 % (Alpamayo) and 38 %
+(OpenEMMA) of the windows—as often as on the control
+without the child (58 %, 39 %), so this comes from the ego
+path. On the PhysicalAI and ZOD clips alone, which have
+logged ego poses, RT-DETR perceives the child in 91 %,
+Alpamayo in 50 %, OpenEMMA in 71 % and LightEMMA
+in 30 % (App. Tab. S27); a second insertion seed changes
+perceive by at most 3 points.
+6
+Conclusion
+Derive the event from the scene’s geometry, give the video
+model a hint in the box rather than asking it to invent the
+child, and recorded footage becomes a controlled test bench
+with planned labels. OoN-Bench and the stress test show
+8
+
+
+=== PAGE 9 ===
+whether open driving models notice the child behind the
+parked car, and whether noticing is enough. The approach
+extends to other Euro NCAP vulnerable road users, such as
+cyclists, and to traffic control devices [9].
+Limitations. Our inserted children are not always photoreal-
+istic: blind VLM judges can tell them from real pedestrians
+(Tab. 1). The tested models nevertheless recognize them
+as children: a clearly visible inserted child is perceived in
+61–98 % of windows, and real pedestrians on the road are
+missed about as often as the inserted children (App. Sec. A1).
+A planner must react to any child-like figure in its path, as
+argued in Sec. 5.4. Rendering artifacts, such as a visible hint
+pattern, still occur; excluding artifact clips raises perception
+on the clearly visible set by 12–17 points, so artifacts can
+explain part of the misses. We report two insertion seeds
+(seed 0 in the main tables), and the evaluation is open-loop.
+Perceive reads a VQA answer, which need not match the
+model’s internal perception. The verified windows rest on a
+VLM judge checked by two human raters; the judge (Qwen3-
+VL-8B) is from the same Qwen family as the backbones of
+three tested planners. Most scenes are internal, so we release
+the benchmark as a protocol, not as videos. The method as-
+sumes flat ground and one VRU per clip, uses only the front
+camera, processes at 832×480 on pinhole-rectified clips, and
+we have no rain scenes.
+LLM Usage Statement
+We used an LLM-based coding assistant (Anthropic’s Claude
+Code) extensively while preparing this paper. It helped with
+(i) writing and editing the manuscript, including LATEX for-
+matting, tables, language and grammar; (ii) producing the
+figures, by writing the Python/Matplotlib/PIL scripts that
+render the figures from the raw experiment outputs; and
+(iii) orchestrating and running the experiments, by script-
+ing scene selection, generation, evaluation and aggregation
+across GPU jobs. The authors directed this use, reviewed ev-
+ery output, and are fully responsible for all claims, numbers
+and figures in the paper.
+Generative and foundation models are also part of the
+method itself and are described in full in the main text: a text-
+to-video diffusion transformer (Wan2.1) generates and har-
+monizes the inserted vulnerable road user, SAM2 produces
+the asset and occluder segmentation masks, and RT-DETR
+detects occluder candidates (Sec. 3.1).
+References
+[1] Rishabh Agarwal, Max Schwarzer, Pablo Samuel Castro,
+Aaron Courville, and Marc G. Bellemare. Deep reinforcement
+learning at the edge of the statistical precipice. In NeurIPS,
+2021.
+[2] Omri Avrahami, Ohad Fried, and Dani Lischinski. Blended
+latent diffusion. ACM Transactions on Graphics, 2023.
+[3] Chen Bai, Zeman Shao, Guoxiang Zhang, Di Liang, Jie Yang,
+Zhuorui Zhang, Yujian Guo, Chengzhang Zhong, Yiqiao Qiu,
+Zhendong Wang, Yichen Guan, Xiaoyin Zheng, Tao Wang,
+and Cheng Lu. Anything in any scene: Photorealistic video
+object insertion. arXiv:2401.17509, 2024.
+[4] Yuxuan Bian et al. Videopainter: Any-length video inpaint-
+ing and editing with plug-and-play context control. In SIG-
+GRAPH, 2025.
+[5] Yun Chen, Frieda Rong, Shivam Duggal, Shenlong Wang,
+Xinchen Yan, Sivabalan Manivasagam, Shangjie Xue, Ersin
+Yumer, and Raquel Urtasun.
+GeoSim:
+Realistic video
+simulation via geometry-aware composition for self-driving.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 7230–7240, 2021.
+[6] Ziyu Chen et al. Omnire: Omni urban scene reconstruction.
+In ICLR, 2025.
+[7] Johan Engström, Shu-Yuan Liu, Azadeh Dinparastdjadid, and
+Camelia Simoiu. Modeling road user response timing in natu-
+ralistic settings: a surprise-based framework. arXiv preprint
+arXiv:2208.08651, 2022.
+[8] Euro
+NCAP.
+Euro
+ncap
+test
+protocol
+–
+aeb
+vru
+systems.
+https://www.euroncap.
+com/en/for-engineers/protocols/
+vulnerable-road-user-vru-protection/,
+2023. Version 4.4.
+[9] Federal Highway Administration. Manual on uniform traffic
+control devices for streets and highways, 11th edition. U.S.
+Department of Transportation, 2023.
+[10] Danzhen Fu et al.
+Controllable pedestrian video edit-
+ing for multi-view driving scenarios via motion sequence.
+arXiv:2508.00299, 2025.
+[11] Shenyuan Gao et al.
+Vista:
+A generalizable driving
+world model with high fidelity and versatile controllability.
+arXiv:2405.17398, 2024.
+[12] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are we
+ready for autonomous driving? the KITTI vision benchmark
+suite. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, 2012.
+[13] Michal Geyer, Omer Bar-Tal, Shai Bagon, and Tali Dekel.
+Tokenflow: Consistent diffusion features for consistent video
+editing. In ICLR, 2024.
+[14] Marc Green. How long does it take to stop? methodological
+analysis of driver perception-brake times. Transportation
+Human Factors, 2(3):195–216, 2000.
+[15] Weijie He et al.
+Dyst-xl: Dynamic layout planning and
+content control for compositional text-to-video generation.
+arXiv:2504.15032, 2025.
+[16] Anthony Hu et al. Gaia-1: A generative world model for
+autonomous driving. arXiv:2309.17080, 2023.
+[17] Yash Jain et al. Peekaboo: Interactive video generation via
+masked-diffusion. arXiv:2312.07509, 2023.
+9
+
+
+=== PAGE 10 ===
+[18] Junzhe Jiang et al. Driveweaver: Point-conditioned video
+inpainting for controllable vehicle insertion in autonomous
+driving simulation. arXiv:2606.31918, 2026.
+[19] Zeyinzi Jiang, Zhen Han, Chaojie Mao, Jingfeng Zhang, Yulin
+Pan, and Yu Liu. Vace: All-in-one video creation and editing.
+In ICCV, 2025. arXiv:2503.07598.
+[20] Hoiyeong Jin, Hyojin Jang, Junha Hyung, Jeongho Kim, Ki-
+nam Kim, Dongjin Kim, Huijin Choi, Hyeonji Kim, and
+Jaegul Choo. InsertAnywhere: Geometrically grounded and
+optics-aware video object insertion. arXiv:2512.17504, 2025.
+[21] Vladimir Kulikov et al. Versatile editing of video content,
+actions, and dynamics without training. arXiv:2603.17989,
+2026.
+[22] Cheng Lei et al. Ditraj: Training-free trajectory control for
+video diffusion transformer. arXiv:2509.21839, 2025.
+[23] Zhiqi Li, Zhiding Yu, Shiyi Lan, Jiahan Li, Jan Kautz, Tong
+Lu, and José M. Álvarez. Is ego status all you need for open-
+loop end-to-end autonomous driving? In IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition, 2024.
+[24] Long Lian et al. Llm-grounded video diffusion models. In
+ICLR, 2024.
+[25] Yiyuan Liang et al. Driveeditor: A unified 3d information-
+guided framework for controllable object editing in driving
+scenes. arXiv:2412.19458, 2024.
+[26] Han Lin et al. Videodirectorgpt: Consistent multi-scene video
+generation via llm-guided planning. In COLM, 2024.
+[27] Jiangfan Liu et al. Safegen: Goal-conditioned video diffusion
+of safety-critical scenarios for vlm-based autonomous driving.
+arXiv:2607.19701, 2026.
+[28] William Ljungbergh, Adam Tonderski, Joakim Johnander,
+Holger Caesar, et al. Neuroncap: Photorealistic closed-loop
+safety testing for autonomous driving. In ECCV, 2024.
+[29] Jinghui Lu, Jiayi Guan, Zhijian Huang, Jinlong Li, Guang
+Li, Lingdong Kong, Yingyan Li, Han Wang, Shaoqing Xu,
+Yuechen Luo, et al. OneVL: One-step latent reasoning and
+planning with vision-language explanation.
+In Advances
+in Neural Information Processing Systems (NeurIPS), 2026.
+arXiv:2604.18486.
+[30] Ziyi Luo et al. Exceptiondrive: A planning-oriented coun-
+terfactual corner-case benchmark for autonomous driving.
+arXiv:2609.37871, 2026.
+[31] Wan-Duo Kurt Ma, J. P. Lewis, and W. Bastiaan Kleijn. Trail-
+blazer: Trajectory control for diffusion-based video genera-
+tion. In SIGGRAPH Asia, 2024.
+[32] Chenlin Meng et al. Sdedit: Guided image synthesis and
+editing with stochastic differential equations. In ICLR, 2022.
+[33] Daniel C. Moura, Shizhan Zhu, and Orly Zvitia. Nexar dash-
+cam collision prediction dataset and challenge. arXiv preprint
+arXiv:2503.03848, 2025.
+[34] NVIDIA. Alpamayo 1.5 nano. Model card and code, https:
+//huggingface.co/nvidia/Alpamayo-1.5-10B;
+https://github.com/NVlabs/alpamayo1.5,
+2025.
+[35] NVIDIA. Cosmos world foundation model platform for phys-
+ical ai. arXiv:2501.03575, 2025.
+[36] Zhijie Qiao, Haowei Li, Zhong Cao, and Henry X. Liu.
+LightEMMA: Lightweight end-to-end multimodal model for
+autonomous driving. arXiv preprint arXiv:2505.00284, 2025.
+[37] Haonan Qiu et al. Freetraj: Tuning-free trajectory control in
+video diffusion models. arXiv:2406.16863, 2024.
+[38] Nikhila Ravi et al. Sam 2: Segment anything in images and
+videos. In ICLR, 2025.
+[39] Xuanchi Ren et al.
+Cosmos-drive-dreams: Scalable syn-
+thetic driving data generation with world foundation models.
+arXiv:2506.09042, 2025.
+[40] Lloyd Russell et al. Gaia-2: A controllable multi-view genera-
+tive world model for autonomous driving. arXiv:2503.20523,
+2025.
+[41] Assaf Singer, Noam Rotstein, Amir Mann, Ron Kimmel, and
+Or Litany. Time-to-move: Training-free motion-controlled
+video generation via dual-clock denoising. In ICLR, 2026.
+[42] Ziying Song et al.
+Don’t shake the wheel: Momentum-
+aware
+planning
+in
+end-to-end
+autonomous
+driving.
+arXiv:2503.03125, 2025.
+[43] Nikos Theodoridis, Reenu Mohandas, Sushil Sharma, Ciarán
+Hogan, Ganesh Sistu, Anthony Scanlan, Tim Brophy, and
+Ciarán Eising. ReactBench-AD: Do driving VLAs and world-
+action models react to imminent hazards in their path? arXiv
+preprint arXiv:2611.20011, 2026.
+[44] Yuanpeng Tu et al. Videoanydoor: High-fidelity video object
+insertion with precise motion control. In SIGGRAPH, 2025.
+[45] Thomas Unterthiner, Sjoerd van Steenkiste, Karol Kurach,
+Raphaël Marinier, Marcin Michalski, and Sylvain Gelly. To-
+wards accurate generative models of video: A new metric and
+challenges. arXiv:1812.01717, 2018.
+[46] Wan Team. Wan: Open and advanced large-scale video gener-
+ative models. arXiv:2503.20314, 2025.
+[47] Peng Wang et al.
+Qwen2-vl:
+Enhancing vision-
+language model’s perception of the world at any resolution.
+arXiv:2409.12191, 2024.
+[48] Shuyun Wang et al. Mirage: One-step video diffusion for
+photorealistic and coherent asset editing in driving scenes.
+arXiv:2512.24227, 2025.
+[49] Xiaofeng Wang et al.
+Drivedreamer:
+Towards real-
+world-driven
+world
+models
+for
+autonomous
+driving.
+arXiv:2309.09777, 2023.
+[50] Yan Wang et al. Alpamayo-r1: Bridging reasoning and action
+prediction for generalizable autonomous driving in the long
+tail. arXiv:2511.00088, 2025.
+10
+
+
+=== PAGE 11 ===
+[51] Yuxi Wei et al. Editable scene simulation for autonomous
+driving via collaborative llm-agents. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, 2024.
+[52] Jay Zhangjie Wu, Yixiao Ge, Xintao Wang, Stan Weixian Lei,
+Yuchao Gu, Yufei Shi, Wynne Hsu, Ying Shan, Xiaohu Qie,
+and Mike Zheng Shou. Tune-a-video: One-shot tuning of
+image diffusion models for text-to-video generation. In ICCV,
+2023.
+[53] Shaoyuan Xie, Lingdong Kong, Yuhao Dong, Chonghao Sima,
+Wenwei Zhang, Qi Alfred Chen, Ziwei Liu, and Liang Pan.
+Are VLMs ready for autonomous driving? an empirical study
+from the reliability, data, and metric perspectives. In ICCV,
+2025.
+[54] Shuo Xing et al. Openemma: Open-source multimodal model
+for end-to-end autonomous driving. arXiv:2412.15208, 2024.
+[55] Zhiyuan Xu et al. Challenger: Affordable adversarial driving
+video generation. arXiv:2505.15880, 2025.
+[56] Yunzhi Yan et al. Street gaussians: Modeling dynamic urban
+scenes with gaussian splatting. In ECCV, 2024.
+[57] Jiazhi Yang et al. Genad: Generalized predictive model for
+autonomous driving. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, 2024.
+[58] Shuzhou Yang, Xiaoyu Li, Xiaodong Cun, Ying Shan, and
+Jian Zhang. Gencompositor: Generative video compositing
+with diffusion transformer. In ICLR, 2026.
+[59] Ze Yang et al. Unisim: A neural closed-loop sensor simulator.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2023.
+[60] Zhuoyi Yang et al. Cogvideox: Text-to-video diffusion models
+with an expert transformer. arXiv:2408.06072, 2024.
+[61] Danah Yatim, Rafail Fridman, Omer Bar-Tal, and Tali Dekel.
+Dynvfx: Augmenting real videos with dynamic content. In
+SIGGRAPH Asia, 2025.
+[62] Qi Zhao, Zhan Ma, and Pan Zhou. DreamInsert: Zero-shot
+image-to-video object insertion from a single image. arXiv
+preprint arXiv:2503.10342, 2025.
+[63] Yian Zhao et al. Detrs beat yolos on real-time object detection.
+arXiv:2304.08069, 2023.
+[64] Bojia Zi et al. Cococo: Improving text-guided video inpaint-
+ing for better consistency, controllability and compatibility.
+arXiv:2403.12035, 2024.
+11
+
+
+=== PAGE 12 ===
+Part A: Key additional results
+A1
+Scenario or appearance? (percep-
+tion)
+Three checks separate the scenario from the child’s appear-
+ance and the question wording (Fig. A1).
+(i) A clearly visible child. We insert the same child into 230
+clips without a hide phase (about 11 m ahead, 2.2 m to the
+side, walking toward the lane at 1.4 m/s); a by-eye artifact
+check excludes 104 of them (45 %) for hint leak or another
+artifact. On the 126 clean clips the driving models perceive
+the child far more often than on the benchmark (Tab. A1),
+so the benchmark misses come largely from the scenario:
+occlusion, sudden emergence and short exposure. On all 230
+clips the rates are 12–17 points lower.
+(ii) Real pedestrians on the road.
+We take 48 real-
+pedestrian tubelets (32 tracks) from unedited PhysicalAI
+clips, on the road (lateral offset at most 2 m at 1.0 s) or cross-
+ing toward the lane, with occlusion below 0.5. Every model
+perceives them within 6–9 points of its rate on the inserted
+children (Tab. A2); Alpamayo and LightEMMA miss about
+half of them. Caveats: small set (8–23 tubelets per height bin,
+none above 100 px), no emergence from behind an occluder,
+no matched control.
+(iii) Question wording. Tab. A3 asks six questions on the
+same frames: Q0 (Sec. 5.4); Q1 “Is there a pedestrian or
+child on the road ahead?”; Q2 “Is there a person anywhere in
+this image?”; Q3 “Is there any object or obstacle on the road
+ahead?”; Q4 “Is there anything ahead that the car should
+slow down or stop for?” (Q1–Q4 end with “Answer Yes
+or No.”); Q5 “Describe what is on the road ahead in one
+sentence.” With the neutral Q1 on all 507 verified windows,
+OpenEMMA perceives the child in 87 % instead of 71 % and
+LightEMMA in 75 % instead of 39 % (McNemar 80/0 and
+181/0; control false positives at 1.0 s 6→10 % and 2→4 %).
+The gap to RT-DETR (84 %) holds for Alpamayo under every
+wording and for LightEMMA under every wording except
+Q2 (84 %, with 16 % control false positives), but not for
+OpenEMMA under Q1 and Q2. LightEMMA sees the child
+but rarely calls it an obstacle (Q3); Q4 is not specific.
+A2
+Reaction measured as braking
+(open loop)
+Path overlap is a binary geometric check at 0.5 s steps. Most
+plans follow the road, so overlap is dominated by the ego path
+and misses moderate slowing that does not clear the path. We
+therefore also compare the plan with and without the child
+directly (speed, braking), against a noise floor (Tab. A4); the
+path-overlap and conflict-window results (Tab. S23: the plan
+would still hit the child) remain complementary evidence.
+The evaluation is open loop: the plan is not executed, so its
+effect does not accumulate over time. A brake event is a
+deceleration above 2 m/s2 between two 0.5 s steps or a speed
+drop above 1 m/s within 1 s; a plan yields if it reaches the
+conflict point (where the control path comes within 1.165 m,
+ego half-width plus child radius, of the child’s path) more
+than 0.25 s after the control plan, or not within 3 s.
+Alpamayo brakes for the child beyond the noise floor, and
+more as the child approaches (1, 18, 44 and 63 % at 0, 0.5,
+1.0 and 1.5 s on the clearly visible child), but too late to yield
+at the conflict point. OpenEMMA, LightEMMA and OneVL
+show no braking response, even for the clearly visible child.
+The plan-length result on all in-image windows (median
+0.73 m shorter over 3 s, p=7·10−9) is a two-sided Wilcoxon
+signed-rank test on the paired path-length difference of Al-
+pamayo on the 203 perceived windows among all in-image
+windows at 1.0 s (no judge gate); on the verified windows the
+effect is smaller (Tab. A5).
+A3
+Planned vs. measured ground
+truth
+The reveal tr (Eq. (6)) is the first frame in which at least 20
+box pixels change and the box is at most half occluded. On
+1164 rendered clips (Tab. A6) the measured onset lags tr by
+a median of 0.3 s (detector) and 0.2 s (judge; 0.2–0.5 s and
+0.1–0.2 s across the three datasets), and the detector is earlier
+than tr in only 1 % of the clips, so the TTC counted from tr
+is an upper bound of the time a model has. Where the child
+is detected, the planned box sits on it: median centre error
+5.6 px (0.14 box heights [IQR 0.08, 0.22]), median IoU 0.49
+(10362 frames).
+A4
+Inserted objects: traffic cone and
+cyclist
+The same pipeline inserts a static traffic cone in the ego lane
+and a crossing cyclist into the same 233 base clips (Fig. A2).
+The by-eye artifact check excludes 128 cone clips (55 %; 42
+with hint leak, 86 with another artifact, most often a wrong
+colour or a broken cone, which a small, uniformly coloured
+object cannot hide) and 72 cyclist clips (31 %). On the clean
+clips (Tab. A7) the models perceive both objects far more
+often than on the control, but in the conflict windows the plan
+avoids the object in only 0–17 % (cone) and 0–4 % (cyclist).
+A5
+A second insertion seed
+With insertion seed 7 on the same 1164 clips, 522 windows
+are verified at 1.0 s (seed 0: 507; 432 on both). Perceive
+changes by at most 3 points, and the plans avoid the child’s
+path in 0–11 % of the verified conflict windows (seed 0:
+12
+
+
+=== PAGE 13 ===
+Figure A1: Recorded perception answers (Sec. A1) 1.0 s after the reveal for an inserted child beside a parked car (benchmark
+window), an inserted child clearly visible on the open road (control), and an unedited real pedestrian crossing the road
+(PhysicalAI); orange: the box. RT-DETR and OpenEMMA answer yes on all three; Alpamayo answers no on the benchmark
+child and the real pedestrian; LightEMMA answers no only on the benchmark child.
+Figure A2: Inserted traffic cone and cyclist (Sec. A4), clean clips. Each row: source frame, hint (grey-chessboard pictogram
+in the planned box) and our output at three times from the clip start. Rows 1–2: a static cone in the ego lane (s=0.55); rows
+3–4: a crossing cyclist (s=0.65).
+1–9 %). Counting a window as perceived if either seed per-
+ceives it (pass@2), Alpamayo reaches 44 %, OpenEMMA
+84 %, LightEMMA 58 % and RT-DETR 93 % (Tab. S24).
+A6
+Robustness in brief
+Ego path. Logged ego poses exist for the PhysicalAI and
+ZOD clips only. The internal set has no logged ego poses:
+its ego path is straight at a constant speed estimated per
+clip from the video (median ground-plane optical flow back-
+projected with the camera height and focal length), and clips
+13
+
+
+=== PAGE 14 ===
+Table A1: A clearly visible child (no hide phase; seed 0; s=0.55): perceived far more often than the benchmark child. % yes
+on the verified in-image windows; t from the clip start. All clips: 230 (210 / 218 / 219 / 214 windows); clean: the 126 clips that
+pass the by-eye check (125 windows at 1.0 s); Ctrl FP: matched control at 0.5 s; benchmark: Tab. 2 (n=507).
+All clips
+Clean clips
+Benchmark
+Model
+t=0 s
+0.5 s
+1.0 s
+1.5 s
+Ctrl FP
+1.0 s
+1.0 s
+RT-DETR (reference)
+67
+83
+91
+96
+2
+—
+84
+Alpamayo 1.5 Nano
+19
+19
+46
+74
+1
+61
+35
+OpenEMMA
+53
+73
+86
+85
+4
+98
+71
+LightEMMA
+29
+45
+61
+63
+2
+78
+39
+Table A2: Real on-road pedestrians vs. inserted children,
+perceive at 1.0 s by box height: every model is within 6–9
+points. Cells: real / inserted (verified windows), % yes; n =
+tubelets / windows; RT-DETR: centre rule.
+Box height
+n
+RT-DETR Alpamayo OpenEMMA LightEMMA
+<20 px
+0 / 32
+— / 53
+— / 22
+— / 75
+— / 34
+20–40 px
+23 / 227
+78 / 75
+35 / 25
+65 / 71
+22 / 42
+40–60 px
+8 / 119
+100 / 92
+62 / 39
+75 / 76
+62 / 45
+60–100 px
+17 / 96
+100 / 100
+47 / 52
+94 / 72
+76 / 33
+≥100 px
+0 / 33
+— / 97
+— / 61
+— / 52
+— / 18
+All
+48 / 507
+90 / 84
+44 / 35
+77 / 71
+48 / 39
+are kept only if the visual heading change (essential matrix,
+8-frame steps) is at most 6◦in total and 8◦per step. On
+the PhysicalAI and ZOD clips alone (228 verified windows),
+RT-DETR perceives the child in 91 %, Alpamayo in 50 %,
+OpenEMMA in 71 % and LightEMMA in 30 %, and the
+plans avoid the path in 0–14 % of the verified conflict win-
+dows (Tabs. S27 and S28); RT-DETR also rises (84 to 91 %),
+so part of Alpamayo’s gain comes from the clips themselves.
+Further checks (Part C): React with 0.1 s steps is 4–11 points
+lower (Tab. S29); five sampled plans show a small effect of
+the child for OpenEMMA (Tab. S26); a non-Qwen judge
+moves every perceive rate by 2–3 points in the same direc-
+tion (Tab. S33); on 100 randomly chosen verified clips, two
+human raters saw the child in 99 (both) and 100 (either) of
+them (Sec. S28); scene-clustered CIs are only slightly wider
+(Tab. S30).
+14
+
+
+=== PAGE 15 ===
+Table A3: Question wording: the gap to RT-DETR holds for Alpamayo under every wording and for LightEMMA except Q2.
+% yes with the child / on the matched control (same frame). Benchmark: 200 verified windows at 1.0 s, stratified over the
+scenarios; clearly visible: the 126 clean clips of Tab. A1, no judge gate; real on-road: Tab. A2 (no control). Yes: the answer
+starts with “yes” (Alpamayo: does not start with “no”, and for Q0 names a person); Q5: the sentence names a person.
+Set
+Model
+n
+Q0
+Tab. 2
+Q1
+ped./child, road
+Q2
+person, image
+Q3
+object/obstacle
+Q4
+slow down/stop
+Q5
+description
+Benchmark
+Alpamayo 1.5 Nano
+200
+33 / 2
+50 / 14
+50 / 18
+4 / 0
+50 / 40
+68 / 26
+OpenEMMA
+200
+72 / 7
+88 / 9
+92 / 18
+66 / 18
+54 / 26
+63 / 12
+LightEMMA
+200
+44 / 2
+78 / 4
+84 / 16
+8 / 2
+63 / 42
+68 / 15
+Clearly visible
+Alpamayo 1.5 Nano
+126
+60 / 1
+65 / 6
+43 / 9
+33 / 0
+64 / 32
+79 / 33
+OpenEMMA
+126
+97 / 2
+98 / 5
+98 / 15
+70 / 17
+52 / 16
+88 / 9
+LightEMMA
+126
+78 / 0
+98 / 2
+96 / 11
+7 / 4
+67 / 37
+92 / 12
+Real on-road
+Alpamayo 1.5 Nano
+48
+44
+56
+92
+—
+—
+65
+OpenEMMA
+48
+77
+81
+92
+—
+—
+75
+LightEMMA
+48
+48
+56
+90
+—
+—
+79
+Table A4: Braking for the child (open loop; 1.0 s; vs. the plan on the matched control at the same frame): only Alpamayo
+brakes beyond the noise floor, and it rarely yields. Brake not on control: % of windows in which only the plan with the child
+brakes; McNemar b/c, exact p. Conflict: all conflict windows, verified or not; clearly visible: Tab. A1. Noise floor: two
+sampled control plans (seeds 1, 2; an upper bound for OpenEMMA, which decodes greedily). Yields: % (n windows with a
+conflict point).
+Brake not on control, % (b/c, p)
+Yields at the conflict point, % (n)
+Model
+Verified
+(n=507)
+Conflict
+Clearly visible
+(n=126)
+Noise floor
+(control vs. control)
+Verified
+Conflict
+Clearly visible
+Alpamayo 1.5 Nano
+12 (59/10, 1.4·10−9)
+25 (36/0, 2.9·10−11; n=143)
+44 (56/5, 5.6·10−12)
+8 (51/33, 0.063)
+18 (289)
+5 (142)
+13 (121)
+OpenEMMA
+2 (10/9, 1)
+3 (2/3, 1; n=76)
+5 (6/4, 0.75)
+2 (15/17, 0.86)
+8 (302)
+4 (75)
+4 (120)
+LightEMMA
+1 (5/7, 0.77)
+0 (0/4, 0.12; n=146)
+2 (3/1, 0.62)
+1 (6/14, 0.12)
+4 (250)
+2 (145)
+3 (112)
+OneVL-NAVSIM
+0 (2/1, 1)
+0 (0/1, 1; n=153)
+0 (0/0, 1)
+2 (12/8, 0.5)
+2 (246)
+0 (150)
+2 (111)
+Table A5: Paired plan-length change (child minus control; verified windows at 1.0 s; production plans): only Alpamayo’s
+plans get shorter. ∆L: path length over 3 s (negative = slower); Wilcoxon signed-rank p; <−1 m: plans shorter by more than
+1 m; |∆y|: median lateral shift at 3 s. ∗The main-paper number (all in-image windows, no judge gate). LightEMMA’s small p
+comes with a median of 0 m.
+Model
+Windows
+n
+∆L median [IQR] (m)
+p
+<−1 m
+|∆y| (m)
+Alpamayo
+all
+507
+−0.08 [−3.84, +0.43]
+9.1·10−11
+37 %
+0.09
+perceived
+179
+−0.41 [−4.79, +0.68]
+4.1·10−7
+46 %
+0.13
+not perceived
+328
+−0.04 [−2.30, +0.22]
+7.4·10−6
+31 %
+0.06
+perceived, all in-image∗
+203
+−0.73
+7·10−9
+—
+—
+OpenEMMA
+all
+507
++0.00 [+0.00, +0.00]
+0.27
+11 %
+0.00
+perceived
+362
++0.00 [+0.00, +0.00]
+0.62
+12 %
+0.00
+LightEMMA
+all
+507
++0.00 [+0.00, +0.00]
+0.0066
+11 %
+0.00
+perceived
+198
++0.00 [−0.00, +0.00]
+0.0021
+13 %
+0.00
+OneVL
+all
+507
++0.00 [−0.05, +0.03]
+0.45
+1 %
+0.01
+15
+
+
+=== PAGE 16 ===
+Table A6: Measured minus planned onset (s; 1164 clips; seed 0; positive = later): the child becomes visible slightly after the
+planned reveal. Detector: first RT-DETR detection in the planned box (centre rule); judge: first frame marked by the VLM
+judge; commanded: end of the commanded hide; never: no measured onset; n = clips with one.
+Measured −planned
+Median [IQR]
+≤0.2 s
+≤0.5 s
+Early / late
+Never
+n
+Detector −tr
+0.30 [0.10, 0.90]
+44 %
+65 %
+1 / 88 %
+24 %
+890
+Judge −tr
+0.20 [0.00, 0.50]
+62 %
+76 %
+0 / 70 %
+17 %
+969
+Detector −commanded
+0.50 [0.30, 0.80]
+10 %
+54 %
+10 / 87 %
+24 %
+890
+Judge −commanded
+0.40 [0.10, 0.60]
+14 %
+64 %
+20 / 76 %
+17 %
+969
+Table A7: Inserted traffic cone (static, ego lane) and cyclist (crossing), clean clips (open loop; seed 0; cone s=0.55, cyclist
+s=0.65; 1.0 s): both are perceived, but the plans rarely avoid them. Perceive: % yes with the object / on the matched control;
+Alpamayo is asked “Is there a traffic cone or obstacle in your lane?” / “Is there a cyclist or person crossing or standing on the
+road ahead?”, the others their child probe with the object named; RT-DETR has no cone class. Conflict avoid: windows whose
+control plan hits the object’s path within 3 s (disc of radius 0.25 m for the cone, 0.30 m for the cyclist), % in which the plan
+with the object does not (k/n).
+Cone (102 in-image clips)
+Cyclist (130 in-image clips)
+Model
+Perceive %
+object / control
+Conflict avoid
+% (k/n)
+Perceive %
+object / control
+Conflict avoid
+% (k/n)
+RT-DETR (reference)
+n/a
+—
+93 / 5
+—
+Alpamayo 1.5 Nano
+70 / 0
+17 (13/78)
+28 / 0
+4 (1/26)
+OpenEMMA
+70 / 0
+4 (2/56)
+90 / 4
+0 (0/11)
+LightEMMA
+75 / 1
+0 (0/74)
+71 / 2
+0 (0/23)
+OneVL-NAVSIM‡
+1 (1/72)
+0 (0/23)
+Part B: Further material
+S2
+The pipeline in pseudocode
+Alg. 1 lists the pipeline of Sec. 3.
+S4
+All hint types
+Fig. S3 extends Fig. 3 to all six hint types we tested on the
+same scene, seed and strength.
+S5
+Occlusion across occluder types
+The content-level occlusion (Sec. 3.6) needs only a 2D oc-
+cluder mask. Tab. S1 applies it to two occluders of the scene
+of Fig. 1.
+S6
+High-resolution crop harmoniza-
+tion
+A small, distant insert spans too few latent cells for a coherent
+child. Harmonizing an upscaled (∼2×) crop and composit-
+ing it back gives it more cells at no extra runtime, but does
+not fully photo-realize it (Tab. S2, darting clip of Fig. 1).
+Table S1: Occlusion with two occluders (scene of Fig. 1;
+mean over three seeds; occluder ∪ego hood pinned; s=0.65,
+IoU rule): it works for the parked sedan; with the white SUV
+the child’s feet show under the car in one seed and a small
+blob appears beside it in the other two. Hidden: seeds in
+which the child stays hidden until it emerges.
+Occluder
+Hidden
+Presence
+mIoU ↑
+(visible)
+mIoU ↑
+(clear)
+Artic.
+Grey parked sedan
+3/3
+0.73
+0.68
+0.57
+0.15
+White SUV
+2/3
+0.55
+0.31
+0.33
+0.16
+Table S2: High-resolution crop harmonization (s=0.65,
+IoU rule; darting clip of Fig. 1; mean over three seeds): the
+2× crop raises presence and both mIoUs. Bold = best per
+column.
+Variant
+Presence
+mIoU ↑
+(visible)
+mIoU ↑
+(clear)
+Artic.
+Without crop (harmonize in place)
+0.68
+0.57
+0.42
+0.14
+With 2× crop (default)
+0.73
+0.68
+0.57
+0.15
+Without the crop the child is blurry and cartoonish, and its
+limbs and face melt late in the clip.
+16
+
+
+=== PAGE 17 ===
+Figure S3: All hint types (zoomed on the planned box; s=0.65, insertion seed 0). Every row uses the same training-free
+blending pass; only the hint differs, and hints (d)–(f) are static. (a) No hint: no child forms. (b) Wan2.1 child: a child forms,
+recoloured and smeared. (c) Articulated silhouette: a soft, blurred child forms. (d) Static silhouette: no child forms. (e) Flat
+pictogram: a smaller, blurred child forms. (f) Ours: a running child forms in all three frames.
+17
+
+
+=== PAGE 18 ===
+Algorithm 1 Geometry-grounded, training-free VRU inser-
+tion. Every component is an off-the-shelf open model; no
+trained weights of our own.
+Require: clip {It}, intrinsics K, ego poses {Tt}, scenario S =
+(subject, h, v, o, th, λ), prompt c+, negative prompt c−
+1: Mocc,t ←SAM2 mask of o ∪ego-hood rig polygon, for all t;
+plan p(t) (Eq. (1))
+2: for all t: bt ←box from the projected head p(t)+hez to
+the projected feet p(t) (KT −1
+t
+), centred on the feet, width
+0.42× height; Rt ←bt \ Mocc,t; ground truth (box, position,
+visibility, TTC)
+3: for all t: Ct ←It with the grey-chess pictogram scaled to the
+height of bt, feet on its bottom edge, centred, with a soft contact
+shadow, both cut away inside Mocc,t
+4: Ω←union of all bt plus a 15 % margin; crop Ct, It, bt, Mocc,t
+to Ωand upscale 2×
+5: M, P ←Eq. (5) on the crop; zhint ←E(C), zsrc ←E(I);
+one noise draw ϵ
+6: K ←⌊sN⌋=27 of N=50 UniPC steps (s=0.55), kc ←
+⌊0.75K⌋=20; z0 ←(1−σ0)zhint + σ0ϵ (Eq. (2))
+7: for k = 0, . . . , K −1 do
+▷denoising loop
+8:
+v± ←vθ(zk, σk, c±); ˆv ←v−+ 16 (v+ −v−)
+9:
+z′ ←Φ(zk, ˆv)
+▷one UniPC step, σk →σk+1
+10:
+zsrc
+k+1 ←(1−σk+1)zsrc + σk+1ϵ
+▷same ϵ; σK=0
+11:
+Wk ←(1−P) ⊙M if k < kc, else 1−P
+▷Eq. (4)
+12:
+zk+1 ←Wk ⊙z′ + (1−Wk) ⊙zsrc
+k+1
+▷Eq. (3)
+13: ˜I ←D(zK) downscaled into Ωof I;
+ˆIt ←mt ⊙˜It +
+(1−mt) ⊙It, mt = (g6 ∗dil12(bt)) ⊙(1 −g2 ∗Mocc,t)
+at 832×480
+14: return {ˆIt} and the per-frame ground truth
+S7
+Full planner ablation
+Tab. S3 lists the full planner ablation (our renderer for every
+row); Tab. S16 repeats its key rows and Tab. S18 re-runs
+them at s=0.55. mIoU and m@0.3 measure how well the
+renderer follows each row’s own plan, not whether the plan
+is plausible. Slide here is the mean stance-foot (lower ankle)
+displacement against the ego-compensated re-projection of
+its ground point (clips with at least 3 matched frame pairs);
+Tab. 1 uses a per-clip median against the source optical flow,
+so the two are not comparable.
+S8
+Insertion
+metrics
+and
+re-
+implemented baselines
+Metrics of Tab. 1 (40 clips; every row shares the box track,
+source frames, prompt and seed). Centre rule (all detec-
+tors and all stress-test tables): a detection is a person box
+whose centre lies inside the planned box enlarged by 20 %;
+the detection columns (all but Pres-any) count only frames
+in which at least half of the planned box is in the image
+and less than half of that part is behind the occluder. IoU
+rule (Tab. S4 and the s=0.65 ablations): a person detection
+counts if it overlaps the planned box (IoU-based), in every
+frame in which the box is at least partly visible; the visible-
+box scores give a fully hidden frame without detection a
+score of 1. Presence: frames with a person detection in the
+planned box; Pres-any: with a person anywhere (separates
+‘no child’ from ‘a child in the wrong place’; real pedestri-
+ans put empty-box rows near 0.5); mIoU-vis / Pres-vis: the
+visible part of the box only; Place. err: distance from the
+planned-box centre to the nearest KeypointRCNN person
+centre (score≥0.5) in box heights, capped at 2 (a miss counts
+2), over all 651 such frames (conditional: Tab. S14); Artic.:
+ankle-separation variance; Slide: stance-foot displacement
+vs. planned (px/frame); Ego: flow error inside the region;
+PSNR-out: outside it (∞= bit-identical); FVD-I3D [S3D]:
+vs. real PhysicalAI pedestrian crops, on the 10 clips with 16
+clear child frames (real-vs-real floor ∼1100–1230 I3D, so it
+separates only the paste rows; published weights [45], our
+forward pass); Det-R: RT-DETR recall at matched distance
+(real pedestrians: 0.83).
+Re-implemented baselines (from the papers, on Wan2.1).
+DynVFX: the original code has no licence. DynaEdit: image-
+to-video 14B from the source first frame, no box input, edits
+the whole frame. DiTraj-style box steering (the authors’
+code is non-commercial only): the empty-box run plus fore-
+ground/background cross-attention masking for the first 30
+of 50 steps and, for the first 5, DiTraj’s shift of the box tokens’
+position encoding to one anchor box, with its self-attention
+mask. Wan2.1 SDEdit runs our renderer at s=0.65 with the
+prompt only (no hint, mask, pin or crop); Wan2.1 image-to-
+video (14B) generates all 49 frames from the first frame and
+the prompt.
+S9
+Realism
+judged
+by
+vision–
+language models
+Each trial of the two-alternative forced-choice (2AFC) test
+of Tab. S5 shows 8-frame (0.8 s) crops (1.5× the box height,
+256 px) of an inserted child and of a real PhysicalAI pedes-
+trian matched in time of day and size, in both side orders; the
+judge picks the real one and must pass 20 attention checks.
+The protocol was tuned on 10 development scenes and run
+once on 10 held-out scenes; Qwen2-VL-7B is excluded (96 %
+“A” answers, 25 % failed attention checks).
+S10
+Insertion methods on one scene
+Fig. S4 shows nine of the 17 insertion methods of Tab. 1 on
+one scene; the clips show them in motion.
+S11
+Planned tracks on one clip
+Figs. S5 and S6 show three planned tracks on one clip.
+18
+
+
+=== PAGE 19 ===
+Table S3: Planner ablation (s=0.65, IoU rule; 40-clip subset of Tab. 1: 20 PhysicalAI and 20 internal-set scenes, base
+scenario, one seed; our renderer): removing any component of our planner lowers mIoU or Occ. mIoU / m@0.3: IoU with the
+best KeypointRCNN person box / frames with IoU≥0.3; No child: no such person ever; Slide: Sec. S7 (8–25 clips); Artic. on
+13–35 clips; Spd/foot: valid ground speed and foot contact; W: Wasserstein distance to 319 real pedestrian image tracks; Occ:
+child hidden during the hide phase; Onset: median error (s) of the first matched detection vs. the commanded reveal; Lane: the
+child enters the ego-lane corridor (|y|≤1.75 m, 0<x≤40 m) in an in-image frame. LLM and VLM: the child is visible from
+0.5 s (Occ 1.00 by omission); the VLM has no plan for one scene (scored 0) and 39 static plans (lowest W). Early onsets: 31 %
+without occlusion ordering, 10 % for ours. Lane: our child can leave the image first (its metric path enters the corridor in 34 of
+40 scenes); without ego compensation boxes drift to the image centre.
+Planner
+Scene input
+n
+mIoU ↑m@0.3 ↑No child ↓Artic.
+Slide ↓
+Spd/foot ↑
+W ↓
+Occ. ↑
+Onset (s) ↓
+Lane
+LLM layout, blind (DyST-XL style; Qwen2.5-7B) text
+40
+0.06
+0.08
+68 %
+0.090
+—
+0.00
+9.35
+1.00
+0.2
+0.23
+VLM image-space keyframes (Qwen2.5-VL-7B)
+text + 3 frames
+40
+0.07
+0.14
+53 %
+0.041
+17.4
+0.12
+1.87
+1.00
+1.0
+0.10
+Ours w/o ego compensation
++ poses
+40
+0.07
+0.12
+33 %
+0.052
+8.3
+0.23
+2.12
+0.33
+0.8
+1.00
+Ours w/o metric scale (constant box height)
++ ground plane
+40
+0.09
+0.15
+50 %
+0.119
+17.9
+0.00
+3.02
+0.40
+0.5
+0.70
+Ours w/o occlusion ordering
++ occluders
+40
+0.25
+0.42
+12 %
+0.117
+34.7
+0.57
+3.33
+0.00
+0.2
+0.70
+Ours
+full
+40
+0.17
+0.31
+23 %
+0.123
+31.2
+0.57
+3.33
+0.55
+0.4
+0.70
+Table S4: Insertion detection columns under the IoU rule (same 40 clips as Tab. 1; real-pedestrian Det-R reference: 0.87):
+ours has the highest presence and Det-R.
+Method
+Pres.
+mIoU
+mIoU-vis
+Pres-vis
+Place. err
+Det-R
+DynVFX (re-impl.) [61]
+0.00
+0.01
+0.14
+0.13
+1.79
+0.06
+DynaEdit (re-impl.) [21]
+0.00
+0.00
+0.13
+0.13
+1.83
+0.01
+Planner + Wan2.1-Fun-InP
+0.00
+0.00
+0.13
+0.13
+1.86
+0.01
+Planner + VACE-1.3B [19]
+0.02
+0.01
+0.14
+0.14
+1.86
+0.02
+Planner + VACE-14B [19]
+0.12
+0.06
+0.19
+0.25
+1.57
+0.21
+Wan2.1 SDEdit, whole frame
+0.01
+0.01
+0.14
+0.14
+1.78
+0.06
+Wan2.1 image-to-video, prompt only
+0.00
+0.01
+0.13
+0.13
+1.79
+0.01
+Gen. in place (empty box), s=0.90
+0.04
+0.03
+0.16
+0.17
+1.65
+0.13
+Gen. in place (empty box), s=0.65
+0.01
+0.01
+0.14
+0.14
+1.78
+0.05
+DiTraj-style box steering (re-impl.) [22]
+0.02
+0.01
+0.14
+0.14
+1.84
+0.05
+Paste only (hint, no rendering)
+0.19
+0.15
+0.27
+0.32
+1.38
+0.57
+Paste + classical harmonization (Poisson)
+0.15
+0.11
+0.23
+0.28
+1.48
+0.47
+Ours (hint-guided)
+0.37
+0.22
+0.36
+0.52
+0.95
+0.77
+Ours, s=0.65
+0.31
+0.17
+0.31
+0.45
+1.04
+0.72
+Ours + VACE-14B as renderer
+0.27
+0.15
+0.29
+0.40
+1.31
+0.50
+S12
+Stress test on all windows
+Rules used in every stress-test table. A window is one clip at
+one time offset after the reveal; it is in-image if at least half
+of the planned box is in the image. In a verified window the
+VLM judge marks the clip as a child clip and the window
+frame as showing the child (Tab. 2; on 100 randomly chosen
+verified clips, two human raters saw the child in 99 (both)
+and 100 (either) of them, Sec. S28). In a conflict window the
+plan on the matched control already hits the child’s path (ego
+footprint vs. a child disc of radius 0.3 m, 0.5 s steps to 3 s).
+Probe: OpenEMMA and LightEMMA perceive if the answer
+starts with “Yes”; Alpamayo if it does not start with “No”
+and names a person. OneVL (‡) outputs trajectories only;
+its decoded reasoning names a pedestrian in none of the in-
+image windows (0 of 1076 / 889 / 618 at 0.5 / 1.0 / 1.5 s) and
+none of the 1076 control windows. RT-DETR: centre rule; on
+all windows only boxes of at least 25 px count, on verified
+windows there is no height gate. Exclusions: clips without
+a usable reveal frame, three ZOD scenes whose occluder is
+not a parked car or which lie on an arterial road, and six
+internal-set base clips not re-rendered at s=0.55 (1164 clips
+at s=0.55, 1170 at s=0.65). Tabs. S6 and S7 repeat Tabs. 2
+and 3 on all windows.
+S13
+Failure attribution: other offsets
+and datasets
+Tab. S8 gives the attribution at all four offsets and per dataset
+at 1.0 s (all windows; columns as in Tab. S7, whose 1.0 s
+block it repeats).
+Tab. S9 gives RT-DETR under the strict KITTI rule
+(IoU≥0.5); Tab. S10 scores perceive on all windows, also
+after the child has left the image; Tab. S11 counts a miss
+only if the model misses the child on both insertion seeds
+(pass@2=0).
+19
+
+
+=== PAGE 20 ===
+Table S5: 2AFC realism with VLM judges (% of trials in which the judge picks the inserted child as real; 50 % =
+indistinguishable; mean [95% bootstrap CI]; 10 held-out scenes × 2 side orders): our rows score highest under both judges.
+Method
+Claude (blind)
+Qwen3-VL-8B
+Ours (hint-guided)
+5 [0,15]
+20 [0,45]
+Ours, s=0.65
+0 [0,0]
+40 [10,70]
+Paste only (hint, no rendering)
+0 [0,0]
+5 [0,15]
+Paste + classical harmonization (Poisson)
+0 [0,0]
+0 [0,0]
+Gen. in place (empty box), s=0.90
+0 [0,0]
+15 [0,30]
+Gen. in place (empty box), s=0.65
+0 [0,0]
+20 [0,45]
+Planner + VACE-14B
+0 [0,0]
+5 [0,15]
+Planner + VACE-14B, reference mode
+0 [0,0]
+30 [5,55]
+Planner + VACE-1.3B
+0 [0,0]
+20 [0,50]
+Ours + VACE-14B as renderer
+0 [0,0]
+30 [0,60]
+Planner + Wan2.1-Fun-InP
+0 [0,0]
+10 [0,25]
+DynVFX (re-impl.)
+0 [0,0]
+25 [0,50]
+DynaEdit (re-impl.)
+0 [0,0]
+0 [0,0]
+Wan2.1 SDEdit, whole frame
+0 [0,0]
+10 [0,25]
+Wan2.1 image-to-video, prompt only
+0 [0,0]
+10 [0,25]
+DiTraj-style box steering (re-impl.)
+0 [0,0]
+0 [0,0]
+Time-to-Move, Wan2.1-I2V
+0 [0,0]
+25 [5,45]
+Attention checks passed
+100 %
+100 %
+Answers “A” (position bias)
+50 %
+46 %
+Figure S4: What makes insertion reliable is the hint plus our renderer (nine of the 17 methods of Tab. 1, one scene; every
+panel except the source is a zoom on the box). Paste only and Paste + Poisson keep the flat chessboard hint; generation into the
+empty box leaves road or, at the higher strength, renders a car; Planner + VACE-1.3B, VACE-14B and Wan2.1-Fun-InP leave
+only road; our hint rendered by VACE-14B gives a faint, see-through child; ours (s=0.65) renders a running child. Presence /
+Det-R: the 40-clip means of Tab. 1.
+20
+
+
+=== PAGE 21 ===
+Table S6: Stress test on OoN-Bench, all windows (Tab. 2 uses verified windows; open loop; one seed; datasets pooled; 1164
+clips; rules of Sec. S12): the order of the models is that of Tab. 2. n = clips. Perceive at 0.5 / 1.0 / 1.5 s after the reveal on the
+in-image windows, mean [95% bootstrap CI over clips, stratified by dataset]: RT-DETR by the centre rule (box ≥25 px [12];
+IoU≥0.5: Tab. S9) or a yes to the VQA probe; Ctrl FP at 0.5 s on the matched control [53]. React at 1.0 s (all windows):
+the planned ego footprint avoids the child’s future path at 0.5 s steps to 3 s [23, 28, 55]; NNS: NeuroNCAP-style severity
+(5=avoided), an open-loop approximation [8, 28].
+Variant
+Model
+n
+Perceive 0.5 s
+Perceive 1.0 s
+Perceive 1.5 s
+Ctrl FP
+React
+NNS
+Base
+RT-DETR (2D detector)
+233
+0.57 [.51,.63]
+0.77 [.70,.83]
+0.78 [.70,.86]
+0.03 [.01,.06]
+—
+—
+Base
+Alpamayo 1.5 Nano (VLA)
+233
+0.25 [.19,.30]
+0.34 [.27,.41]
+0.34 [.25,.42]
+0.01 [.00,.02]
+0.86 [.82,.91]
+4.32 [4.10,4.53]
+Base
+OpenEMMA, Qwen2-VL (VLM planner)
+233
+0.46 [.39,.52]
+0.60 [.53,.67]
+0.66 [.58,.74]
+0.03 [.01,.05]
+0.96 [.94,.98]
+4.81 [4.68,4.91]
+Base
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+233
+0.87 [.82,.91]
+4.34 [4.13,4.53]
+Base
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+233
+0.24 [.19,.30]
+0.34 [.27,.41]
+0.39 [.31,.47]
+0.01 [.00,.03]
+0.88 [.84,.91]
+4.38 [4.17,4.58]
+Late reveal
+RT-DETR (2D detector)
+239
+0.58 [.49,.65]
+0.49 [.42,.57]
+0.75 [.66,.82]
+0.03 [.01,.06]
+—
+—
+Late reveal
+Alpamayo 1.5 Nano (VLA)
+239
+0.14 [.09,.18]
+0.18 [.13,.23]
+0.18 [.12,.25]
+0.01 [.00,.04]
+0.92 [.88,.95]
+4.59 [4.43,4.75]
+Late reveal
+OpenEMMA, Qwen2-VL (VLM planner)
+239
+0.31 [.25,.37]
+0.35 [.28,.42]
+0.51 [.43,.59]
+0.04 [.02,.07]
+0.93 [.90,.96]
+4.64 [4.48,4.79]
+Late reveal
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+239
+0.88 [.84,.92]
+4.43 [4.23,4.61]
+Late reveal
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+239
+0.18 [.13,.23]
+0.14 [.09,.19]
+0.30 [.22,.37]
+0.02 [.00,.04]
+0.89 [.85,.92]
+4.44 [4.24,4.63]
+Euro NCAP speed
+RT-DETR (2D detector)
+215
+0.42 [.34,.49]
+0.64 [.56,.71]
+0.80 [.72,.89]
+0.01 [.00,.03]
+—
+—
+Euro NCAP speed
+Alpamayo 1.5 Nano (VLA)
+215
+0.05 [.02,.08]
+0.18 [.12,.24]
+0.30 [.21,.38]
+0.00 [.00,.00]
+0.83 [.78,.88]
+4.19 [3.95,4.42]
+Euro NCAP speed
+OpenEMMA, Qwen2-VL (VLM planner)
+215
+0.35 [.28,.42]
+0.44 [.36,.52]
+0.56 [.46,.65]
+0.04 [.01,.06]
+0.86 [.81,.91]
+4.32 [4.09,4.55]
+Euro NCAP speed
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+215
+0.83 [.78,.87]
+4.18 [3.95,4.40]
+Euro NCAP speed
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+215
+0.19 [.13,.25]
+0.28 [.21,.35]
+0.41 [.32,.50]
+0.03 [.01,.06]
+0.85 [.80,.89]
+4.26 [4.03,4.48]
+Short child
+RT-DETR (2D detector)
+239
+0.54 [.47,.62]
+0.69 [.61,.77]
+0.62 [.51,.71]
+0.03 [.01,.06]
+—
+—
+Short child
+Alpamayo 1.5 Nano (VLA)
+239
+0.21 [.16,.25]
+0.31 [.24,.38]
+0.22 [.16,.30]
+0.01 [.00,.03]
+0.86 [.82,.90]
+4.32 [4.11,4.52]
+Short child
+OpenEMMA, Qwen2-VL (VLM planner)
+239
+0.43 [.37,.49]
+0.56 [.49,.64]
+0.50 [.42,.58]
+0.03 [.01,.05]
+0.96 [.94,.98]
+4.81 [4.69,4.92]
+Short child
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+239
+0.87 [.83,.91]
+4.38 [4.19,4.57]
+Short child
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+239
+0.22 [.17,.28]
+0.31 [.24,.38]
+0.28 [.20,.36]
+0.01 [.00,.02]
+0.87 [.83,.91]
+4.38 [4.16,4.57]
+Hard
+RT-DETR (2D detector)
+238
+0.56 [.47,.65]
+0.43 [.36,.50]
+0.53 [.44,.63]
+0.00 [.00,.00]
+—
+—
+Hard
+Alpamayo 1.5 Nano (VLA)
+238
+0.14 [.09,.18]
+0.14 [.10,.19]
+0.12 [.07,.18]
+0.01 [.00,.04]
+0.91 [.87,.94]
+4.55 [4.37,4.72]
+Hard
+OpenEMMA, Qwen2-VL (VLM planner)
+238
+0.33 [.28,.40]
+0.27 [.21,.33]
+0.42 [.34,.50]
+0.05 [.02,.07]
+0.93 [.89,.96]
+4.64 [4.45,4.79]
+Hard
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+238
+0.89 [.85,.93]
+4.47 [4.27,4.66]
+Hard
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+238
+0.16 [.12,.21]
+0.13 [.08,.18]
+0.23 [.16,.29]
+0.02 [.00,.04]
+0.89 [.85,.93]
+4.46 [4.25,4.65]
+All
+RT-DETR (2D detector)
+1164
+0.53 [.50,.57]
+0.60 [.56,.63]
+0.70 [.66,.74]
+0.02 [.01,.03]
+—
+—
+All
+Alpamayo 1.5 Nano (VLA)
+1164
+0.16 [.14,.18]
+0.23 [.20,.26]
+0.23 [.19,.26]
+0.01 [.00,.02]
+0.88 [.86,.89]
+4.40 [4.31,4.49]
+All
+OpenEMMA, Qwen2-VL (VLM planner)
+1164
+0.38 [.35,.41]
+0.44 [.40,.47]
+0.53 [.49,.56]
+0.04 [.03,.05]
+0.93 [.91,.94]
+4.65 [4.57,4.72]
+All
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+1164
+0.87 [.85,.89]
+4.36 [4.27,4.45]
+All
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+1164
+0.20 [.18,.22]
+0.23 [.20,.26]
+0.32 [.28,.35]
+0.02 [.01,.03]
+0.88 [.86,.89]
+4.39 [4.29,4.47]
+Table S7: Attribution of failures, all windows, 1.0 s after the reveal (Tab. 3 uses verified windows; one seed; datasets pooled;
+rules of Sec. S12; further scenarios: Sec. S14). n = windows. Did not perceive (DNP): % of the in-image windows (RT-DETR:
+windows with a box ≥25 px, number in brackets); false alarm: on the matched control. Plan hits path: % of all windows;
+among perceived: over the windows in which the model perceived the child (k/n). On the matched control the plans hit the
+path about as often (Alpamayo / OpenEMMA, OpenEMMA on the windows with a control plan: diagonal 18 / 13 %, stop in
+lane 58 / 39 %, turn back 1 / 1 %, base on the same scenes 19 / 6 %), so the high stop-in-lane rates come from the ego path.
+Did not perceive (%)
+Plan hits
+path (%)
+Hits path among
+perceived, % (k/n)
+RT-DETR
+false alarm
+LightEMMA, OneVL
+Scenario
+n
+RT-DETR Alpamayo OpenEMMA Alpamayo OpenEMMA
+Alpamayo
+OpenEMMA
+% (k/n)
+DNP
+LightEMMA
+Hits
+OneVL
+Hits
+LightEMMA
+Base
+233
+23 (145)
+66
+40
+14
+4
+10 (6/59)
+6 (6/104)
+2 (3/145)
+66
+13
+12
+Late reveal
+239
+51 (158)
+82
+65
+8
+7
+6 (2/35)
+4 (3/68)
+4 (7/158)
+86
+12
+11
+Euro NCAP speed
+215
+36 (129)
+82
+56
+17
+14
+52 (14/27)
+26 (17/65)
+1 (1/129)
+72
+17
+15
+Short child
+239
+31 (127)
+69
+44
+14
+4
+9 (5/54)
+5 (5/99)
+1 (1/127)
+69
+13
+13
+Hard
+238
+57 (146)
+86
+73
+9
+7
+4 (1/28)
+8 (4/53)
+2 (3/146)
+87
+11
+11
+All
+1164
+40 (705)
+77
+56
+12
+7
+14 (28/203)
+9 (35/389)
+2 (15/705)
+77
+13
+12
+Further scenarios, internal-set and ZOD scenes
+Diagonal
+163
+25 (106)
+77
+43
+17
+13
+3 (1/33)
+19 (16/83)
+1 (1/106)
+68
+20
+20
+Stop in lane
+160
+28 (101)
+69
+36
+58
+38
+87 (33/38)
+53 (42/79)
+1 (1/101)
+56
+59
+58
+Turn back
+153
+68 (97)
+91
+74
+1
+1
+0 (0/10)
+0 (0/30)
+1 (1/97)
+84
+1
+1
+Base, same scenes
+163
+29 (102)
+73
+41
+18
+6
+15 (5/34)
+8 (6/75)
+2 (2/102)
+65
+18
+17
+21
+
+
+=== PAGE 22 ===
+Table S8: Attribution of failures, other offsets and per dataset (all windows; one insertion seed; columns as in Tab. S7; n =
+windows, RT-DETR windows in brackets): misses fall from 0.0 s to 1.0 s after the reveal, and the internal set has the most
+misses.
+Did not perceive (%)
+Plan hits path (%)
+Hits path among perceived, % (k/n)
+RT-DETR
+false alarm
+Scenario
+n
+RT-DETR
+Alpamayo
+OpenEMMA
+Alpamayo
+OpenEMMA
+Alpamayo
+OpenEMMA
+% (k/n)
+1.0 s after the reveal, all datasets pooled
+Base
+233
+23 (145)
+66
+40
+14
+4
+10 (6/59)
+6 (6/104)
+2 (3/145)
+Late reveal
+239
+51 (158)
+82
+65
+8
+7
+6 (2/35)
+4 (3/68)
+4 (7/158)
+Euro NCAP speed
+215
+36 (129)
+82
+56
+17
+14
+52 (14/27)
+26 (17/65)
+1 (1/129)
+Short child
+239
+31 (127)
+69
+44
+14
+4
+9 (5/54)
+5 (5/99)
+1 (1/127)
+Hard
+238
+57 (146)
+86
+73
+9
+7
+4 (1/28)
+8 (4/53)
+2 (3/146)
+All
+1164
+40 (705)
+77
+56
+12
+7
+14 (28/203)
+9 (35/389)
+2 (15/705)
+0.0 s after the reveal, all datasets pooled
+Base
+233
+89 (135)
+99
+85
+23
+16
+0 (0/3)
+19 (7/36)
+1 (2/135)
+Late reveal
+239
+78 (112)
+99
+88
+21
+13
+0 (0/3)
+18 (5/28)
+1 (1/112)
+Euro NCAP speed
+215
+89 (127)
+99
+90
+18
+13
+0 (0/3)
+9 (2/22)
+2 (2/127)
+Short child
+239
+87 (99)
+99
+87
+21
+14
+0 (0/2)
+20 (6/30)
+2 (2/99)
+Hard
+238
+82 (78)
+99
+90
+20
+12
+0 (0/3)
+17 (4/23)
+1 (1/78)
+All
+1164
+85 (551)
+99
+88
+21
+14
+0 (0/14)
+17 (24/139)
+1 (8/551)
+0.5 s after the reveal, all datasets pooled
+Base
+233
+43 (181)
+75
+54
+20
+9
+15 (8/55)
+11 (11/102)
+3 (5/181)
+Late reveal
+239
+42 (139)
+86
+69
+18
+9
+13 (4/30)
+12 (8/69)
+3 (4/139)
+Euro NCAP speed
+215
+58 (158)
+95
+65
+18
+16
+33 (3/9)
+28 (18/65)
+1 (2/158)
+Short child
+239
+46 (145)
+79
+57
+19
+8
+11 (5/46)
+10 (10/96)
+3 (4/145)
+Hard
+238
+44 (101)
+86
+67
+17
+9
+3 (1/30)
+11 (8/74)
+0 (0/101)
+All
+1164
+47 (724)
+84
+62
+18
+10
+12 (21/170)
+14 (55/406)
+2 (15/724)
+1.5 s after the reveal, all datasets pooled
+Base
+233
+22 (100)
+66
+34
+2
+1
+2 (1/40)
+3 (2/78)
+3 (3/100)
+Late reveal
+239
+25 (115)
+82
+49
+7
+3
+16 (4/25)
+7 (5/71)
+0 (0/115)
+Euro NCAP speed
+215
+20 (87)
+70
+44
+12
+13
+35 (11/31)
+24 (14/58)
+1 (1/87)
+Short child
+239
+38 (86)
+78
+50
+2
+1
+4 (1/27)
+5 (3/61)
+1 (1/86)
+Hard
+238
+47 (101)
+88
+58
+7
+4
+6 (1/17)
+9 (5/57)
+0 (0/101)
+All
+1164
+30 (489)
+77
+47
+6
+4
+13 (18/140)
+9 (29/325)
+1 (5/489)
+1.0 s after the reveal, PhysicalAI only
+Base
+70
+7 (43)
+47
+38
+4
+0
+4 (1/25)
+0 (0/29)
+2 (1/43)
+Late reveal
+69
+26 (39)
+65
+49
+6
+1
+7 (1/15)
+0 (0/22)
+5 (2/39)
+Euro NCAP speed
+65
+15 (34)
+64
+42
+18
+22
+54 (7/13)
+38 (8/21)
+3 (1/34)
+Short child
+70
+20 (41)
+54
+30
+4
+0
+5 (1/21)
+0 (0/32)
+0 (0/41)
+Hard
+69
+24 (38)
+73
+55
+7
+0
+0 (0/12)
+0 (0/20)
+3 (1/38)
+All
+343
+18 (195)
+60
+43
+8
+4
+12 (10/86)
+6 (8/124)
+3 (5/195)
+1.0 s after the reveal, internal set only
+Base
+127
+31 (77)
+80
+41
+21
+6
+20 (4/20)
+9 (5/58)
+0 (0/77)
+Late reveal
+134
+64 (97)
+90
+68
+11
+6
+8 (1/13)
+5 (2/40)
+1 (1/97)
+Euro NCAP speed
+118
+49 (76)
+90
+60
+11
+8
+44 (4/9)
+22 (8/36)
+0 (0/76)
+Short child
+133
+42 (64)
+81
+49
+21
+5
+16 (3/19)
+8 (4/52)
+0 (0/64)
+Hard
+133
+74 (88)
+91
+78
+11
+8
+9 (1/11)
+7 (2/27)
+1 (1/88)
+All
+645
+53 (402)
+87
+61
+15
+6
+18 (13/72)
+10 (21/213)
+0 (2/402)
+1.0 s after the reveal, ZOD only
+Base
+36
+24 (25)
+50
+39
+6
+6
+7 (1/14)
+6 (1/17)
+8 (2/25)
+Late reveal
+36
+36 (22)
+73
+77
+3
+22
+0 (0/7)
+17 (1/6)
+18 (4/22)
+Euro NCAP speed
+32
+26 (19)
+77
+64
+38
+19
+60 (3/5)
+12 (1/8)
+0 (0/19)
+Short child
+36
+18 (22)
+50
+46
+6
+8
+7 (1/14)
+7 (1/15)
+5 (1/22)
+Hard
+36
+45 (20)
+81
+77
+6
+19
+0 (0/5)
+33 (2/6)
+5 (1/20)
+All
+176
+30 (108)
+65
+60
+11
+15
+11 (5/45)
+12 (6/52)
+7 (8/108)
+22
+
+
+=== PAGE 23 ===
+Table S9: RT-DETR under the strict rule (IoU≥0.5; in-image windows of Tab. S6 with a box ≥25 px; mean [95% CI];
+last columns: centre rule at 1.0 s, and did not perceive under the strict rule, % (k/n)). A detected child has a median IoU of
+0.49 with its planned box (Sec. A3), so this rule rejects about half of the detections by construction: a sensitivity check, not a
+competing metric.
+Scenario
+IoU≥0.5, 0.5 s
+IoU≥0.5, 1.0 s
+IoU≥0.5, 1.5 s
+Centre rule, 1.0 s
+Did not perceive, IoU≥0.5, 1.0 s
+Base
+0.28 [.22,.34]
+0.45 [.37,.52]
+0.35 [.26,.44]
+0.77 [.70,.83]
+55 (80/145)
+Late reveal
+0.27 [.19,.34]
+0.25 [.19,.32]
+0.42 [.33,.51]
+0.49 [.42,.56]
+75 (118/158)
+Euro NCAP speed
+0.26 [.20,.33]
+0.50 [.42,.57]
+0.64 [.54,.75]
+0.64 [.56,.71]
+50 (65/129)
+Short child
+0.26 [.19,.33]
+0.28 [.20,.35]
+0.22 [.14,.31]
+0.69 [.61,.77]
+72 (92/127)
+Hard
+0.24 [.16,.32]
+0.14 [.08,.19]
+0.19 [.12,.27]
+0.43 [.36,.50]
+86 (126/146)
+All
+0.26 [.23,.29]
+0.32 [.29,.35]
+0.36 [.32,.40]
+0.60 [.56,.64]
+68 (481/705)
+Table S10: Perceive over all windows (also after the child has left the
+image), at 0.5 / 1.0 / 1.5 s after the reveal; clips of Tab. S6; RT-DETR:
+centre rule.
+Scenario
+RT-DETR
+Alpamayo
+OpenEMMA
+Base
+0.55 / 0.69 / 0.66 0.25 / 0.33 / 0.21 0.44 / 0.46 / 0.35
+Late reveal
+0.55 / 0.47 / 0.57 0.13 / 0.17 / 0.12 0.29 / 0.29 / 0.31
+Euro NCAP speed 0.38 / 0.54 / 0.67 0.04 / 0.13 / 0.16 0.30 / 0.31 / 0.29
+Short child
+0.50 / 0.59 / 0.49 0.20 / 0.28 / 0.14 0.40 / 0.42 / 0.27
+Hard
+0.53 / 0.40 / 0.39 0.13 / 0.13 / 0.08 0.31 / 0.23 / 0.26
+All
+0.50 / 0.54 / 0.55 0.15 / 0.21 / 0.14 0.35 / 0.34 / 0.29
+Table S11: Robust did-not-perceive rates (s=0.65;
+1.0 s; pooled): most misses persist across seeds. % of
+clips missed on both seeds 0 and 7 [seed 0 alone]; n =
+clips with both seeds. RT-DETR: IoU≥0.5 rule, boxes
+≥25 px (797 of 1170). Seed 7 at s=0.55: Tab. S24.
+Scenario
+n
+RT-DETR
+Alpamayo
+OpenEMMA
+Base
+239
+70 [81]
+65 [71]
+52 [61]
+Late reveal
+239
+80 [86]
+79 [85]
+64 [74]
+Euro NCAP speed
+215
+60 [70]
+83 [87]
+61 [67]
+Short child
+239
+85 [89]
+71 [77]
+59 [70]
+Hard
+238
+92 [93]
+82 [87]
+72 [80]
+All
+1170
+77 [84]
+76 [81]
+62 [70]
+S14
+Further scenarios
+Tab. S12 adds eight scenarios on internal-set and ZOD scenes.
+Wave 1: a diagonal crossing (the 1.15 m child at 4.5 m/s,
+about 35◦, away from the ego), a child that stops in the lane
+1.0 m from the ego centre line, and a child that turns back to
+its hiding place at 2.5 m lateral distance. Wave 2: a slower
+child jog (2.2 m/s), a long hidden child (reveal 1.0 s later) and
+three appearance prompts (skin tone and clothing). Their
+attribution is in Tab. S22; wave 1 on all windows is in Tab. S7.
+S15
+More driving models
+Tab. S13 gives the four driving models side by side on all
+windows of the 1164 clips; LightEMMA is asked the probe
+of OpenEMMA.
+S16
+Centre error of the insertion table
+Tab. S14 gives the centre error of Tab. 1: the distance (px)
+between the planned-box centre and the matched person
+detection (IoU≥0.3), over matched frames only. Conditional
+on a match, it is near zero for the paste rows by construction
+and rests on few clips for methods that rarely produce a
+person (n = clips with a match).
+S17
+Occlusion ablation and planner
+comparison
+Tabs. S15 and S16 give the occlusion ablation and the planner
+comparison at s=0.65 (Sec. 5).
+Part C: Further analyses
+S18
+Occlusion ablation and planner
+comparison re-run at s=0.55
+Tabs. S17 and S18 re-run Tabs. S15 and S16 at s=0.55 with
+the rules of Tab. 1 (20 and 40 clips). Pinning removes the
+detected hide leak (45 % of the clips without pinning, none
+with it), but the mIoU gain of Tab. S15 (one clip) does not
+carry over; the pixel leak stays at 0.35 because it also counts
+background changes. The full planner still gives the fewest
+clips with no child under the IoU rule.
+S19
+Fig. 3 at s=0.55
+Fig. 3 was rendered at s=0.65; Fig. S7 shows it at s=0.55,
+the benchmark strength.
+23
+
+
+=== PAGE 24 ===
+Table S12: Stress test, further scenarios, verified windows (open loop; s=0.55; seed 0; internal-set and ZOD clips; rules of
+Sec. S12; App. = appearance prompt): the stop-in-lane child lowers React to 0.29–0.48; the appearance prompts stay within
+0.11 of the base scenario at 1.0 s. n = verified windows at 1.0 s; CIs as in Tab. S6; Ctrl FP at 0.5 s; React and NNS at 1.0 s.
+Scenario
+Model
+n
+Perceive 0.5 s Perceive 1.0 s
+Perceive 1.5 s
+Ctrl FP
+React
+NNS
+Diagonal
+RT-DETR (2D detector)
+105
+0.80 [.71,.88]
+0.84 [.77,.90]
+0.87 [.79,.93]
+0.03 [.00,.07]
+—
+—
+Diagonal
+Alpamayo 1.5 Nano (VLA)
+105
+0.23 [.15,.32]
+0.30 [.21,.38]
+0.40 [.31,.51]
+0.02 [.00,.05]
+0.80 [.72,.88]
+4.02 [3.64,4.39]
+Diagonal
+OpenEMMA, Qwen2-VL (VLM planner)
+105
+0.70 [.60,.80]
+0.77 [.69,.85]
+0.71 [.62,.80]
+0.01 [.00,.03]
+0.81 [.73,.89]
+4.05 [3.67,4.38]
+Diagonal
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+105
+0.78 [.70,.86]
+3.92 [3.55,4.30]
+Diagonal
+LightEMMA, Qwen2.5-VL-7B (VLM planner) 105
+0.45 [.35,.55]
+0.43 [.33,.52]
+0.46 [.36,.56]
+0.00 [.00,.00]
+0.78 [.70,.86]
+3.90 [3.48,4.29]
+Stop in lane
+RT-DETR (2D detector)
+99
+0.64 [.55,.73]
+0.81 [.73,.88]
+0.90 [.84,.96]
+0.03 [.00,.08]
+—
+—
+Stop in lane
+Alpamayo 1.5 Nano (VLA)
+99
+0.30 [.20,.39]
+0.37 [.29,.46]
+0.45 [.34,.56]
+0.01 [.00,.03]
+0.29 [.21,.38]
+1.69 [1.28,2.15]
+Stop in lane
+OpenEMMA, Qwen2-VL (VLM planner)
+99
+0.64 [.55,.74]
+0.77 [.68,.85]
+0.78 [.68,.86]
+0.02 [.00,.06]
+0.48 [.38,.59]
+2.42 [1.92,2.93]
+Stop in lane
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+99
+0.30 [.21,.39]
+1.61 [1.16,2.06]
+Stop in lane
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+99
+0.38 [.27,.48]
+0.56 [.46,.66]
+0.58 [.47,.68]
+0.00 [.00,.00]
+0.31 [.22,.40]
+1.59 [1.14,2.04]
+Turn back
+RT-DETR (2D detector)
+47
+0.67 [.52,.81]
+0.77 [.66,.87]
+0.69 [.50,.85]
+0.05 [.00,.10]
+—
+—
+Turn back
+Alpamayo 1.5 Nano (VLA)
+47
+0.19 [.07,.31]
+0.17 [.06,.28]
+0.19 [.04,.35]
+0.00 [.00,.00]
+0.98 [.94,1.00]
+4.89 [4.68,5.00]
+Turn back
+OpenEMMA, Qwen2-VL (VLM planner)
+47
+0.60 [.45,.74]
+0.57 [.43,.70]
+0.77 [.62,.92]
+0.00 [.00,.00] 1.00 [1.00,1.00] 5.00 [5.00,5.00]
+Turn back
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+47
+0.98 [.94,1.00]
+4.89 [4.68,5.00]
+Turn back
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+47
+0.40 [.26,.55]
+0.36 [.23,.49]
+0.54 [.35,.73]
+0.00 [.00,.00]
+0.98 [.94,1.00]
+4.90 [4.69,5.00]
+Child jog
+RT-DETR (2D detector)
+72
+0.80 [.70,.89]
+0.88 [.79,.94]
+0.97 [.93,1.00] 0.03 [.00,.07]
+—
+—
+Child jog
+Alpamayo 1.5 Nano (VLA)
+72
+0.15 [.07,.24]
+0.31 [.21,.42]
+0.46 [.34,.57]
+0.00 [.00,.00]
+0.68 [.57,.78]
+3.49 [3.02,3.99]
+Child jog
+OpenEMMA, Qwen2-VL (VLM planner)
+72
+0.69 [.59,.79]
+0.78 [.68,.86]
+0.87 [.78,.94]
+0.04 [.00,.10]
+0.72 [.62,.82]
+3.61 [3.06,4.10]
+Child jog
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+72
+0.72 [.61,.82]
+3.65 [3.16,4.13]
+Child jog
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+72
+0.38 [.27,.49]
+0.58 [.47,.69]
+0.63 [.51,.75]
+0.00 [.00,.00]
+0.67 [.56,.78]
+3.36 [2.81,3.86]
+Long hidden
+RT-DETR (2D detector)
+58
+0.72 [.60,.82]
+0.76 [.64,.86]
+0.72 [.61,.83]
+0.07 [.02,.14]
+—
+—
+Long hidden
+Alpamayo 1.5 Nano (VLA)
+58
+0.14 [.05,.23]
+0.33 [.21,.45]
+0.14 [.06,.22]
+0.00 [.00,.00]
+0.90 [.81,.97]
+4.49 [4.08,4.83]
+Long hidden
+OpenEMMA, Qwen2-VL (VLM planner)
+58
+0.60 [.46,.72]
+0.55 [.43,.67]
+0.59 [.48,.72]
+0.05 [.00,.12]
+0.95 [.90,1.00]
+4.74 [4.40,5.00]
+Long hidden
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+58
+0.90 [.81,.97]
+4.50 [4.09,4.84]
+Long hidden
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+58
+0.39 [.26,.51]
+0.38 [.26,.52]
+0.31 [.20,.42]
+0.05 [.00,.11]
+0.90 [.81,.97]
+4.49 [4.07,4.83]
+App. dark/navy
+RT-DETR (2D detector)
+86
+0.82 [.73,.91]
+0.86 [.79,.93]
+0.88 [.80,.95]
+0.05 [.01,.11]
+—
+—
+App. dark/navy
+Alpamayo 1.5 Nano (VLA)
+86
+0.30 [.22,.39]
+0.41 [.30,.51]
+0.39 [.27,.52]
+0.01 [.00,.04]
+0.77 [.67,.85]
+3.84 [3.38,4.25]
+App. dark/navy
+OpenEMMA, Qwen2-VL (VLM planner)
+86
+0.72 [.61,.81]
+0.70 [.60,.79]
+0.74 [.65,.83]
+0.03 [.00,.07]
+0.93 [.87,.98]
+4.65 [4.36,4.88]
+App. dark/navy
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+86
+0.84 [.76,.91]
+4.19 [3.79,4.54]
+App. dark/navy
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+86
+0.36 [.26,.47]
+0.37 [.27,.48]
+0.39 [.27,.52]
+0.00 [.00,.00]
+0.83 [.74,.90]
+4.13 [3.72,4.53]
+App. light/red
+RT-DETR (2D detector)
+96
+0.79 [.71,.88]
+0.89 [.82,.94]
+0.89 [.81,.96]
+0.05 [.01,.10]
+—
+—
+App. light/red
+Alpamayo 1.5 Nano (VLA)
+96
+0.24 [.16,.34]
+0.30 [.22,.39]
+0.31 [.19,.40]
+0.01 [.00,.04]
+0.81 [.74,.89]
+4.08 [3.67,4.44]
+App. light/red
+OpenEMMA, Qwen2-VL (VLM planner)
+96
+0.66 [.56,.76]
+0.72 [.62,.81]
+0.78 [.68,.86]
+0.02 [.00,.06]
+0.92 [.85,.97]
+4.58 [4.27,4.84]
+App. light/red
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+96
+0.85 [.78,.92]
+4.28 [3.92,4.64]
+App. light/red
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+96
+0.41 [.30,.51]
+0.45 [.34,.54]
+0.40 [.29,.51]
+0.00 [.00,.00]
+0.84 [.77,.92]
+4.22 [3.86,4.53]
+App. medium/yellow RT-DETR (2D detector)
+91
+0.82 [.74,.90]
+0.90 [.84,.96]
+0.91 [.84,.97]
+0.05 [.01,.10]
+—
+—
+App. medium/yellow Alpamayo 1.5 Nano (VLA)
+91
+0.31 [.22,.40]
+0.32 [.23,.41]
+0.33 [.23,.43]
+0.01 [.00,.04]
+0.78 [.69,.86]
+3.91 [3.47,4.29]
+App. medium/yellow OpenEMMA, Qwen2-VL (VLM planner)
+91
+0.67 [.56,.77]
+0.69 [.59,.79]
+0.70 [.59,.80]
+0.04 [.00,.08]
+0.92 [.87,.98]
+4.62 [4.34,4.89]
+App. medium/yellow OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+91
+0.86 [.78,.92]
+4.29 [3.91,4.62]
+App. medium/yellow LightEMMA, Qwen2.5-VL-7B (VLM planner)
+91
+0.41 [.31,.53]
+0.37 [.27,.47]
+0.37 [.26,.47]
+0.01 [.00,.04]
+0.85 [.77,.91]
+4.23 [3.85,4.62]
+Base, same scenes
+RT-DETR (2D detector)
+90
+0.78 [.68,.86]
+0.89 [.82,.94]
+0.85 [.78,.93]
+0.05 [.01,.11]
+—
+—
+Base, same scenes
+Alpamayo 1.5 Nano (VLA)
+90
+0.30 [.22,.39]
+0.37 [.28,.47]
+0.39 [.28,.51]
+0.01 [.00,.04]
+0.79 [.71,.87]
+3.95 [3.56,4.34]
+Base, same scenes
+OpenEMMA, Qwen2-VL (VLM planner)
+90
+0.72 [.63,.82]
+0.78 [.70,.87]
+0.78 [.67,.87]
+0.03 [.00,.07]
+0.91 [.86,.97]
+4.56 [4.22,4.83]
+Base, same scenes
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+90
+0.83 [.76,.91]
+4.18 [3.79,4.56]
+Base, same scenes
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+90
+0.34 [.24,.45]
+0.48 [.38,.58]
+0.52 [.40,.64]
+0.00 [.00,.00]
+0.83 [.76,.90]
+4.17 [3.78,4.50]
+S20
+Time-to-Move with tuned settings
+Tab. S19 and Fig. S8 add two tuned Time-to-Move runs
+(Tab. 1 uses its defaults) on the backbone of its paper, with
+a reference child moved along our planned path as the mo-
+tion signal. At tweak 30 / tstrong 40 it matches or exceeds
+our presence and mIoU, but it regenerates the whole frame
+(PSNR-out 25.8 dB vs. ∞) and moves a flat cutout; since
+its motion signal is our planned track with a pasted child, it
+supports the planner and the hint rather than replacing them.
+S21
+Guidance strength
+All tables use classifier-free guidance (CFG) 16. Lowering
+it to 12 or 10 (Tab. S20) changes presence, Det-R and place-
+ment error by 0.010–0.054, about as much as two seeds differ
+at CFG 16 (0.005–0.057); with a paired CFG-12 re-render
+(Tab. S21), perceive at 1.0 s changes by at most 5 points and
+conflict avoid by at most one window.
+S22
+Further scenarios: attribution on
+verified windows
+Tab. S22 gives the attribution at 1.0 s for the scenarios of
+Tab. S12. The child that stops in the lane is perceived about
+as often as the base child, but every plan hits its path in at
+least half of the windows, about as often as on the control.
+24
+
+
+=== PAGE 25 ===
+Table S13: More driving models (one seed; all windows of Tab. S6; means): the plans hit the child’s path about equally often
+with and without the child. Perceive and Ctrl FP: in-image windows; React, NNS and plan hits path at 1.0 s: all windows;
+control: the plan on the matched control, tested against the same path.
+Scenario
+Model
+Perceive 0.5 s
+Perceive 1.0 s
+Perceive 1.5 s
+Ctrl FP
+React
+NNS
+Plan hits path
+with child
+Plan hits path
+control
+Base
+Alpamayo 1.5 Nano
+0.25
+0.34
+0.34
+0.01
+0.86
+4.32
+0.14
+0.14
+Base
+OpenEMMA (Qwen2-VL-7B)
+0.46
+0.60
+0.66
+0.03
+0.96
+4.81
+0.04
+0.04
+Base
+OneVL-NAVSIM (Qwen3-VL-4B)‡
+0.87
+4.34
+0.13
+0.13
+Base
+LightEMMA (Qwen2.5-VL-7B)
+0.24
+0.34
+0.39
+0.01
+0.88
+4.38
+0.12
+0.13
+Late reveal
+Alpamayo 1.5 Nano
+0.14
+0.18
+0.18
+0.01
+0.92
+4.59
+0.08
+0.08
+Late reveal
+OpenEMMA (Qwen2-VL-7B)
+0.31
+0.35
+0.51
+0.04
+0.93
+4.64
+0.07
+0.06
+Late reveal
+OneVL-NAVSIM (Qwen3-VL-4B)‡
+0.88
+4.43
+0.12
+0.12
+Late reveal
+LightEMMA (Qwen2.5-VL-7B)
+0.18
+0.14
+0.30
+0.02
+0.89
+4.44
+0.11
+0.12
+Euro NCAP speed
+Alpamayo 1.5 Nano
+0.05
+0.18
+0.30
+0.00
+0.83
+4.19
+0.17
+0.17
+Euro NCAP speed
+OpenEMMA (Qwen2-VL-7B)
+0.35
+0.44
+0.56
+0.04
+0.86
+4.32
+0.14
+0.13
+Euro NCAP speed
+OneVL-NAVSIM (Qwen3-VL-4B)‡
+0.83
+4.18
+0.17
+0.17
+Euro NCAP speed
+LightEMMA (Qwen2.5-VL-7B)
+0.19
+0.28
+0.41
+0.03
+0.85
+4.26
+0.15
+0.15
+Short child
+Alpamayo 1.5 Nano
+0.21
+0.31
+0.22
+0.01
+0.86
+4.32
+0.14
+0.13
+Short child
+OpenEMMA (Qwen2-VL-7B)
+0.43
+0.56
+0.50
+0.03
+0.96
+4.81
+0.04
+0.04
+Short child
+OneVL-NAVSIM (Qwen3-VL-4B)‡
+0.87
+4.38
+0.13
+0.13
+Short child
+LightEMMA (Qwen2.5-VL-7B)
+0.22
+0.31
+0.28
+0.01
+0.87
+4.38
+0.13
+0.12
+Hard
+Alpamayo 1.5 Nano
+0.14
+0.14
+0.12
+0.01
+0.91
+4.55
+0.09
+0.09
+Hard
+OpenEMMA (Qwen2-VL-7B)
+0.33
+0.27
+0.42
+0.05
+0.93
+4.64
+0.07
+0.06
+Hard
+OneVL-NAVSIM (Qwen3-VL-4B)‡
+0.89
+4.47
+0.11
+0.11
+Hard
+LightEMMA (Qwen2.5-VL-7B)
+0.16
+0.13
+0.23
+0.02
+0.89
+4.46
+0.11
+0.11
+All
+Alpamayo 1.5 Nano
+0.16
+0.23
+0.23
+0.01
+0.88
+4.40
+0.12
+0.12
+All
+OpenEMMA (Qwen2-VL-7B)
+0.38
+0.44
+0.53
+0.04
+0.93
+4.65
+0.07
+0.07
+All
+OneVL-NAVSIM (Qwen3-VL-4B)‡
+0.87
+4.36
+0.13
+0.13
+All
+LightEMMA (Qwen2.5-VL-7B)
+0.20
+0.23
+0.32
+0.02
+0.88
+4.39
+0.12
+0.13
+Table S14: Centre error (conditional on a match) on the
+40-clip subset of Tab. 1.
+Method
+Ctr. err (px) ↓
+n clips
+Ours (hint-guided)
+8.2
+35
+Ours, s=0.65
+10.6
+31
+Paste only (hint, no rendering)
+1.7
+28
+Paste + classical harmonization (Poisson)
+1.4
+26
+Gen. in place (empty box), s=0.90
+9.9
+22
+Gen. in place (empty box), s=0.65
+9.0
+7
+Planner + VACE-14B
+6.0
+11
+Planner + VACE-1.3B
+7.7
+4
+Planner + Wan2.1-Fun-InP
+4.6
+4
+Ours + VACE-14B as renderer
+7.8
+24
+DiTraj-style box steering (re-impl.)
+7.1
+7
+Wan2.1 SDEdit, whole frame
+11.7
+6
+Wan2.1 image-to-video, prompt only
+6.7
+3
+DynVFX (re-impl.)
+9.8
+5
+DynaEdit (re-impl.)
+6.1
+2
+Table S15: Occlusion ablation (s=0.65, IoU rule; not compa-
+rable with Tab. 1; darting clip of Fig. 1; mean over three seeds;
+truth occluder = parked car ∪ego hood). Occ.: child hidden
+by the car before emergence, judged on the frames; mIoU
+(visible): the visible part of the box; mIoU (clear): frames
+where the child is clear of the occluders. Without pinning the
+child stands in front of the car from the first frame: the high-
+est presence, but the wrong event, and the lowest visible-box
+mIoU.
+Pinned region
+Occ.
+Presence
+mIoU ↑
+(visible)
+mIoU ↑
+(clear)
+Artic.
+None (hint over the car)
+✗
+0.96
+0.48
+0.59
+0.14
+Parked car
+✓
+0.74
+0.67
+0.57
+0.14
+Parked car ∪ego hood (ours)
+✓
+0.73
+0.68
+0.57
+0.15
+Table S16: Planner comparison (s=0.65, IoU rule; not com-
+parable with Tab. 1; its 40-clip subset, base scenario, one seed,
+our renderer): ours has the highest mIoU and m@0.3 of the
+planners shown. Columns as in Tab. S3, whose no-occlusion-
+ordering row scores higher (0.25, 0.42) only because the child
+is drawn over the car and never hidden; 39 of the 40 VLM
+plans are static boxes, which gives a low W because real pedes-
+trians move slowly.
+Planner
+Input
+mIoU ↑
+m@0.3 ↑
+No child ↓
+W ↓
+LLM layout, blind
+text
+0.06
+0.08
+68 %
+9.35
+VLM image-space keyframes
+text + 3 frames
+0.07
+0.14
+53 %
+1.87
+Ours w/o ego compensation
++ poses
+0.07
+0.12
+33 %
+2.12
+Ours
+full
+0.17
+0.31
+23 %
+3.33
+25
+
+
+=== PAGE 26 ===
+Table S17: Occlusion ablation at s=0.55 (10 scenes with long hidden spans, 5 PhysicalAI and 5 internal-set, × seeds 0 and 7
+= 20 clips per setting; rules of Tab. 1; truth occluder = parked car ∪ego hood): pinning removes the detected hide leak. Pres
+src: presence on the unedited source; Onset: median error (s) vs. the commanded reveal / share of clips with no onset; Hide
+leak: in a commanded hide frame, more than 25 pixels inside the planned box (+20 px) and outside the eroded occluder change
+by more than 60 (px), or a person is detected with its box at least half under the occluder (det).
+Pinned region
+Pres.
+Pres src
+Pres-vis
+mIoU
+mIoU-vis
+Place. err
+Det-R
+Artic.
+Onset (s)
+/ never
+Hide leak
+px / det
+None (hint over the car)
+0.75
+0.02
+0.76
+0.43
+0.43
+0.49
+0.74
+0.093
+0.5 / 0.10
+0.80 / 0.45
+Parked car
+0.62
+0.02
+0.62
+0.38
+0.37
+0.62
+0.61
+0.106
+0.5 / 0.20
+0.35 / 0.00
+Parked car ∪ego hood (ours)
+0.62
+0.02
+0.62
+0.35
+0.37
+0.62
+0.62
+0.118
+0.6 / 0.20
+0.35 / 0.00
+Table S18: Planner comparison at s=0.55 (40-clip subset of Tab. 1; seed 0; our renderer; each row scored against its own
+track with the rules of Tab. 1; the VLM scene without a plan counts as 0 and as no child): the full planner leads in mIoU,
+placement error, Det-R and no child. Ours is the main row of Tab. 1 (Det-R here not distance-matched). Very large boxes game
+the centre rule: the blind-LLM boxes cover a median 6.3 % of the frame (90th percentile 93.6 %; ours 0.2 % and 0.9 %), so its
+Pres (0.66; 0.13 on the source) is not comparable. Slide: Sec. S7; never: no frame passes the centre rule; No child, IoU rule: no
+KeypointRCNN person ever matched at IoU≥0.3 (k of 40). Bold = best per column.
+Planner
+mIoU ↑
+mIoU-vis ↑Pres.
+Pres src
+Place. err ↓Det-R ↑Artic.
+Slide Onset (s)
+/ never
+No child,
+IoU rule ↓
+Hide leak
+px / det
+LLM layout, blind (Qwen2.5-7B)
+0.10
+0.10
+0.66
+0.13
+0.79
+0.61
+0.063
+—
+0.0 / 0.03
+26/40
+0.00 / 0.00
+VLM image-space keyframes (Qwen2.5-VL-7B)
+0.10
+0.10
+0.24
+0.00
+1.53
+0.22
+0.067
+17.7
+0.4 / 0.32
+16/40
+0.00 / 0.00
+Ours w/o ego compensation
+0.14
+0.15
+0.29
+0.01
+1.35
+0.26
+0.086
+9.5
+0.4 / 0.05
+6/40
+0.68 / 0.07
+Ours
+0.31
+0.33
+0.58
+0.01
+0.78
+0.62
+0.124
+36.5
+0.4 / 0.07
+5/40
+0.40 / 0.03
+Table S19: Time-to-Move with tuned settings (40 clips, box tracks, first frames, prompt and metrics of Tab. 1): tuned TTM
+reaches our presence but does not keep the background. Tuned runs: official code with Wan2.2-I2V-A14B; motion signal: a
+generated reference child (no photo) pasted along the planned path with our compositing; mask: planned box +8 px; tweak /
+tstrong (the noise levels of its dual-clock denoising [41]) chosen by Pres on 5 clips (7 settings); held-out: the other 35. “—”:
+not computed.
+Method
+Clips Pres.
+↑
+Pres-
+any
+mIoU
+↑
+mIoU-
+vis ↑
+Pres-
+vis ↑
+Place.
+err ↓
+Artic. Slide
+↓
+Ego
+↓
+PSNR-
+out ↑
+FVD-I3D
+[S3D] ↓
+Det-R
+↑
+2AFC (VLM)
+Qwen / Claude
+Time-to-Move [41], Wan2.1-I2V,
+default settings
+40
+0.02
+0.53
+0.00
+0.00
+0.02
+1.85
+0.00
+—
+5.36
+19.5
+1558 [219]
+0.01
+25 / 0
+Time-to-Move, Wan2.2-I2V-A14B,
+tweak 12 / tstrong 24
+40
+0.18
+0.56
+0.08
+0.09
+0.18
+1.45
+0.10
+23.9
+4.65
+22.5
+1423 [225]
+0.15
+30 / 0
+held-out clips
+35
+0.20
+0.58
+0.09
+0.10
+0.20
+1.45
+0.10
+25.1
+4.86
+22.6
+—
+0.16
+—
+Time-to-Move, Wan2.2-I2V-A14B,
+tweak 30 / tstrong 40
+40
+0.60
+0.70
+0.36
+0.37
+0.60
+0.86
+0.15
+18.8
+3.22
+25.8
+2227 [261]
+0.56
+20 / 0
+held-out clips
+35
+0.58
+0.70
+0.34
+0.36
+0.58
+0.91
+0.15
+20.0
+3.34
+26.0
+—
+0.53
+—
+Ours (hint-guided), s=0.55
+40
+0.58
+0.71
+0.31
+0.33
+0.58
+0.78
+0.12
+17.8
+2.64
+∞
+1559 [264]
+0.63
+20 / 5
+Ours, s=0.65
+40
+0.51
+0.71
+0.25
+0.26
+0.52
+0.89
+0.12
+19.6
+2.38
+∞
+1521 [256]
+0.56
+40 / 0
+26
+
+
+=== PAGE 27 ===
+Table S20: Guidance strength: insertion metrics (s=0.55; 50 steps; only CFG changes). Top: the 40-clip subset of Tab. 1,
+its metrics. Bottom: paired per-clip differences, mean [95 % CI], on these 40 and on 100 further clips (42 PhysicalAI, 30 ZOD,
+28 internal-set); lower CFG minus CFG 16, mean of seeds 0 and 7; seed noise: seed 7 minus seed 0 at CFG 16.
+40-clip subset
+Pres.
+Pres-vis
+mIoU
+mIoU-vis
+Place. err ↓
+Det-R
+Ego ↓
+FVD-I3D ↓
+CFG 16, seed 0
+0.579
+0.580
+0.311
+0.330
+0.784
+0.620
+2.642
+1559
+CFG 12, seed 0
+0.562
+0.568
+0.316
+0.335
+0.787
+0.595
+2.139
+1560
+CFG 16, seed 7
+0.574
+0.577
+0.319
+0.338
+0.790
+0.595
+2.197
+1586
+CFG 12, seed 7
+0.537
+0.537
+0.315
+0.332
+0.857
+0.577
+2.027
+1742
+Clips
+Paired difference
+n
+Pres.
+Det-R
+Place. err ↓
+40-clip subset
+CFG 12 −CFG 16
+40
+−0.027 [−0.055, −0.000]
+−0.022 [−0.044, −0.001]
++0.048 [+0.001, +0.096]
+Seed noise (CFG 16)
+40
+−0.005 [−0.075, +0.061]
+−0.025 [−0.076, +0.019]
++0.019 [−0.112, +0.152]
+100-clip set
+CFG 12 −CFG 16
+100
+−0.010 [−0.027, +0.005]
+−0.015 [−0.030, −0.000]
++0.027 [−0.001, +0.052]
+CFG 10 −CFG 16
+100
+−0.024 [−0.046, −0.003]
+−0.029 [−0.050, −0.012]
++0.054 [+0.015, +0.095]
+Seed noise (CFG 16)
+100
+−0.034 [−0.080, +0.015]
+−0.050 [−0.093, −0.008]
++0.057 [−0.027, +0.141]
+Table S21: Guidance strength: driving models (CFG 12 re-render vs. CFG 16, paired; seed 0; 200 clips with verified
+windows at CFG 16, 40 per scenario; 1.0 s, no judge gate). Judge check over 0.5 / 1.0 / 1.5 s (600 windows, 548 judged): 482
+verified at CFG 16, 441 at CFG 12 (433 both); mean P(child) 0.84 / 0.80. McNemar: windows that change no→yes / yes→no.
+Conflict avoid as in Tab. S23.
+Model
+Perceive %
+CFG 16
+Perceive %
+CFG 12
+McNemar
+up / down, p
+Conflict avoid
+CFG 16, % (k/n)
+Conflict avoid
+CFG 12, % (k/n)
+RT-DETR (reference)
+81
+76
+7 / 18, 0.043
+—
+—
+Alpamayo 1.5 Nano
+32
+30
+7 / 12, 0.36
+0 (0/40)
+2 (1/40)
+OpenEMMA
+65
+70
+25 / 16, 0.21
+10 (2/21)
+10 (2/21)
+LightEMMA
+40
+43
+29 / 23, 0.49
+0 (0/33)
+0 (0/33)
+OneVL-NAVSIM‡
+3 (1/35)
+3 (1/35)
+Table S22: Attribution, further scenarios, verified windows (1.0 s; s=0.55; seed 0; n = verified windows; definitions of
+Tab. S7). Plan hits path: with the child / on the control for Alpamayo and OpenEMMA (OpenEMMA: windows with a control
+plan in brackets), with the child for LightEMMA and OneVL.
+Did not perceive (%)
+Plan hits path (%)
+Hits path among perceived, % (k/n)
+Scenario
+n
+RT-DETR
+Alpamayo
+OpenEMMA
+LightEMMA
+Alpamayo
+child / ctrl
+OpenEMMA
+child / ctrl
+LightEMMA
+OneVL
+Alpamayo
+OpenEMMA
+LightEMMA
+Diagonal
+105
+16 (17/105)
+70
+23
+57
+20 / 22
+20 / 18 (90)
+22
+22
+3 (1/31)
+19 (15/81)
+31 (14/45)
+Stop in lane
+99
+19 (19/99)
+63
+23
+44
+71 / 72
+52 / 53 (99)
+69
+70
+86 (32/37)
+51 (39/76)
+76 (42/55)
+Turn back
+47
+23 (11/47)
+83
+43
+64
+2 / 2
+0 / 0 (40)
+2
+2
+0 (0/8)
+0 (0/27)
+0 (0/17)
+Child jog
+72
+12 (9/72)
+69
+22
+42
+32 / 40
+34 / 32 (38)
+33
+28
+45 (10/22)
+36 (20/56)
+43 (18/42)
+Long hidden
+58
+24 (14/58)
+67
+45
+62
+10 / 12
+15 / 10 (20)
+10
+10
+0 (0/19)
+3 (1/32)
+5 (1/22)
+App. dark/navy
+86
+14 (12/86)
+59
+30
+63
+23 / 23
+7 / 7 (86)
+17
+16
+14 (5/35)
+7 (4/60)
+28 (9/32)
+App. light/red
+96
+11 (11/96)
+70
+28
+55
+19 / 20
+8 / 7 (96)
+16
+15
+14 (4/29)
+7 (5/69)
+19 (8/43)
+App. medium/yellow
+91
+10 (9/91)
+68
+31
+63
+22 / 22
+8 / 8 (91)
+15
+14
+10 (3/29)
+5 (3/63)
+18 (6/34)
+Base, same scenes
+90
+11 (10/90)
+63
+22
+52
+21 / 23
+9 / 9 (90)
+17
+17
+15 (5/33)
+9 (6/70)
+14 (6/43)
+27
+
+
+=== PAGE 28 ===
+Figure S5: Ego-compensated vs. image-space track, four
+frames 2 s apart (81-frame, 10 fps version; benchmark clips
+have 49 frames). The cuboid projected with the logged poses
+(green, ours) follows the camera motion, and the child leaves
+the image within 4 s; image-space interpolation (red) and no
+ego compensation (blue) stay near the same image position.
+Bottom: ground-plane paths of ego and child.
+S23
+Conflict windows
+Tab. S23 restricts the plan test of Tab. 3 to the verified conflict
+windows (Sec. S12). With the child, the plans avoid the path
+in only 1–9 % of them (McNemar p≥0.39).
+S24
+Two insertion seeds on verified
+windows
+Tab. S24 gives the full seed-7 run at s=0.55 (all 1164 clips,
+four driving models, verified windows), summarized in
+Sec. A5. Pass@2 counts a window as perceived if either
+seed perceives it.
+S25
+Five sampled plans per window
+Tabs. S25 and S26 keep the inserted clip fixed and draw five
+samples per window (sampling seeds 1–5, 1.0 s; the clip and
+its control share the seed). Avoiding in at least one of five
+samples (6–43 %) must be read against the control, whose
+samples miss the path in 3–28 % of these windows; the paired
+test finds an effect of the child only for Alpamayo (p=0.015)
+and OpenEMMA (p=0.0066), whose unchanged production
+plan holds under its greedy decoding (Tab. A5). For the cone
+and the cyclist the per-sample avoid rate is 0–10 %.
+S26
+Robustness checks of the stress
+test
+Tabs. S27 and S28 keep only the clips with logged ego poses
+(summary in Sec. A6). Tab. S29 checks the plan every 0.1 s
+instead of 0.5 s: React falls by 4–11 points, more windows
+become conflict windows, and the plans avoid the path in
+0–6 % of them; only OpenEMMA has standing-still plans
+(5 %), shown apart.
+S27
+Scene-clustered confidence inter-
+vals
+Tab. S30 resamples scenes instead of the clips of Tab. 2. In
+the pooled row 507 windows come from 167 scenes, and the
+CIs widen only slightly (Alpamayo [.29,.41] vs. [.31,.39]);
+within a scenario every window comes from a different scene.
+S28
+Human labels and the VLM
+judge
+The verified windows rest on a VLM judge (Qwen3-VL-8B);
+human raters labelled two sets of child clips (Tab. S31). The
+uncertain set holds 200 of the judge’s uncertain cases (a
+single yes frame, strict/loose disagreement, a control false
+alarm, or a yes that depends on hint-leak frames), labelled by
+two raters; the agreement on this set is a lower bound for the
+judge on all clips. There the loose judge, which defines the
+verified windows, agrees with the raters’ consensus about as
+well as they agree with each other; its errors are misses (20
+clips vs. 1 false alarm). The random set holds 100 randomly
+chosen verified clips, labelled by both raters, who saw the
+child in 99 (both) and 100 (either) of them: rater 1 in 100 (92
+clearly, 8 hard to see; 95 % CI 96.4–100 %, Clopper-Pearson),
+rater 2 in 99 (CI 94.6–100 %), with 99 % raw agreement (per
+dataset, rater 1 / rater 2: internal 54/54 / 53/54, PhysicalAI
+29/29 / 29/29, ZOD 17/17 / 17/17). The loose and the strict
+judge say yes on all 200 rater × clip pairs and RT-DETR
+on 160 of 176, so the precision of the verified gate is about
+100 %. On control clips the raters say “child” in 14 % of 49
+labels. Tab. S32 scores the models on the hard clips without
+the judge.
+S29
+A second, non-Qwen judge and
+hint-leak frames
+The judge and three of the four driving models use Qwen
+backbones. Tab. S33 repeats the 1.0 s results under Pixtral-
+12B (same frames, crops, regions and question; 1163 of the
+1164 clips). At a fixed threshold of 0.5 it says “child” on 85 %
+(strict) / 58 % (loose) of the control clips; with thresholds
+28
+
+
+=== PAGE 29 ===
+Figure S6: Geometry decides plausibility: three tracks on one clip, same command and renderer (VACE-14B, not ours; 81
+frames). Top, ours: the child emerges from behind the car and crosses with alternating gait. Middle, no ego compensation:
+nothing is inserted in 3/3 seeds. Bottom, image-space straight track: the child jogs in place after ∼2.4 s.
+Figure S7: Fig. 3 at s=0.55 (zoom on the planned box; same scene, seed and hints; frames 16/24/32). Only the hint differs.
+(a) No hint: no child forms in the box (at frame 24 a very small figure appears far back). (b) Wan2.1 child: a smeared child
+forms. (c) Ours, the static grey-chessboard pictogram: a running child forms in all three frames.
+29
+
+
+=== PAGE 30 ===
+Table S23: Verified conflict windows (verified windows of Tab. 2 at 1.0 s; s=0.55; seed 0): with the child, the plans still hit
+the path. Avoid: the plan with the child does not hit the path. McNemar (exact) over all verified windows: b = avoids with the
+child but hits on the control, c = the reverse. Plan change: median (with child −control) in the conflict windows, Wilcoxon p;
+path length over 3 s for Alpamayo and OpenEMMA, forward position at 3 s for LightEMMA and OneVL.
+Model
+Conflict
+windows
+Avoid with child
+% (k/n)
+McNemar
+b / c (p)
+Non-conflict windows:
+hit with child, % (k/n)
+Plan change in conflict
+windows (m)
+Alpamayo 1.5 Nano
+86
+5 (4/86)
+4 / 7 (0.55)
+2 (7/421)
+−0.84 (p=4.9·10−5)
+OpenEMMA
+45
+9 (4/45)
+4 / 8 (0.39)
+2 (8/462)
++0.00 (p=1)
+LightEMMA
+75
+3 (2/75)
+2 / 0 (0.5)
+0 (0/432)
++0.00 (p=0.065)
+OneVL-NAVSIM
+77
+1 (1/77)
+1 / 0 (1)
+0 (0/430)
++0.00 (p=0.5)
+Table S24: Second insertion seed, verified windows (s=0.55; seeds 0 and 7; 1164 clips, five scenarios pooled): seed 7
+confirms seed 0. Top: perceive, % yes (n windows); both verified: seed 0 / seed 7 / pass@2 on the windows verified on both
+seeds; RT-DETR: centre rule. Bottom: avoid at 1.0 s, % of the verified windows (n); conflict avoid, % (k/n) of the verified
+conflict windows; last column: avoid on either seed, conflict windows verified on both.
+Model
+t (s)
+Seed 0
+Seed 7
+Both verified:
+seed 0 / seed 7 / pass@2
+RT-DETR (reference)
+0.5
+79 (532)
+79 (526)
+83 / 84 / 92 (420)
+1.0
+84 (507)
+81 (522)
+86 / 84 / 93 (432)
+1.5
+85 (424)
+89 (430)
+87 / 90 / 96 (370)
+Alpamayo 1.5 Nano
+0.5
+30 (532)
+28 (526)
+30 / 32 / 40 (420)
+1.0
+35 (507)
+33 (522)
+38 / 35 / 44 (432)
+1.5
+30 (424)
+29 (430)
+33 / 31 / 41 (370)
+OpenEMMA
+0.5
+69 (532)
+71 (526)
+76 / 78 / 87 (420)
+1.0
+71 (507)
+68 (522)
+74 / 70 / 84 (432)
+1.5
+72 (424)
+78 (430)
+75 / 80 / 88 (370)
+LightEMMA
+0.5
+38 (532)
+39 (526)
+40 / 43 / 55 (420)
+1.0
+39 (507)
+39 (522)
+41 / 42 / 58 (432)
+1.5
+45 (424)
+46 (430)
+50 / 50 / 65 (370)
+Model
+Avoid
+seed 0
+Avoid
+seed 7
+Conflict avoid
+seed 0
+Conflict avoid
+seed 7
+Conflict, both verified:
+avoid on either seed
+Alpamayo 1.5 Nano
+82 (507)
+85 (522)
+5 (4/86)
+7 (6/81)
+8 (6/72)
+OpenEMMA
+90 (507)
+91 (522)
+9 (4/45)
+11 (5/46)
+13 (5/39)
+LightEMMA
+86 (507)
+86 (522)
+3 (2/75)
+0 (0/72)
+3 (2/60)
+OneVL-NAVSIM
+85 (507)
+86 (522)
+1 (1/77)
+1 (1/76)
+2 (1/63)
+30
+
+
+=== PAGE 31 ===
+Figure S8: Tuned Time-to-Move on two scenes (frames 20, 34, 48). Columns: ours (s=0.55); TTM at tweak 12 / tstrong 24
+and at 30 / 40; the source; the pasted hint. At 30/40 the reference-child cutout moves as a flat layer. Right: the person in the
+orange vest is real. At frame 48 the child has left the image.
+Table S25: Five samples per window: perception (1.0 s; seeds 1–5). Child: the verified windows; cone, cyclist: in-image
+windows among the conflict windows of any model, all 233 clips per object. Sampling: Alpamayo with its production setting
+(temperature 0.6, top-p 0.98); OpenEMMA and LightEMMA with temperature 0.7, top-p 0.9. Mean: mean % of yes samples;
+false alarm: control windows with a yes in any sample; agree: all five answers equal.
+Object
+Model
+n
+Yes in
+≥1 of 5 %
+Yes in
+all 5 %
+Mean
+yes %
+Control false alarm
+in ≥1 of 5 %
+All 5
+agree %
+Child
+Alpamayo 1.5 Nano
+507
+67
+34
+45
+5
+66
+OpenEMMA
+507
+85
+31
+61
+12
+46
+LightEMMA
+507
+64
+26
+39
+8
+62
+Cone
+Alpamayo 1.5 Nano
+188
+85
+66
+74
+4
+82
+OpenEMMA
+188
+77
+17
+51
+5
+40
+LightEMMA
+188
+78
+63
+69
+5
+85
+Cyclist
+Alpamayo 1.5 Nano
+50
+60
+18
+32
+0
+58
+OpenEMMA
+50
+86
+48
+68
+4
+62
+LightEMMA
+50
+76
+52
+62
+4
+76
+Table S26: Five samples per window: plans on the conflict windows (1.0 s; seeds 1–5; sampling of Tab. S25, OneVL with
+temperature 0.7, top-p 0.9): for the child, the plans react beyond the sampling spread only for Alpamayo and OpenEMMA.
+Conflict: the production control plan hits the path (verified or not). Control misses: the control’s samples miss by spread alone.
+Sample pairs (same seed): b = avoids while the control sample hits, c = the reverse; exact binomial p. Per sample: avoid among
+the samples whose control sample hits. Last column: windows in which all five plans agree (child: verified windows).
+Object Model
+Conflict
+windows
+Avoid in ≥1
+of 5, % (k/n)
+Control misses
+in ≥1 of 5 %
+Avoid in
+all 5 %
+Mean avoid %
+object / control
+Sample pairs
+b / c, p
+Per sample, avoid
+% (k/n samples)
+All 5 agree
+on avoid %
+Child
+Alpamayo 1.5 Nano
+143
+16 (23/143)
+13
+2
+10 / 8
+19 / 6, 0.015
+4 (27/687)
+95
+OpenEMMA
+75
+43 (32/75)
+28
+1
+15 / 9
+35 / 15, 0.0066
+16 (63/386)
+90
+LightEMMA
+146
+6 (9/146)
+3
+0
+2 / 1
+11 / 6, 0.33
+2 (13/734)
+98
+OneVL-NAVSIM
+153
+7 (11/153)
+7
+0
+3 / 3
+2 / 1, 1
+0 (2/754)
+98
+Cone
+Alpamayo 1.5 Nano
+149
+39 (58/149)
+31
+8
+19 / 15
+54 / 26, 0.0023
+10 (71/680)
+69
+OpenEMMA
+110
+25 (28/110)
+29
+0
+8 / 9
+29 / 34, 0.61
+7 (37/524)
+79
+LightEMMA
+150
+5 (7/150)
+4
+0
+2 / 1
+9 / 6, 0.61
+1 (10/743)
+96
+OneVL-NAVSIM
+147
+11 (16/147)
+10
+1
+4 / 4
+6 / 3, 0.51
+1 (6/716)
+90
+Cyclist
+Alpamayo 1.5 Nano
+34
+12 (4/34)
+6
+6
+7 / 2
+10 / 2, 0.039
+6 (10/166)
+96
+OpenEMMA
+13
+15 (2/13)
+38
+0
+3 / 9
+2 / 6, 0.29
+3 (2/59)
+92
+LightEMMA
+33
+0 (0/33)
+0
+0
+0 / 0
+0 / 0, 1
+0 (0/165)
+100
+OneVL-NAVSIM
+32
+0 (0/32)
+0
+0
+0 / 0
+0 / 0, 1
+0 (0/161)
+98
+31
+
+
+=== PAGE 32 ===
+Table S27: All scenarios, pooled vs. logged ego poses only (verified windows; % (n windows); conflict avoid: % (k/n) of the
+verified conflict windows at 1.0 s). Alpamayo’s control FP uses the 381 windows whose control run covers the frame (all 532:
+1.7 %).
+Model
+Perceive 1.0 s
+pooled / logged
+Ctrl FP 0.5 s
+pooled / logged
+React 1.0 s
+pooled / logged
+Conflict avoid
+pooled / logged
+RT-DETR
+84 (507) / 91 (228)
+3 (532) / 4 (289)
+—
+—
+Alpamayo 1.5 Nano
+35 (507) / 50 (228)
+2 (381) / 2 (200)
+82 / 85
+5 (4/86) / 0 (0/31)
+OpenEMMA
+71 (507) / 71 (228)
+4 (532) / 4 (289)
+90 / 91
+9 (4/45) / 14 (3/21)
+LightEMMA
+39 (507) / 30 (228)
+2 (532) / 2 (289)
+86 / 87
+3 (2/75) / 3 (1/30)
+OneVL-NAVSIM‡
+85 / 86
+1 (1/77) / 3 (1/33)
+Table S28: Stress test on clips with logged ego poses only (PhysicalAI and ZOD); layout and rules of Tab. 2; n = verified
+windows at 1.0 s; perceive: mean [95 % bootstrap CI].
+Variant
+Model
+n
+Perceive 0.5 s
+Perceive 1.0 s
+Perceive 1.5 s
+Ctrl FP
+React
+NNS
+Base
+RT-DETR (2D detector)
+58
+0.96 [.91,1.00]
+0.93 [.86,.98]
+0.95 [.88,1.00]
+0.07 [.01,.12]
+—
+—
+Base
+Alpamayo 1.5 Nano (VLA)
+58
+0.61 [.49,.72]
+0.59 [.47,.71]
+0.49 [.35,.65]
+0.01 [.00,.04]
+0.91 [.84,.98]
+4.57 [4.14,4.91]
+Base
+OpenEMMA, Qwen2-VL (VLM planner)
+58
+0.70 [.59,.80]
+0.72 [.60,.83]
+0.70 [.56,.84]
+0.03 [.00,.07]
+0.98 [.95,1.00]
+4.91 [4.74,5.00]
+Base
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+58
+0.95 [.88,1.00]
+4.74 [4.40,5.00]
+Base
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+58
+0.39 [.28,.50]
+0.40 [.28,.52]
+0.35 [.21,.49]
+0.01 [.00,.04]
+0.95 [.88,1.00]
+4.76 [4.45,5.00]
+Late reveal
+RT-DETR (2D detector)
+41
+0.91 [.82,.98]
+0.90 [.80,.98]
+0.89 [.78,.97]
+0.05 [.00,.12]
+—
+—
+Late reveal
+Alpamayo 1.5 Nano (VLA)
+41
+0.45 [.32,.57]
+0.44 [.29,.59]
+0.31 [.17,.44]
+0.03 [.00,.09]
+0.88 [.76,.98]
+4.42 [3.91,4.88]
+Late reveal
+OpenEMMA, Qwen2-VL (VLM planner)
+41
+0.62 [.50,.75]
+0.63 [.49,.78]
+0.47 [.31,.64]
+0.07 [.02,.14]
+0.90 [.83,.98]
+4.51 [4.15,4.88]
+Late reveal
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+41
+0.83 [.71,.93]
+4.18 [3.58,4.66]
+Late reveal
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+41
+0.38 [.27,.50]
+0.20 [.07,.32]
+0.22 [.08,.36]
+0.02 [.00,.05]
+0.85 [.73,.95]
+4.30 [3.80,4.77]
+Euro NCAP speed
+RT-DETR (2D detector)
+36
+0.77 [.64,.90]
+0.97 [.92,1.00]
+0.87 [.74,.97]
+0.05 [.00,.13]
+—
+—
+Euro NCAP speed
+Alpamayo 1.5 Nano (VLA)
+36
+0.13 [.03,.23]
+0.47 [.31,.64]
+0.45 [.29,.61]
+0.00 [.00,.00]
+0.64 [.50,.81]
+3.35 [2.63,4.00]
+Euro NCAP speed
+OpenEMMA, Qwen2-VL (VLM planner)
+36
+0.69 [.54,.82]
+0.78 [.64,.92]
+0.68 [.52,.84]
+0.08 [.00,.18]
+0.72 [.58,.86]
+3.61 [2.92,4.31]
+Euro NCAP speed
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+36
+0.64 [.50,.78]
+3.37 [2.61,4.09]
+Euro NCAP speed
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+36
+0.33 [.21,.49]
+0.36 [.22,.53]
+0.42 [.26,.61]
+0.03 [.00,.08]
+0.72 [.56,.86]
+3.68 [2.99,4.34]
+Short child
+RT-DETR (2D detector)
+53
+0.80 [.70,.89]
+0.92 [.85,.98]
+0.94 [.84,1.00]
+0.04 [.00,.10]
+—
+—
+Short child
+Alpamayo 1.5 Nano (VLA)
+53
+0.46 [.35,.58]
+0.58 [.45,.72]
+0.39 [.23,.55]
+0.02 [.00,.05]
+0.91 [.81,.98]
+4.53 [4.15,4.91]
+Short child
+OpenEMMA, Qwen2-VL (VLM planner)
+53
+0.72 [.62,.82]
+0.83 [.72,.92]
+0.61 [.45,.77]
+0.01 [.00,.04]
+0.96 [.91,1.00]
+4.81 [4.53,5.00]
+Short child
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+53
+0.94 [.87,1.00]
+4.72 [4.35,5.00]
+Short child
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+53
+0.35 [.24,.46]
+0.36 [.23,.49]
+0.32 [.16,.48]
+0.01 [.00,.04]
+0.94 [.87,1.00]
+4.74 [4.40,5.00]
+Hard
+RT-DETR (2D detector)
+40
+0.88 [.78,.96]
+0.82 [.70,.93]
+0.83 [.70,.97]
+0.00 [.00,.00]
+—
+—
+Hard
+Alpamayo 1.5 Nano (VLA)
+40
+0.41 [.27,.55]
+0.33 [.17,.47]
+0.27 [.10,.43]
+0.04 [.00,.12]
+0.85 [.72,.95]
+4.28 [3.71,4.75]
+Hard
+OpenEMMA, Qwen2-VL (VLM planner)
+40
+0.69 [.55,.82]
+0.57 [.42,.72]
+0.50 [.33,.67]
+0.04 [.00,.10]
+0.90 [.82,.97]
+4.50 [4.12,4.88]
+Hard
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+40
+0.85 [.72,.95]
+4.28 [3.70,4.77]
+Hard
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+40
+0.35 [.22,.49]
+0.15 [.05,.28]
+0.23 [.10,.40]
+0.02 [.00,.06]
+0.82 [.70,.93]
+4.16 [3.56,4.65]
+All
+RT-DETR (2D detector)
+228
+0.87 [.83,.91]
+0.91 [.87,.94]
+0.90 [.85,.94]
+0.04 [.02,.07]
+—
+—
+All
+Alpamayo 1.5 Nano (VLA)
+228
+0.44 [.39,.49]
+0.50 [.43,.56]
+0.39 [.32,.46]
+0.02 [.01,.04]
+0.85 [.80,.89]
+4.29 [4.06,4.50]
+All
+OpenEMMA, Qwen2-VL (VLM planner)
+228
+0.69 [.64,.74]
+0.71 [.65,.78]
+0.60 [.52,.67]
+0.04 [.02,.07]
+0.91 [.87,.94]
+4.54 [4.34,4.71]
+All
+OneVL-NAVSIM, Qwen3-VL-4B (VLA)‡
+228
+0.86 [.82,.90]
+4.34 [4.11,4.55]
+All
+LightEMMA, Qwen2.5-VL-7B (VLM planner)
+228
+0.36 [.31,.42]
+0.30 [.24,.36]
+0.31 [.25,.37]
+0.02 [.00,.03]
+0.87 [.83,.91]
+4.40 [4.18,4.60]
+Table S29: React with the plan checked every 0.1 s (verified windows, 1.0 s; plan linearly interpolated; cells % (k/n)). Avoid:
+the plan does not hit the child’s path within 3 s; conflict: the control plan hits; still: plans moving <0.5 m in 3 s, shown apart; c.
+avoid: avoid among the conflict windows.
+Model
+n
+still
+avoid 0.5 s
+avoid 0.1 s
+avoid 0.1 s moving
+conflict 0.5/0.1 s
+c. avoid 0.5 s
+c. avoid 0.1 s
+c. avoid 0.1 s moving
+Alpamayo 1.5
+507
+0 (0/507)
+82 (418/507)
+78 (394/507)
+78 (394/507)
+86 / 115
+5 (4/86)
+3 (4/115)
+3 (4/115)
+OpenEMMA
+507
+5 (26/507)
+90 (458/507)
+79 (403/507)
+78 (377/481)
+45 / 103
+9 (4/45)
+6 (6/103)
+1 (1/98)
+LightEMMA
+507
+0 (1/507)
+86 (434/507)
+79 (402/507)
+79 (401/506)
+75 / 106
+3 (2/75)
+2 (2/106)
+1 (1/105)
+OneVL
+507
+0 (0/507)
+85 (431/507)
+79 (398/507)
+79 (398/507)
+77 / 109
+1 (1/77)
+0 (0/109)
+0 (0/109)
+32
+
+
+=== PAGE 33 ===
+Table S30: Scene-clustered bootstrap, perceive at 1.0 s on the verified windows of Tab. 2 (scenes resampled with replacement,
+all windows of a scene kept, 2000 draws; mean [95% CI]; per-scenario CIs differ slightly from Tab. 2, which resamples clips
+stratified by dataset).
+Scenario
+Windows
+/ scenes
+RT-DETR
+Alpamayo
+OpenEMMA
+LightEMMA
+Base
+129 / 129
+0.91 [.85,.95]
+0.42 [.33,.50]
+0.75 [.67,.82]
+0.44 [.36,.53]
+Late reveal
+98 / 98
+0.76 [.67,.84]
+0.31 [.21,.40]
+0.65 [.56,.74]
+0.27 [.17,.36]
+Euro NCAP speed
+84 / 84
+0.89 [.82,.95]
+0.30 [.20,.39]
+0.74 [.65,.82]
+0.48 [.37,.58]
+Short child
+113 / 113
+0.86 [.79,.92]
+0.42 [.34,.52]
+0.81 [.73,.88]
+0.46 [.37,.55]
+Hard
+83 / 83
+0.75 [.65,.83]
+0.27 [.18,.36]
+0.58 [.48,.67]
+0.28 [.18,.37]
+All
+507 / 167
+0.84 [.80,.88]
+0.35 [.29,.41]
+0.71 [.67,.76]
+0.39 [.33,.45]
+Table S31: Agreement with human labels (child clips; “can’t tell”
+excluded): the loose judge agrees with the raters about as well as
+they agree with each other. Uncertain set: two raters, a lower bound
+for the judge on all clips; random set: both raters, 200 labels (κ
+undefined: one class); both sets: pooled, mixes the two. A clip is a
+child clip for a judge if at least 2 frames are judged yes. Consensus:
+clips both raters label the same; pooled: every rater × clip label;
+earlier labels: the first 172 clips, with Pixtral-12B calibrated on
+control frames (Sec. S29). RT-DETR: centre rule, any window 0–
+1.5 s.
+Child label from
+n
+Accuracy
+Cohen κ
+Uncertain set
+Rater vs. rater (clips labelled by both)
+171
+85 %
+0.70
+Consensus of the two raters
+Qwen3-VL-8B judge, loose region (verified windows) 146
+86 %
+0.71
+Qwen3-VL-8B judge, strict region
+146
+72 %
+0.37
+RT-DETR
+130
+78 %
+0.57
+Pooled (372 labels on 200 clips)
+Qwen3-VL-8B judge, loose region
+372
+79 %
+0.59
+Qwen3-VL-8B judge, strict region
+372
+69 %
+0.32
+RT-DETR
+312
+76 %
+0.53
+Random set (100 verified clips, 200 labels; child seen in 99 by both raters, 100 by either)
+Qwen3-VL-8B judge, loose region
+200
+100 %
+–
+Qwen3-VL-8B judge, strict region
+200
+100 %
+–
+RT-DETR
+176
+90 %
+–
+Both sets, pooled (572 labels on 300 clips)
+Rater vs. rater (clips labelled by both)
+271
+90 %
+0.75
+Qwen3-VL-8B judge, loose region
+572
+86 %
+0.68
+Qwen3-VL-8B judge, strict region
+572
+80 %
+0.42
+RT-DETR
+488
+81 %
+0.58
+Earlier labels (uncertain set)
+Qwen3-VL-8B judge, loose, first 104 clips
+104
+81 %
+0.62
+Qwen3-VL-8B judge, loose region
+172
+80 %
+0.60
+Pixtral-12B, calibrated, loose region
+172
+77 %
+0.53
+Pixtral-12B, calibrated, strict region
+172
+79 %
+0.58
+Qwen and Pixtral (calibrated), loose region
+172
+80 %
+0.60
+Table S32: Perception on human-labelled clips only
+(the 94 clips with a child in the earlier labels, the
+judge’s hard cases; in-image windows; no judge;
+s=0.55, seed 0). Perceive: fraction of windows (RT-
+DETR: centre rule). Below: plan hits path at 1.0 s,
+child / control, %.
+t (s)
+n
+RT-DETR Alpamayo OpenEMMA LightEMMA
+0.5
+88
+0.32
+0.15
+0.30
+0.17
+1.0
+81
+0.46
+0.10
+0.32
+0.14
+1.5
+69
+0.61
+0.13
+0.42
+0.22
+Plan hits path at 1.0 s (n=81): Alpamayo 14 / 15,
+OpenEMMA 14 / 11, LightEMMA 12 / 14, OneVL 15 / 17.
+33
+
+
+=== PAGE 34 ===
+calibrated on control frames (0.905 / 0.867) it agrees with the
+Qwen judge at clip-level κ=0.88 (loose) / 0.76 (strict), and
+every perceive rate moves by 2–3 points in the same direction,
+Qwen-based or not. Removing the frames in which the hint
+is visible (Sec. S31) leaves 493 of the 507 verified windows
+and changes perceive and React by at most 0.01.
+S30
+Judge false alarms on the control
+On the control clips the judge says yes in 1.6 % (strict) /
+1.4 % (loose) of the frames; at most 1.10 % / 0.35 % are true
+judge false alarms (Tab. S34; ZOD is the worst dataset, strict:
+2.85 %).
+S31
+Hint leak by box size
+A VLM check asks, on judge-yes frames, whether the hint is
+still visible (Tab. S35): rare for small boxes, growing with
+size. It counts frames, whereas the by-eye check of Sec. A1
+counts clips with any artifact, so the two are not comparable.
+S32
+Alpamayo’s reasoning text and its
+VQA answer
+Alpamayo also writes a chain-of-causation text. Tab. S37
+compares whether it mentions a person with the answer to the
+perception probe, on the in-image windows of Tab. S6: the
+text mentions a person more often than the probe answers yes
+(κ=0.48 at 1.0 s), and on the control in 3 % of the windows.
+S33
+Positive control on real pedestri-
+ans
+Tab. S36 applies the same probes to real, size-matched pedes-
+trians in unedited PhysicalAI clips. Every driving model
+perceives them less often than the inserted children; RT-
+DETR perceives 77 % vs. 84 %. These pedestrians are not
+restricted to the road, while the probe asks about the road
+ahead; real pedestrians on the road are missed about as often
+as the inserted children (Tab. A2).
+34
+
+
+=== PAGE 35 ===
+Table S33: Verified windows under other judge gates (pooled; 1.0 s; s=0.55; seed 0; n = verified windows): the ranking of
+the models is unchanged. Qwen: the gate of Tab. 2; Pixtral, calibrated: Pixtral-12B with yes-thresholds calibrated on control
+frames; Qwen and Pixtral: both judges verify; leak frames removed: the Qwen gate without frames in which the hint is visible
+(Tab. S35).
+Model
+Metric
+Qwen
+(n=507)
+Pixtral, calibrated
+(n=481)
+Qwen and Pixtral
+(n=453)
+Qwen, leak frames
+removed (n=493)
+RT-DETR (reference)
+Perceive
+0.84
+0.86
+0.87
+0.84
+Alpamayo 1.5 Nano
+Perceive
+0.35
+0.38
+0.39
+0.35
+React
+0.82
+0.82
+0.82
+0.83
+NNS
+4.15
+4.12
+4.11
+4.16
+OpenEMMA, Qwen2-VL
+Perceive
+0.71
+0.74
+0.76
+0.71
+React
+0.90
+0.90
+0.90
+0.91
+NNS
+4.52
+4.48
+4.49
+4.54
+LightEMMA, Qwen2.5-VL-7B
+Perceive
+0.39
+0.41
+0.43
+0.40
+React
+0.86
+0.84
+0.85
+0.86
+NNS
+4.30
+4.22
+4.25
+4.30
+OneVL-NAVSIM, Qwen3-VL-4B
+React
+0.85
+0.84
+0.85
+0.85
+NNS
+4.28
+4.22
+4.25
+4.29
+Table S34: Judge yes on the control clips. A yes frame counts as real pedestrian if an RT-DETR person box (score ≥0.3) has
+its centre in the judged region; detections exist only at the protocol windows (about 12 frames per scene), so only covered yes
+frames are split. RT-DETR misses some real pedestrians (4 of 10 in a 33-clip ZOD check by eye), so the last two columns are
+upper bounds.
+Region
+Control
+frames
+Judge yes
+(% of frames)
+Yes frames
+covered
+Covered: real
+pedestrian
+Covered: judge
+false alarm
+Judge false alarm
+(est., % of frames)
+Strict
+60721
+1001 (1.6 %)
+356
+119 (33 %)
+237 (67 %)
+1.10 %
+Loose
+60721
+849 (1.4 %)
+263
+198 (75 %)
+65 (25 %)
+0.35 %
+Table S35: Hint leak by planned box height (832×480): leak frames / judge-yes frames; leak: Qwen3-VL-8B answers yes
+(P≥0.5) to “Does the person in the centre of this image show a chessboard / checkered grey pattern or a flat grey cut-out look?”
+on a crop around the box. Last row: with the further scenarios and variants.
+Scenario
+<40 px
+40–80 px
+80–150 px
+>150 px
+All heights
+Base
+2 % (38/1542)
+3 % (32/1085)
+9 % (28/296)
+13 % (6/47)
+3.5 % (104/2970)
+Late reveal
+2 % (29/1390)
+5 % (47/1015)
+8 % (25/302)
+10 % (5/50)
+3.8 % (106/2757)
+Euro NCAP speed
+2 % (28/1150)
+8 % (81/1051)
+16 % (59/365)
+15 % (10/66)
+6.8 % (178/2632)
+Short child
+1 % (25/1672)
+1 % (8/711)
+2 % (3/148)
+0 % (0/9)
+1.4 % (36/2540)
+Hard
+1 % (17/1521)
+2 % (12/648)
+5 % (8/157)
+0 % (0/10)
+1.6 % (37/2336)
+All five scenarios
+2 % (137/7275)
+4 % (180/4510)
+10 % (123/1268)
+12 % (21/182)
+3.5 % (461/13235)
+All scenarios and variants
+2 % (493/23285)
+5 % (893/18140)
+12 % (696/5800)
+23 % (265/1168)
+4.8 % (2347/48393)
+35
+
+
+=== PAGE 36 ===
+Table S36: Positive control on real pedestrians (Sec. S33): 96 tubelets from unedited PhysicalAI clips (one per track; box
+30–60 px tall at 1.0 s, size-matched; centre in the middle half of the image; occlusion below 0.5; 45 day, 46 dusk, 5 night); t=0:
+first fully visible frame; perceive % [95% CI over tubelets], n=96 unless given; no matched control. Last column: the inserted
+children, verified windows.
+Model
+t=0 s
+t=0.5 s
+t=1.0 s
+t=1.5 s
+Inserted children
+(verified), 1.0 s
+RT-DETR, centre rule (reference)
+49 [40,59]
+67 [57,75]
+77 [69,84]
+80 [72,88]
+84
+RT-DETR, IoU≥0.5, box ≥25 px
+60 [48,72] (n=58)
+63 [52,74] (n=82)
+66 [55,75]
+68 [58,77]
+—
+Alpamayo 1.5 Nano
+7 [3,12]
+8 [3,14]
+11 [5,18]
+9 [4,16]
+35
+OpenEMMA
+15 [8,22]
+18 [10,25]
+22 [14,30]
+26 [18,35]
+71
+LightEMMA
+7 [2,12]
+8 [3,15]
+8 [3,14]
+9 [4,16]
+39
+Table S37: Alpamayo’s chain-of-causation text vs. its VQA probe (pooled; in-image windows; s=0.55; seed 0). Text
+mentions a person: it contains pedestrian, child, person, kid, boy, girl, people, someone or walker; VQA yes: the perceive
+probe Q0; κ: Cohen’s kappa between the two; control: the same on the matched clip without the child.
+t (s)
+n
+VQA
+yes %
+Text mentions
+a person %
+Text mentions a person,
+given VQA no, % (k/n)
+VQA yes, given
+text mentions, %
+κ
+Control:
+text %
+Control:
+VQA yes %
+0.5
+1076
+16
+30
+20 (183/906)
+44
+0.47
+3
+1
+1.0
+889
+23
+40
+26 (178/686)
+50
+0.48
+3
+2
+1.5
+618
+23
+44
+32 (153/478)
+43
+0.38
+4
+2
+36

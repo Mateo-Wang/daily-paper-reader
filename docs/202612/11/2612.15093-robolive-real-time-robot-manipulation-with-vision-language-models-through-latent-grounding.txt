@@ -1,0 +1,941 @@
+=== PAGE 1 ===
+RoboLive: Real-Time Robot Manipulation with
+Vision Language Models through Latent Grounding
+Bingxuan Li, Yizhuo Wu, Siqi Song, Rui Yang, Tong Zhang, Huan Zhang
+University of Illinois Urbana-Champaign
+ https://robolive-latent2target.github.io
+Figure 1. RoboLive lets the frozen VLM control the real robot in real time: We present Latent2Target, where we train a learnable
+visual probe with relative small dataset in simulation to read action targets from the VLM’s attention after prefill without decoding.
+We develop RoboLive around Latent2Target for real-time robot manipulation, which can zero shortly transfer to the real robot
+without retraining on any real robot data.
+Abstract
+General-purpose vision-language models (VLMs) enable robots to follow novel instructions without task-specific policy
+training, yet existing VLM-based agentic robots frameworks or robot use agents are too slow for dynamic environments,
+because they pause to generate code or invoke tools. Motivated by the hypothesis that the frozen VLM’s internal
+attention already encodes rich spatial and action information, we present Latent2Target, a control interface that
+reads continuous action targets directly from VLM latents. The lightweight probe extracts these targets from attention
+arXiv:2612.15093v1  [cs.RO]  9 Dec 2026
+
+
+=== PAGE 2 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+maps after the prefill, requiring neither token decoding nor external perception models. The trained probe with
+Latent2Target localizes targets more accurately than decoded bounding boxes, decoded points, and VLM-assisted
+SAM 3, while running 17× faster than decoded boxes. Built around Latent2Target, we develop RoboLive to leverage
+the VLM to compose compact motion blocks into task-specific plans, executed by a multi-rate harness that decouples
+event-driven composition, continuous latent grounding, and 20 Hz control. On LIBERO-PRO evaluated without pausing
+the simulator, RoboLive succeeds 6 times faster than the strongest robot use agent baseline, and achieves the highest
+success rate at every time budget. On a real-time benchmark for grasping moving objects, RoboLive succeeds where all
+baselines fail, and it transfers zero-shot to a real robot without retraining.
+1. Introduction
+General-purpose vision-language models (VLMs) enable robots to follow new instructions without task-
+specific policy training (Liang et al., 2023, Fu et al., 2026, Li et al., 2026). Translating this flexibility into
+real-time manipulation, however, remains challenging. Agentic systems typically ask the VLM to generate
+a program or invoke tools, leaving the robot waiting for an answer while its environment continues to
+evolve. With the simulator paced to wall-clock time, recent systems (Fan et al., 2026, Liu et al., 2026b,
+Chu et al., 2026) leave the arm idle for 47 to 345 s per success, and none solves a LIBERO-PRO task within
+50 s. Vision-language-action (VLA) models provide responsive control at tens of hertz (Black et al., 2025a),
+but learn their actions from large robot datasets and often require fine-tuning when objects, layouts, or
+instructions change (Kim et al., 2024, Zhou et al., 2025). Our goal is to preserve the generality of a frozen
+VLM while enabling the robot to respond continuously during physical interaction.
+One of the central bottleneck is the coupling between discrete task reasoning and continuous target
+updates. Selecting the next action requires reasoning about the task; executing that action requires keeping its
+spatial target current as the scene changes. Existing agentic interfaces commonly obtain targets by decoding
+coordinates as text or invoking external perception tools, tying these updates to a costly model-and-tool
+cycle. A target can therefore become stale before the robot acts on it. We hypothesize that VLM’s attention
+already contains spatial information about queried objects after a single prefill (Zhang et al., 2025, Kang
+et al., 2025). We propose to separate the two computations: let the VLM decode discrete decisions when
+needed, while reading continuous action targets directly from its latent representations as the robot moves.
+For this separation to support manipulation, the latent readout must be precise enough to guide a grasp,
+conditioned on the action being executed, and inexpensive enough to refresh repeatedly. Action conditioning
+is essential because the relevant target changes over the course of a task: grasping requires locating the
+object, whereas placing requires locating the receptacle. The action representation must make this distinction
+explicit, and the execution system must incorporate updated targets without waiting for another decision.
+We present RoboLive, a real-time manipulation system built around Latent2Target, a control interface
+that reads continuous action targets from a frozen VLM. The system connects discrete reasoning to responsive
+execution through three contributions:
+• Latent2Target: action-conditioned latent grounding. We train a lightweight probe that maps the
+attention of a single prefill to the target of the current action, without decoding or an external perception
+model. The probe updates targets at 4 to 5 Hz.
+• Compositional action representation. The VLM composes a compact set of motion blocks, including
+grasp, place, and push, into task-specific plans. These blocks let the VLM specify which action to
+execute and which object it concerns, while Latent2Target continuously supplies the spatial target
+needed to carry out that action.
+• Multi-rate execution harness. RoboLive combines event-driven action composition, continuous latent
+grounding at 4 to 5 Hz, and a 20 Hz controller that drives the robot toward the latest available target.
+The three loops run asynchronously, allowing motion and target updates to continue during high-level
+reasoning.
+2
+
+
+=== PAGE 3 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+Method
+Decision model
+Target grounding
+T
+Control loop
+W
+Real-time
+control
+õ
+No robot
+action data
+
+Frozen
+general VLM
+6
+No extra
+perception
+m
+Decoding-free
+grounding
+Æ Vision-language-action policies
+OpenVLA-OFT (Kim et al., 2025)
+fine-tuned VLA
+implicit in policy
+action chunks
+✗
+✗
+✗
+✓
+–
+π0.5 (Black et al., 2025a)
+fine-tuned VLA
+implicit in policy
+50 Hz chunks
+✗
+✗
+✗
+✓
+–
+Real-time chunking (Black et al., 2025c)
+fine-tuned VLA
+implicit in policy
+50 Hz chunks
+✓
+✗
+✗
+✓
+–
+Hi Robot (Shi et al., 2025)
+VLM + VLA
+implicit in policy
+50 Hz chunks
+✓
+✗
+✗
+✓
+–
+DynamicVLA (Xie et al., 2026)
+compact VLA
+implicit in policy
+continuous inference
+✓
+✗
+✗
+✓
+–
+Ð Agentic systems with general models
+Code as Policies (Liang et al., 2023)
+frozen LLM
+perception APIs
+per program
+✗
+✓
+✓
+✗
+✓
+OpenRUA (Chu et al., 2026)
+frozen VLM agent
+agent-written code, MoveIt
+per command
+✗
+✓
+✓
+✗
+✗
+CaPtain (Fan et al., 2026)
+post-trained 4B
+SAM 3, Molmo2
+per tool call
+✗
+✓
+✗
+✗
+✗
+AgenticRoboRL (Liu et al., 2026b)
+post-trained 9B
+SAM 3, π0.5 tool
+per tool call
+✗
+✗
+✗
+✗
+✓
+MotorMind (Li et al., 2026)
+frozen VLM, five roles
+VLM boxes, depth
+per action sequence
+✗
+✓
+✓
+✓
+✗
+W RoboLive (ours)
+frozen VLM
+VLM attention, probe
+20 Hz servo, 5 Hz VLM
+✓
+✓
+✓
+✓
+✓
+Table 1. Comparison with related systems. Control loop: how often the robot receives a new command. For RoboLive,
+the controller runs at 20 Hz and the VLM locates the target up to 5 Hz. Real-time control: the robot keeps acting while
+the model computes its next decision, so the world never waits for the model. No robot action data: no policy is trained
+or called that learns actions from robot demonstrations. Frozen general VLM: the decision model is an off-the-shelf
+model without robot-specific post-training. No extra perception: no external detector, segmenter, pointing model, or
+motion planner. Decoding-free grounding: the target is located without generating tokens.
+On LIBERO-PRO with the simulator never paused, RoboLive succeeds 6 to 30 times faster than four
+agentic baselines and achieves the highest success rate at every evaluated time budget. On held-out frames,
+the Latent2Target probe is the most accurate grounding method we evaluate and runs 17 times faster than
+decoded bounding-box prediction. On a real-time benchmark for grasping moving objects, RoboLive succeeds
+where all baselines fail. The probe, trained only in simulation, also transfers zero-shot to the real robot.
+2. Related Work
+Table 1 places RoboLive among the closest systems. Vision-language-action policies act quickly but learn
+their actions from robot data, and agentic systems use general models without policy training but stop the
+robot for every model call and add external perception. RoboLive is the only system in the table that keeps a
+general VLM frozen, needs no extra perception model, and still controls the robot in real time, with a 20 Hz
+servo loop that keeps the arm moving while the model thinks.
+2.1. Vision-Language-Action Models and Fast Robot Control
+Vision-language-action (VLA) models such as RT-2, Octo, OpenVLA, π0, π0.5 and GR00T map images and
+instructions directly to robot actions (Zitkovich et al., 2023, Ghosh et al., 2024, Kim et al., 2024, Black
+et al., 2025b,a, NVIDIA et al., 2025, NVIDIA, 2025). Many works make these policies fast enough for
+closed-loop control. Action chunking predicts several future actions per inference call (Zhao et al., 2023),
+FAST compresses action sequences into fewer tokens (Pertsch et al., 2025), and OpenVLA-OFT combines
+parallel decoding with chunking (Kim et al., 2025). Real-time chunking, SmolVLA and VLASH run inference
+asynchronously so that the robot keeps executing the current chunk while the next one is computed (Black
+et al., 2025c, Shukor et al., 2025, Tang et al., 2025). Dual-system designs such as GR00T N1, Hi Robot,
+RoboDual, HiRT and Fast-in-Slow pair a slow reasoning model with a fast action module (NVIDIA et al.,
+2025, Shi et al., 2025, Bu et al., 2024, Zhang et al., 2024, Chen et al., 2025). All of these systems obtain
+their speed from action experts trained on robot demonstrations, and their behavior in new scenes and
+embodiments usually depends on further robot data and fine-tuning (Kim et al., 2025, Zhou et al., 2025).
+3
+
+
+=== PAGE 4 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+2.2. Agentic Robotics with General-Purpose VLMs
+Another line of work uses general-purpose language and vision-language models as the decision maker.
+SayCan and Inner Monologue select and revise skills with language models (Ahn et al., 2022, Huang et al.,
+2023b), Code as Policies writes robot programs (Liang et al., 2023), and VoxPoser, ReKep, CoPa and MOKA
+turn model outputs into value maps, keypoint constraints or marked affordances for a motion planner (Huang
+et al., 2023a, 2025, 2024, Fang et al., 2024). PIVOT selects actions by iterative visual prompting (Nasiriany
+et al., 2024), and Gemini Robotics-ER adds embodied reasoning to a frontier VLM (Gemini Robotics Team,
+2025). Recent agentic harnesses such as CaP-X, ASPIRE, Harness VLA, ETA, Show-Harness, Guava, and
+MotorMind wrap a VLM with coding tools, skill libraries, frozen policies or structured action interfaces (Fu
+et al., 2026, Lu et al., 2026, Zhang et al., 2026, Chen et al., 2026c,b, Liu et al., 2026a, Li et al., 2026). These
+systems transfer to new tasks without policy training, but most follow a stop-and-think loop in which the
+robot waits for each model call, and many rely on external detectors and segmenters such as Grounding
+DINO and SAM (Liu et al., 2024, Carion et al., 2026). VoLo treats physical capabilities as interruptible tools
+and monitors execution while it runs (Chen et al., 2026a).
+2.3. Grounding from VLM Internals
+Most VLM-based robots obtain target locations from the model’s text output or from a separate perception
+stack. Molmo and RoboPoint are trained to emit points as output tokens (Deitke et al., 2025, Yuan et al.,
+2024), and object-centric pipelines call open-vocabulary detectors and segmenters (Liu et al., 2024, Carion
+et al., 2026). Both add latency, either through autoregressive decoding or through extra models. Analysis
+work shows that the attention of multimodal models already concentrates on the regions relevant to a query,
+and that a few attention heads are sufficient for visual grounding (Zhang et al., 2025, Kang et al., 2025).
+Inference speedups such as speculative decoding reduce generation cost (Leviathan et al., 2022), but they
+do not remove the decoding step itself. Latent2Target train probe on simulator-labelled reads, maps the
+attention of one prefill of the same frozen VLM to the target of the current motion block. Depth lifts the
+target pixel to 3-D four to five times per second, without decoding coordinates or calling an external detector.
+2.4. Manipulating Moving Objects
+Grasping moving objects has been studied with reachability-aware motion planning and tracking (Akinola
+et al., 2021). DynamicVLA argues that perception-to-execution latency makes standard VLAs act on stale
+observations when objects move, and it trains a compact model with continuous inference and the Dynamic
+Object Manipulation benchmark (Xie et al., 2026). Agentic VLM systems, in contrast, mostly assume a static
+world between model calls. RoboLive brings moving-object manipulation to a frozen VLM. Grounding reads
+the target back to back, and the 20 Hz controller servoes toward the latest read before it runs the grasp and
+place blocks.
+3. RoboLive
+Figure 2 illustrates the overview of RoboLive. Composition and grounding query the same frozen VLM.
+3.1. Compositional Action Representation
+Composition needs actions that the VLM can choose reliably and that the controller can execute. We design
+a set of essential motion blocks that can be assembled into many actions, including grasp, place, push, shut,
+turn, close.
+4
+
+
+=== PAGE 5 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+Figure 2. Overview of RoboLive. (1) At events, the frozen VLM composes a short plan of motion blocks. (2) Four to
+five times per second, one prefill of the same VLM and a small probe on its attention ground the target of the current
+block, and depth lifts it to 3-D. (3) At 20 Hz, the controller servoes toward the latest target and runs committed blocks
+whose outcome it checks from the finger gap and depth.
+During execution, the VLM is given view images, the instruction, the gripper state, and recent outcomes,
+and requested to reply with at most five blocks in one line of JSON, such as [{"grasp":
+"black bowl"},
+{"place":
+"plate"}]. Constrained decoding keeps every reply executable, and a reply has at most 80
+tokens. The VLM is asked again only when a plan runs out or a block fails its check, in which case a short
+note says what went wrong. When the last block is about to end, the next request is sent, so the next action
+can be ready in time.
+3.2. Latent2Target: Continuous Latent Grounding
+Given the observation o, the current block a, and its object x, Latent2Target reads the target as p =
+gθ(A(o, q(a, x))). Here q is a query worded by the block, A is the frozen VLM’s attention after one prefill,
+and gθ is a small probe. No tokens are decoded and no external model is called. Because q depends on a, the
+read is an action target.
+Why a probe. Each block needs a target refreshed several times per second, for example, an object at 3 cm/s
+drifts 3 cm during a one-second query in dynamic tasks. Decoding coordinates as text costs a full decode
+per read, and external detectors add models that must be told which instance to find. The VLM’s attention
+already concentrates on the queried object after one prefill (Zhang et al., 2025, Kang et al., 2025), but over
+many heads and layers, so we train a small probe that turns it into a point.
+Reading the target. Each query is the two camera images followed by an action description that ends on the
+action target’s name, such as “Move the gripper to the black bowl”. The wording follows the block. Places
+read “Put it into the plate”, and grasps with a reference read “Next to the plate is a black bowl”. The server
+runs one prefill, generates no tokens, and returns the attention of the last 8 prompt positions over the image
+tokens, from every head in the 12 full-attention layers. The pixel comes from the wrist view when that view
+holds at least 35% of the attention, which happens when the target is under the gripper, and from the scene
+view otherwise. Depth lifts it to a 3-D point.
+Training the probe. The probe is a convolutional network with 0.22M parameters (Figure 3). Its 1×1
+convolution mixes the 2,304 maps of one view into 64 channels, a learned embedding marks the view, and
+two residual 3×3 convolutions give each cell of a 16×16 grid a logit ℓc and an offset δc from the cell centre.
+Each training read pairs these maps with a target pixel p∗projected from the simulator’s state, at the object’s
+centre for grasps, the handle bar for drawers, and the goal region, such as a basket’s interior, for places. The
+pixel lies in cell c∗at offset δ∗, and the loss L = CE(ℓ, c∗) + λ SmoothL1(δc∗, δ∗) is a cross-entropy over the
+256 cells with label smoothing of 0.05, plus the offset error at the labelled cell, with λ = 2. At run time, the
+target pixel is the centre of the highest-scoring cell plus its offset. We train on the reset seeds of 0 and 1 of
+5
+
+
+=== PAGE 6 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+Figure 3. Training the Latent2Target probe. (1) Each training read pairs a query with the target pixel projected
+from the simulator’s state, on reset seeds that evaluation never uses. (2) One prefill of the frozen VLM returns, for the
+last 8 prompt positions, the attention of all 24 heads in its 12 full-attention layers over the image tokens, which gives
+2,304 maps of 16×16 cells per camera view. (3) The probe mixes the maps into 64 channels with a 1×1 convolution,
+refines them with a view embedding and two residual 3×3 convolutions, and predicts a logit and an offset for each
+cell. (4) Training uses cross-entropy on the label’s cell and a smooth L1 loss on its offset.
+LIBERO scenes, and evaluate on the unseen reset seeds and tasks suites. Training uses AdamW at a learning
+rate of 5 × 10−4 on a one-cycle schedule, batches of 64, and 12 epochs, starting from a probe fitted on 13.8k
+of these reads.
+3.3. Multi-Rate Execution Harness
+Composition and grounding take tenths of a second to seconds, while the arm needs a command every 50 ms.
+The harness therefore runs three loops over a shared state that holds the current block, the latest target, and
+recent outcomes. Composition runs at events, grounding runs back to back, and the controller runs at 20 Hz.
+At every tick, the controller moves a reference point toward the latest target and servoes the tool to it, so
+each new read corrects the course while the arm moves. The VLM decides which blocks to run, on which
+object, in what order, and when the task is done, and it points at every target. The blocks are programmed
+controllers, and RoboLive composes them for new objects, wordings, layouts, and goals.
+4. Experiments
+We evaluate RoboLive on simulated static benchmarks, dynamic moving-object tasks, grounding ablations,
+task perturbations, a new benchmark, and zero-shot real-robot deployment.
+4.1. Experimental Setup
+We compare against four representative baselines: CaPtain (Fan et al., 2026) and AgenticRoboRL (Liu et al.,
+2026b), which post-train models for code generation or tool calling paired with SAM 3 (Carion et al., 2026)
+for perception, OpenRUA (Chu et al., 2026), a coding agent, and MotorMind (Li et al., 2026), which uses
+the same VLM as RoboLive but relies on text-decoded bounding boxes. Table 2 summarizes the underlying
+6
+
+
+=== PAGE 7 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+Success rate (%) within budget
+500 s run
+Method
+Models
+Target from
+10 s
+20 s
+50 s
+100 s
+200 s
+300 s
+500 s
+Tsucc (s)
+Idle (s)
+The VLM decodes the target as text
+OpenRUA (Chu et al., 2026)
+Qwen3.8-Flash-Next (Qwen Team, 2026)
+agent-written code
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+–
+–
+OpenRUA (Chu et al., 2026)
+Gemini 4 Hydrogen
+agent-written code
+0.0
+0.0
+0.0
+0.0
+0.3
+10.3
+59.0
+356.5
+345.0
+MotorMind (Li et al., 2026)
+Qwen3.8-Flash-Next
+boxes, depth
+0.0
+0.0
+0.0
+0.7
+35.7
+49.3
+58.0
+181.1
+207.3
+External perception models locate the target
+AgenticRoboRL (Liu et al., 2026b)
+9B planner, π0.5, SAM 3
+SAM 3, π0.5
+0.0
+0.0
+0.0
+5.3
+25.7
+40.3
+52.3
+202.6
+206.0
+CaPtain (Fan et al., 2026)
+4B policy, SAM 3, Molmo2 (Clark et al., 2026)
+Molmo2 points, SAM 3
+0.0
+0.0
+0.0
+46.3
+75.7
+76.0
+78.0
+68.7
+47.3
+Latent2Target: the target is read from the VLM’s attention
+RoboLive
+Qwen3.8-Flash-Next
+attention, probe
+11.1
+69.0
+80.2
+82.3
+83.0
+83.6
+84.1
+11.7
+5.5
+Table 2. Methods, grouped by how each finds its target, and real-time results on LIBERO-PRO. Success rate over
+300 episodes of 15 suites, with the simulator running at 20 Hz against the wall clock and never paused for the model.
+Success within a budget means the goal first holds before the budget ends. Each cell is the mean of three runs. Tsucc is
+the median time to success, and Idle the mean robot idle time per success.
+10
+20
+50
+100
+200
+500
+Wall-clock budget (s)
+0
+50
+100
+Success rate (%)
+every baseline
+at 0%
+69% in 20 s
+Success within a budget
+0
+200
+400
+Idle s per success
+OpenRUA, Qwen
+AgenticRoboRL
+OpenRUA, Gemini
+MotorMind
+CaPtain
+RoboLive
+no success
+206 s
+345 s
+207.3 s
+47.3 s
+5.5 s
+Robot idle time
+RoboLive (ours)
+CaPtain
+MotorMind
+OpenRUA, Gemini
+AgenticRoboRL
+OpenRUA, Qwen
+Figure 4. Success and idle time on 300 LIBERO-PRO episodes. Left, success against the wall-clock budget, with 95%
+Wilson intervals. Right, idle seconds per success.
+models. To ensure a fair comparison, we apply 20 Hz control pacing to every baseline. We define a control
+tick as idle when the end-effector moves less than 1 mm and the gripper command remains unchanged.
+4.2. Experiment Results
+We evaluate on the Spatial, Object, and Goal suites of LIBERO-PRO (Zhou et al., 2025), testing each suite in
+its base form alongside four perturbation variants (modified language, objects, positions, and goals). Every
+evaluation uses reset seeds that the probe never saw in training. RoboLive completes tasks in seconds where
+existing agentic baselines require minutes (Figure 4a). Within tight budgets of 20 s and 50 s, RoboLive solves
+69.0% and 80.2% of episodes, respectively, whereas no baseline solves a single episode. Its median time to
+success is 11.7 s, compared to 68.7 to 356.5 s for the baselines. MotorMind, which uses the same frozen VLM
+to decode bounding boxes, requires a median of 181.1 s, while OpenRUA with the same Qwen3.8-Flash-Next
+backbone fails to solve any episode. Even under a generous 500 s budget, RoboLive achieves the highest
+overall success rate at 84.1%, outperforming the strongest baseline CaPtain. Continuous closed-loop control
+is also more compute-efficient (Figure 5), decoding roughly 1.4k tokens per success.
+4.3. Dynamic Manipulation of Moving Objects
+To test reactivity under non-stationary conditions, we evaluate on 20 moving-object tasks in which the target
+rides either a rotating carousel or a one-pass conveyor (Figure 6). Targets move at 0.5×, 1×, and 1.5×
+nominal speed (1.5 to 3.8 cm/s at 1×) or remain stationary. RoboLive achieves an average success rate of
+32.3% on moving episodes. In contrast, while CaPtain solves 30.0% of the stationary episodes, no agentic
+baseline solves a single moving episode. DynamicVLA (Xie et al., 2026), a VLA specifically designed for
+7
+
+
+=== PAGE 8 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+10
+30
+100
+300
+Median time to success (s)
+1k
+10k
+100k
+Decoded tokens
+per success
+RoboLive
+CaPtain
+MotorMind
+OpenRUA, Gemini
+AgenticRoboRL
+cheaper and faster
+Tokens and time
+RoboLive
+CaPtain
+MotorMind
+OpenRUA, Gemini
+AgenticRoboRL
+100k
+1M
+10M
+Prompt tokens
+per success
+157k
+1.5M
+702k
+3.2M 3.1M
+Prompt tokens
+100
+200 300
+500
+Wall-clock budget (s)
+10
+30
+100
+300
+Median time to
+success (s)
+181.1 s
+68.7 s
+202.6 s
+356.5 s
+11.7 s
+Time to success by budget
+Figure 5. Token efficiency and latency on LIBERO-PRO. Left: decoded tokens per success versus median time to
+success. Middle: prompt tokens per success. Right: median time to success across time budgets from 100 to 500 s.
+Figure 6. Moving-object benchmark. (1) Grasping butter from a conveyor and (2) popcorn from a carousel. The ring
+marks the target and the dashed line shows its trajectory over the next 6 s. (3) Success rate of RoboLive across 40
+episodes per speed (mean and range over four runs).
+moving-object manipulation, also scores 0% on this benchmark.
+4.4. Grounding Precision and Ablations
+High-frequency grounding is critical for dynamic tasks (Table 5). We next isolate the accuracy and control-rate
+impact of the Latent2Target probe (Tables 4 and 5). On held-out frames, the Latent2Target probe is both
+the most accurate grounding method and 17× faster than decoding bounding boxes. VLM-assisted SAM 3
+fails to produce a mask for most relational phrases, and prior attention readouts fall short. Heads selected
+with labels as in (Kang et al., 2025) give 49 mm error, and raw attention peaks (Zhang et al., 2025) give
+92 mm. Learned map weights reach 51 mm and a linear probe 34 mm. Across all 2,880 held-out reads, the
+probe has a median error of 18.7 mm, with 89.0% of predictions within 4 cm. Capping the grounding rate
+at 1 Hz reduces moving-object success below that of any full-system run, removing the tracker lowers it to
+15.3%, and replacing the probe with VLM-assisted SAM 3 drops it to 11.4%. On LIBERO-PRO, the same
+swap lowers success at 500 s from 84.1% to 19.3% in a single run.
+Suite family
+Base vs. perturbed
+Perturbation
+Method
+Spatial
+Object
+Goal
+Base
+Pert.
+Lan
+Object
+Swap
+Task
+OpenRUA (Qwen)
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+OpenRUA (Gemini)
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+AgenticRoboRL
+0.0
+7.0
+9.0
+6.7
+5.0
+5.0
+1.7
+10.0
+3.3
+CaPtain
+32.0
+65.0
+42.0
+55.0
+44.2
+51.7
+35.0
+40.0
+50.0
+RoboLive
+86.0
+87.0
+74.0
+86.1
+81.4
+81.7
+77.8
+83.9
+82.2
+Table 3. Success rate (%) at 100 s by suite family and by LIBERO-PRO perturbation. Each family has 100 episodes.
+Base has 60 episodes, the four perturbations 60 each, and Pert. pools the 240 perturbed episodes.
+8
+
+
+=== PAGE 9 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+Figure 7. Zero-shot real-robot runs on an xArm6. Six frames from each run, with times in seconds from the start of
+the recording. Blue rings mark the target, orange rings the battery in (5), and dashed orange arrows show where a
+person moves an object. (1) and (2) Pick and place among distractors while a person moves the target. (3) Pushing.
+(4) Rotation. (5) Pointing the end of the T block toward the battery while a person moves the battery.
+4.5. Robustness to Perturbations
+LIBERO-PRO perturbs the language, the objects, their positions, and the goal of each base task. At a 100 s
+budget, RoboLive solves 86.1% of the 60 base episodes and 81.4% of the 240 perturbed episodes, against
+55.0% and 44.2% for CaPtain, the strongest baseline. Table 3 breaks these results down by suite family
+and perturbation. RoboLive leads on every suite family and every perturbation, with the largest gain on the
+Spatial suites, 86.0% against 32.0%.
+4.6. Transfer to New Tasks and Environments
+To evaluate the generalability of RoboLive, we test RoboLive zero-shot on eight conjunction tasks from
+RoboLab (Yang et al., 2026), whose instructions combine objects with “and”, “or”, or “then”, such as “Put the
+cube then the banana in the bowl”. RoboLive uses the same planner, probe, and harness as on LIBERO-PRO,
+with no training on RoboLab or DROID data, and success is RoboLab’s own success predicate, which our
+harness never reads. RoboLive succeeds on 6 of the 8 tasks (75.0%), above π0.5 (43.8%), π0-FAST (27.5%),
+π0 (12.5%), GR00T N1.6 (10.0%), and PaliGemma (3.8%), all fine-tuned on DROID data and reported by
+RoboLab.
+9
+
+
+=== PAGE 10 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+Target from
+Error
+<4 cm
+Inst.
+Time (s)
+Latent2Target probe (ours)
+21 mm
+90%
+90%
+0.19
+Attention, linear probe
+34 mm
+62%
+76%
+–
+Attention, learned map weights
+51 mm
+38%
+67%
+–
+Attention, heads picked with labels
+49 mm
+40%
+66%
+–
+Box decoded as text
+36 mm
+61%
+82%
+3.3
+Point decoded as JSON
+40 mm
+50%
+87%
+0.48
+Raw attention peak
+92 mm
+15%
+67%
+0.17
+VLM-assisted SAM 3
+37 mm∗
+19%
+20%
+0.06
+Table 4. Grounding on 300 held-out frames, with one VLM
+and depth lift. Inst. is the right-instance rate on 200 look-
+alike reads. ∗SAM 3 finds no mask on 198 reads. Median
+error is computed over valid predictions.
+Arm
+×0.5
+×1
+×1.5
+Total
+Full system
+20.0/40 11.8/40 7.0/40 32.3%
+Grounding capped at 1 read/s
+15.3/40
+6.7/40
+1.3/40
+19.4%
+No tracker between reads
+12.7/40
+3.3/40
+2.3/40
+15.3%
+VLM-assisted SAM 3 for Latent2Target
+5.7/40
+4.7/40
+3.3/40
+11.4%
+Table 5. Moving-object ablations on 120 episodes of
+90 s, one change per row. Means of four full-system runs
+and three runs of each ablation.
+MotorMind (Li et al., 2026)
+ASPIRE (Lu et al., 2026)
+RoboLive
+Task
+Succ.
+Exec. (s)
+Wall (s)
+Succ.
+Exec. (s)
+Wall (s)
+Succ.
+Exec. (s)
+Wall (s)
+Cube to bowl
+5/5
+231.2
+337.3
+4/5
+36.3
+101.4
+5/5
+28.1
+37.3
+Battery into box
+5/5
+267.1
+298.4
+4/5
+46.9
+115.4
+4/5
+34.1
+38.2
+Pushing
+5/5
+67.4
+101.0
+0/5
+–
+–
+5/5
+12.3
+15.2
+Stacking
+5/5
+159.0
+348.0
+4/5
+60.4
+165.6
+5/5
+26.7
+28.3
+Rotation 180◦
+5/5
+100.7
+177.6
+1/5
+42.8
+106.6
+5/5
+11.2
+13.4
+Table 6. Real-robot comparison on the xArm6. Succ. counts successful trials. Exec. is the time the robot spends
+executing arm and gripper commands, and Wall the full wall-clock time of the mission, both averaged over the successful
+trials. Five trials per task. CaP-X (Fu et al., 2026) did not succeed on any task within 1300 s and is not listed.
+4.7. Zero-Shot Real-Robot Evaluation
+Finally, we deploy the simulation-trained probe zero-shot on a physical xArm6 robot without any real-robot
+fine-tuning. We evaluate five tasks (five trials each, 25 trials in total) against three stop-and-think agents:
+MotorMind, ASPIRE (Lu et al., 2026), and CaP-X (Fu et al., 2026) (Table 6, Figure 7). To test online reactivity,
+the cube-to-bowl task includes a human disturbance in which the cube is relocated mid-trial, forcing the
+robot to re-localize it. Figure 7 shows further runs with more distractors, a person moving the target, pushing,
+rotation, and a real-time pointing task.
+RoboLive succeeds in 24 of 25 trials and completes each task in 13.4 to 38.2 s, 2.7× to 8.0× faster than
+the fastest baseline. MotorMind succeeds in all 25 trials but requires 101.0 to 348.0 s per task. ASPIRE
+succeeds in 13 of 25 trials, failing every pushing trial, and CaP-X fails to complete any task within 1300 s.
+5. Conclusion
+In this work, we investigate whether the internal representations of frozen, general-purpose VLMs can
+directly support real-time, closed-loop robotic manipulation. Existing systems typically construct explicit
+spatial representations or learn action representations, whereas RoboLive continuously extracts control-
+relevant spatial information already present in a frozen VLM. Through Latent2Target, a compositional action
+representation, and a multi-rate execution harness, RoboLive achieves substantially faster manipulation
+than existing agentic approaches, enables reactive manipulation of moving objects, and transfers zero-shot
+to a real robot without real-robot training data. These results show that latent grounding is an effective
+alternative to explicit spatial decoding and learned action policies for robotic control.
+10
+
+
+=== PAGE 11 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+References
+Michael Ahn, Anthony Brohan, Noah Brown, et al. Do as I can, not as I say: Grounding language in robotic
+affordances. In Conference on Robot Learning (CoRL), 2022.
+Iretiayo Akinola, Jingxi Xu, Shuran Song, et al. Dynamic grasping with reachability and motion awareness.
+arXiv preprint arXiv:2103.10562, 2021.
+Kevin Black, Noah Brown, James Darpinian, et al. π0.5: A vision-language-action model with open-world
+generalization. In Conference on Robot Learning (CoRL), 2025a.
+Kevin Black, Noah Brown, Danny Driess, et al. π0: A vision-language-action flow model for general robot
+control. In Robotics: Science and Systems (RSS), 2025b.
+Kevin Black, Manuel Y. Galliker, and Sergey Levine. Real-time execution of action chunking flow policies. In
+Advances in Neural Information Processing Systems (NeurIPS), 2025c.
+Qingwen Bu, Hongyang Li, Li Chen, et al. Towards synergistic, generalized, and efficient dual-system for
+robotic manipulation. arXiv preprint arXiv:2410.08001, 2024.
+Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, et al.
+SAM 3: Segment anything with concepts.
+In
+International Conference on Learning Representations (ICLR), 2026.
+Hao Chen, Jiaming Liu, Chenyang Gu, et al. Fast-in-slow: A dual-system foundation model unifying fast
+manipulation within slow reasoning. arXiv preprint arXiv:2506.01953, 2025.
+Siyi Chen, Hugo Hadfield, Alex Zook, et al. VoLo: A physical orchestrator for open-vocabulary long-horizon
+manipulation. arXiv preprint arXiv:2606.07723, 2026a.
+Yanzhe Chen, Zechen Bai, Zhijun Cao, et al. Show-Harness: Just a VLM agent can play robots. arXiv preprint
+arXiv:2609.10522, 2026b.
+Yitong Chen, Zezheng Huai, Sixian Li, et al. ETA: A new agentic paradigm for embodied tasks. arXiv preprint
+arXiv:2608.03924, 2026c.
+Zhaoyang Chu, Earl T. Barr, Claire Le Goues, et al. OpenRUA: Robot-use agents are zero-shot visuomotor
+policies. arXiv preprint arXiv:2610.02459, 2026.
+Christopher Clark et al. Molmo2: Open weights and data for vision-language models with video understanding
+and grounding. In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2026.
+Matt Deitke, Christopher Clark, Sangho Lee, et al. Molmo and PixMo: Open weights and open data for
+state-of-the-art vision-language models. In IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), 2025.
+Yijia Fan et al.
+CaPtain: A pipeline for post-training code-as-policy robot agents.
+arXiv preprint
+arXiv:2610.40799, 2026.
+Kuan Fang, Fangchen Liu, Pieter Abbeel, et al. MOKA: Open-world robotic manipulation through mark-based
+visual prompting. In Robotics: Science and Systems (RSS), 2024.
+Letian Fu, Justin Yu, Karim El-Refai, et al. CaP-X: A framework for benchmarking and improving coding
+agents for robot manipulation. In International Conference on Machine Learning (ICML), 2026.
+Gemini Robotics Team. Gemini robotics: Bringing AI into the physical world. arXiv preprint arXiv:2503.20020,
+2025.
+11
+
+
+=== PAGE 12 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+Dibya Ghosh, Homer Rich Walke, Karl Pertsch, et al. Octo: An open-source generalist robot policy. In Robotics:
+Science and Systems (RSS), 2024.
+Haoxu Huang, Fanqi Lin, Yingdong Hu, et al. CoPa: General robotic manipulation through spatial constraints
+of parts with foundation models. arXiv preprint arXiv:2403.08248, 2024.
+Wenlong Huang, Chen Wang, Ruohan Zhang, et al. VoxPoser: Composable 3D value maps for robotic
+manipulation with language models. In Conference on Robot Learning (CoRL), 2023a.
+Wenlong Huang, Fei Xia, Ted Xiao, et al. Inner monologue: Embodied reasoning through planning with
+language models. In Proceedings of the 6th Conference on Robot Learning, 2023b.
+Wenlong Huang, Chen Wang, Yunzhu Li, et al. ReKep: Spatio-temporal reasoning of relational keypoint
+constraints for robotic manipulation. In Proceedings of the 8th Conference on Robot Learning, 2025.
+Seil Kang, Jinyeong Kim, Junhyeok Kim, et al. Your large vision-language model only needs a few attention
+heads for visual grounding. In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR),
+2025.
+Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti, et al. OpenVLA: An open-source vision-language-action
+model. In Conference on Robot Learning (CoRL), 2024.
+Moo Jin Kim, Chelsea Finn, and Percy Liang. Fine-tuning vision-language-action models: Optimizing speed
+and success. In Robotics: Science and Systems (RSS), 2025.
+Yaniv Leviathan, Matan Kalman, and Yossi Matias. Fast inference from transformers via speculative decoding.
+arXiv preprint arXiv:2211.17192, 2022.
+Bingxuan Li, Siqi Song, Yizhuo Wu, et al. MotorMind: Scaffolding general vision language models for
+zero-shot robot manipulation. arXiv preprint arXiv:2609.38078, 2026.
+Jacky Liang, Wenlong Huang, Fei Xia, et al. Code as policies: Language model programs for embodied
+control. In IEEE International Conference on Robotics and Automation (ICRA), 2023.
+Haowen Liu, Xirui Li, Shaoxiong Yao, et al. Guava: An effective and universal harness for embodied
+manipulation. arXiv preprint arXiv:2606.18363, 2026a.
+Shilong Liu, Zhaoyang Zeng, Tianhe Ren, et al. Grounding DINO: Marrying DINO with grounded pre-training
+for open-set object detection. In European Conference on Computer Vision (ECCV), 2024.
+Xinxin Liu, Bingxin Xu, Wenrui Bao, et al. AgenticRoboRL: Bringing coding-agent post-training to agentic
+robotics. arXiv preprint arXiv:2610.28589, 2026b.
+Runyu Lu, Yubo Wu, Ethan Kou, et al. ASPIRE: Agentic /Skills discovery for robotics. arXiv preprint
+arXiv:2607.00272, 2026.
+Soroush Nasiriany, Fei Xia, Wenhao Yu, et al. PIVOT: Iterative visual prompting elicits actionable knowledge
+for VLMs. arXiv preprint arXiv:2402.07872, 2024.
+NVIDIA. GR00T N1.5: An improved open foundation model for generalist humanoid robots. NVIDIA Research,
+2025.
+NVIDIA, Johan Bjorck, Fernando Castañeda, et al. GR00T N1: An open foundation model for generalist
+humanoid robots. arXiv preprint arXiv:2503.14734, 2025.
+12
+
+
+=== PAGE 13 ===
+RoboLive: Real-Time Robot Manipulation with Vision Language Models through Latent Grounding
+Karl Pertsch, Kyle Stachowicz, Brian Ichter, et al. FAST: Efficient action tokenization for vision-language-action
+models. In Robotics: Science and Systems (RSS), 2025.
+Qwen Team. Qwen3.8-Flash-Next: A new architecture, towards ultimate cost-efficiency, 2026.
+Lucy Xiaoyang Shi, Brian Ichter, Michael Equi, et al. Hi robot: Open-ended instruction following with
+hierarchical vision-language-action models. arXiv preprint arXiv:2502.19417, 2025.
+Mustafa Shukor, Dana Aubakirova, Francesco Capuano, et al. SmolVLA: A vision-language-action model for
+affordable and efficient robotics. arXiv preprint arXiv:2506.01844, 2025.
+Jiaming Tang, Yufei Sun, Yilong Zhao, et al. VLASH: Real-time VLAs via future-state-aware asynchronous
+inference. arXiv preprint arXiv:2512.01031, 2025.
+Haozhe Xie, Beichen Wen, Jiarui Zheng, et al. DynamicVLA: A vision-language-action model for dynamic
+object manipulation. In Advances in Neural Information Processing Systems (NeurIPS), 2026.
+Xuning Yang, Rishit Dagli, Alex Zook, et al. RoboLab: A high-fidelity simulation benchmark for analysis of
+task generalist policies. In Proceedings of Robotics: Science and Systems (RSS), 2026.
+Wentao Yuan, Jiafei Duan, Valts Blukis, et al. RoboPoint: A vision-language model for spatial affordance
+prediction for robotics. In Conference on Robot Learning (CoRL), 2024.
+Jianke Zhang, Yanjiang Guo, Xiaoyu Chen, et al. HiRT: Enhancing robotic control with hierarchical robot
+transformers. arXiv preprint arXiv:2410.05273, 2024.
+Jiarui Zhang, Mahyar Khayatkhoei, Prateek Chhikara, et al. MLLMs know where to look: Training-free percep-
+tion of small visual details with multimodal LLMs. In International Conference on Learning Representations
+(ICLR), 2025.
+Yixian Zhang, Huanming Zhang, Feng Gao, et al. Harness VLA: Steering frozen VLAs into reliable manipulation
+primitives via memory-guided agents. arXiv preprint arXiv:2607.08448, 2026.
+Tony Z. Zhao, Vikash Kumar, Sergey Levine, et al. Learning fine-grained bimanual manipulation with low-cost
+hardware. In Robotics: Science and Systems (RSS), 2023.
+Xueyang Zhou, Yangming Xu, Guiyao Tie, et al. LIBERO-PRO: Towards robust and fair evaluation of
+vision-language-action models beyond memorization. arXiv preprint arXiv:2510.03827, 2025.
+Brianna Zitkovich, Tianhe Yu, Sichun Xu, et al. RT-2: Vision-language-action models transfer web knowledge
+to robotic control. In Conference on Robot Learning (CoRL), 2023.
+13
