@@ -71,6 +71,12 @@ function testWatchlistIsIsolatedFromSidebar() {
   const homeMd = fs.readFileSync('docs/README.md', 'utf8');
   assert.ok(homeMd.includes('data-dpr-home-candidates'), 'homepage must mount the candidates entry card');
   assert.ok(homeMd.includes('#/candidates/README'), 'homepage must link to the dedicated candidates page');
+
+  const themeCss = fs.readFileSync('app/theme.css', 'utf8');
+  assert.ok(
+    themeCss.includes('grid-template-rows: auto !important;'),
+    'dashboard grid must use auto rows so merging to 2 cards never leaves an empty ghost row',
+  );
 }
 
 testHomeCardAndPageRender();
