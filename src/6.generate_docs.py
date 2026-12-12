@@ -2310,7 +2310,12 @@ def sync_home_readme_from_day_report(
 
 
 def get_paper_sidebar_evidence(paper: Dict[str, Any]) -> str:
-    return str(paper.get("canonical_evidence") or "").strip()
+    return str(
+        paper.get("sidebar_summary")
+        or paper.get("llm_tldr_cn")
+        or paper.get("canonical_evidence")
+        or ""
+    ).strip()
 
 
 def write_run_daily_log(

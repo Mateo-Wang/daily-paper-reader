@@ -434,9 +434,16 @@ def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evi
     path.write_text(content, encoding="utf-8")
     # 不再把原始 PDF 提取的 .txt 全文存入 docs/，仅保留精读 .md 笔记与 PDF 链接，大幅控制仓库体积。
     section = "deep" if evidence["level"] == "full_text" else "quick"
+    sidebar_summary = str(
+        paper.get("sidebar_summary")
+        or analysis.get("sidebar_summary")
+        or analysis.get("tldr")
+        or paper.get("canonical_evidence")
+        or ""
+    ).strip()
     entry = {"paper_id": paper["id"], "route": route, "title": paper["title"],
              "section": section, "tags": [{"kind": "paper", "label": t} for t in paper["display_tags"]],
-             "score": paper["llm_score"], "evidence": paper["canonical_evidence"],
+             "score": paper["llm_score"], "evidence": sidebar_summary,
              "intake_tier": paper.get("intake_tier", "regular_intake"),
              "priority_rank": paper.get("priority_rank")}
     return {"paper": {k: v for k, v in paper.items() if not k.startswith("_")}, "entry": entry,
