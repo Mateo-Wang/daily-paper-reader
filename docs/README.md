@@ -25,25 +25,23 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-12</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-13</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 13 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 12 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>13</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>12</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-meta">最近更新：2026-12-11 18:59:08 UTC · 状态：成功</p>
+  <p class="dpr-home-dashboard-meta">最近更新：2026-12-12 18:59:55 UTC · 状态：成功</p>
   <div class="dpr-home-report-subsection is-deep">
     <div class="dpr-home-report-subhead">
       <span class="dpr-home-report-subtitle">精读推荐</span>
-      <strong class="dpr-home-report-subcount">13 篇</strong>
+      <strong class="dpr-home-report-subcount">12 篇</strong>
     </div>
-    <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Flow Model Post-Training as Representation Distribution Matching">Flow Model Post-Training as Representation Distribution Matching</span></li><li><span class="dpr-home-dashboard-paper-title" title="SWIFT: Slow World, Instant Freshness, and Timely Action for Asynchronous Autonomous Driving">SWIFT: Slow World, Instant Freshness, and Timely Action for Asynchronous Autonomous Driving</span></li><li><span class="dpr-home-dashboard-paper-title" title="Clutch: Reasoning by Consequence with Selective Chain-of-Thought for Driving VLAs">Clutch: Reasoning by Consequence with Selective Chain-of-Thought for Driving VLAs</span></li></ul>
-    </div>
+    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Driving World Models Move the Camera, Not the Scene">Driving World Models Move the Camera, Not the Scene</span></li><li><span class="dpr-home-dashboard-paper-title" title="TouchWAM: Unification Unlocks Scale for Tactile Dexterous World Action Models">TouchWAM: Unification Unlocks Scale for Tactile Dexterous World Action Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="AR-WAM: Efficient Streaming World-Action Modeling for Autonomous Driving">AR-WAM: Efficient Streaming World-Action Modeling for Autonomous Driving</span></li></ul></div>
   </div>
   <div class="dpr-home-report-subsection is-skim">
     <div class="dpr-home-report-subhead">
@@ -52,7 +50,7 @@
     </div>
     <div class="dpr-home-dashboard-body"><p class="dpr-home-dashboard-empty">今日暂无速读推荐。</p></div>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>7</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>5</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>4</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>4</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>4</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>8</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>6</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>3</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>3</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>2</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -63,9 +61,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日研究高度聚焦于<strong>物理智能从“离线刷分”走向“真实闭环可用”的四条关键攻坚主线</strong>。在后训练对齐上，<strong>FlowRDM</strong> 将流模型的不可微奖励优化统一为特征空间分布匹配，通过同状态动作对比在闭环驾驶（每起责任事故里程提升 45.5%）、物理世界模型与人形控制上全面突破；<strong>TwinWM</strong> 则借训练期标定数字孪生与 60 步接触加权离线偏好优化把毫米级物理接触刻进 33B 视频生成器，并提出渲染—漂移误差分解，直接揭穿了闭环世界模型中“渲染幻觉掩盖策略漂移”的假象。</p>
-<p>围绕世界-动作模型（WAM）与视觉主干的实时化，<strong>SWIFT</strong> 将慢速 Video DiT 移出控制关键路径并配合 18 ms 门控新鲜度载体与连续 RoPE，在四大驾驶基准全面领跑的同时实证了千毫秒同步 WAM 的闭环崩塌；<strong>WM4VLA</strong> 则以相反视角在 VLA 前端串入 31.3 ms 跳步世界模型预测执行时刻画面，显著缓解异步视觉陈旧；通用基础侧 <strong>CausalViT</strong> 通过恒定显存的 KDA+MoTA 因果视觉塔与查询无关稀疏剪枝，为连续多帧视觉流提供了可复用的低冗余编码范式。</p>
-<p>在自动驾驶 VLA 安全审计与系统底座上，<strong>Clutch</strong> 与 <strong>ReactBench-AD</strong> 形成镜像互证——前者横评六款 VLA 揭示“思维链在主动动作时有益、常规直行时反而致损”并用生成后后果路由与反事实监督打通对齐，后者以像素级三维反事实基准证明主流 VLA/WAM 对突发障碍几乎失明且常规 RL 会侵蚀急刹本能，而 <strong>DriveSurgeon</strong> 展示了零梯度编辑 265 个死神经元权重即可精准热修冻结驾驶策略；基础设施与开放世界智能体方面，<strong>SpatialRT</strong> 以纯 CUDA 渲染打破无头集群视觉并发高墙，<strong>AGT</strong> 与 <strong>DriveForge</strong> 分别推进野外受遮挡 4D 重建与多视角实时视频仿真，<strong>PyRUA-Coder 1.0</strong> 与 <strong>RAEM</strong> 则分别以代码残差语境和事后召回情景记忆拓展了跨本体实时操控与长程操作边界。</p>
+<p>今日研究紧密围绕<strong>世界模型从“会画视频”走向“真可控、可交互、可落地的物理底座”</strong>展开三条主线。在世界模型真实性与可控性审计上，<strong>Driving World Models Move the Camera, Not the Scene</strong> 用真实重定时 LiDAR 与双目视差揭穿六大开源驾驶世界模型“相机动了但场景几何没动”的假可控，并定位出规划—几何通道错配；<strong>NaviX-WAM</strong> 则从联合生成内部切入，以 TCAC 稀疏跨模态锚点与 VISTA 轨迹对齐直接缩小视觉与动作脱节鸿沟；<strong>Nostos</strong> 用 0.115% 参数的双槽像素重投影与 Null 槽注意力为流式世界模型补上转身回访的场景持久性。</p>
+<p>在高效世界-动作建模与具身规模化上，<strong>AR-WAM</strong> 用无条件因果历史 KV 缓存叠加单步纯噪声未来与 Dr. GRPO，让单前视相机在 NAVSIM 冲上 94.0 PDMS 且延迟压至 133 ms；<strong>DFM-WAM</strong> 证明 2.3B 纯离散流匹配搭配转移核精确相消 PPO 与视觉变化奖励，即可追平乃至反超 5B–8B 连续基线；<strong>TouchWAM</strong> 以统一触觉潜空间、手部槽位与 8,048 小时人机语料并配高频触觉反射全面刷新触觉灵巧操作榜单且全量开源；<strong>Entangle</strong> 则借严格时空对齐的 V2V 人类演示与同任务对比学习打通零微调上下文操作泛化。</p>
+<p>在端到端闭环规划与 4D 神经仿真底座上，<strong>NaviDrive</strong> 将 SD 地图长视界导航显式拆解为五类元动作与解码器级隔离专家，配合 3DGS 反事实导航增广在 Odyssey 闭环飙升 20 分；<strong>STRIDE</strong> 与 <strong>IGGLoop</strong> 分别沿着多模态 PTv3 自监督实例分解与 176M 无位姿 Looped Transformer 两条路线推进可编辑前馈 4D 驾驶重建；<strong>Making the World React Realistically</strong> 首次打通视觉闭环 MARL 背景车与 3D 锚定动态车灯，而 <strong>WorldOcc</strong> 反其道而行之，用无参数刚性参考帧算子配 91K 对抗策略跑出 1270 FPS 闭环占据仿真并揭示开闭环脱钩。</p>
   </div>
 </section>
 </div>
