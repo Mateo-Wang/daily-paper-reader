@@ -158,6 +158,8 @@
       var heroTitle = document.querySelector('.paper-hero .paper-title-primary, .markdown-section h1');
       var txt = heroTitle ? String(heroTitle.textContent || '').trim() : '论文精读';
       titleEl.textContent = txt || '论文精读';
+    } else if (String(window.location.hash || '').indexOf('/candidates') !== -1) {
+      titleEl.textContent = '高质量候选';
     } else if (String(window.location.hash || '').indexOf('/tutorial') !== -1) {
       titleEl.textContent = '文献综述阅读区';
     } else if (String(window.location.hash || '').indexOf('/research') !== -1) {

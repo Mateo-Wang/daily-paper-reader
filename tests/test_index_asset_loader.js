@@ -155,7 +155,7 @@ async function testJsonAssetsArePrefetchedWithAssetBatch() {
   const urls = appended.map((el) => el.href || el.src || '');
 
   assert.ok(!urls.includes('app/conference-stats.json'));
-  assert.deepEqual(appended.fetches.map((item) => item.url), ['app/conference-stats.json?v=20261212-apple-redesign-7']);
+  assert.deepEqual(appended.fetches.map((item) => item.url), ['app/conference-stats.json?v=20261212-candidates-1']);
   assert.equal(appended.fetches[0].options.cache, 'force-cache');
   assert.ok(appended.jsonPromises['app/conference-stats.json']);
 }
@@ -163,6 +163,7 @@ async function testJsonAssetsArePrefetchedWithAssetBatch() {
 function testPureShellAndPetLoadInDeferredStage() {
   const html = fs.readFileSync('index.html', 'utf8');
   assert.ok(html.includes("path: 'app/pure-shell.js'"), 'pure-shell module should be loaded');
+  assert.ok(html.includes("path: 'app/candidates-watchlist.js'"), 'candidates-watchlist module should be loaded');
   assert.ok(html.includes("path: 'app/momo-pet.js'"), 'momo-pet module should be loaded');
   assert.ok(html.includes('viewport-fit=cover'), 'viewport should enable iOS safe-area support');
   assert.ok(!html.includes('subscriptions.manager.js'), 'removed legacy subscription manager should not load');

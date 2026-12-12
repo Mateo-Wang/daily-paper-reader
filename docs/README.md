@@ -11,6 +11,9 @@
         <span>研究脉络地图</span>
         <span aria-hidden="true">→</span>
       </a>
+      <a class="dpr-home-hero-btn is-secondary" href="#/candidates/README">
+        <span>高质量候选</span>
+      </a>
       <a class="dpr-home-hero-btn is-secondary" href="#/tutorial/README">
         <span>文献综述阅读区</span>
       </a>
@@ -74,6 +77,17 @@
   </div>
 </section>
 </div>
+
+<section class="dpr-home-candidates-card dpr-home-panel" data-dpr-home-candidates aria-label="高质量候选">
+  <div class="dpr-home-panel-header">
+    <div>
+      <p class="dpr-home-candidates-eyebrow">HIGH-QUALITY CANDIDATES</p>
+      <h3 class="dpr-home-candidates-title">高质量候选</h3>
+      <p class="dpr-home-candidates-range">正在加载高质量候选论文…</p>
+    </div>
+    <a class="dpr-home-candidates-cta" href="#/candidates/README">查看全部候选 <span aria-hidden="true">→</span></a>
+  </div>
+</section>
 
 <section class="dpr-home-surveys-card dpr-home-panel" data-dpr-home-surveys aria-label="文献综述阅读区">
   <div class="dpr-home-panel-header">
