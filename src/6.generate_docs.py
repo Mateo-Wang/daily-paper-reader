@@ -1115,6 +1115,9 @@ def build_latest_report_section(
     run_count = max(1, int(run_count or 1))
 
     lines: List[str] = ['<div class="dpr-home-dashboard-grid">']
+    merged_tags_html = _home_dashboard_tags(list(deep_entries) + list(quick_entries))
+    deep_papers_html = _home_dashboard_papers(deep_entries) or '<p class="dpr-home-dashboard-empty">今日暂无精读推荐。</p>'
+    quick_papers_html = _home_dashboard_papers(quick_entries) or '<p class="dpr-home-dashboard-empty">今日暂无速读推荐。</p>'
     lines.extend(
         [
             '<section class="dpr-home-dashboard-card dpr-home-report-card">',
@@ -1130,12 +1133,27 @@ def build_latest_report_section(
             f'    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>{len(deep_entries)}</dd></div>',
             f'    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>{len(quick_entries)}</dd></div>',
             "  </dl>",
-            f'  <p class="dpr-home-dashboard-body">最近更新：{safe_generated_at}<br>状态：{safe_status}</p>',
+            f'  <p class="dpr-home-dashboard-meta">最近更新：{safe_generated_at} · 状态：{safe_status}</p>',
+            '  <div class="dpr-home-report-subsection is-deep">',
+            '    <div class="dpr-home-report-subhead">',
+            '      <span class="dpr-home-report-subtitle">精读推荐</span>',
+            f'      <strong class="dpr-home-report-subcount">{len(deep_entries)} 篇</strong>',
+            "    </div>",
+            f'    <div class="dpr-home-dashboard-body">{deep_papers_html}</div>',
+            "  </div>",
+            '  <div class="dpr-home-report-subsection is-skim">',
+            '    <div class="dpr-home-report-subhead">',
+            '      <span class="dpr-home-report-subtitle">速读推荐</span>',
+            f'      <strong class="dpr-home-report-subcount">{len(quick_entries)} 篇</strong>',
+            "    </div>",
+            f'    <div class="dpr-home-dashboard-body">{quick_papers_html}</div>',
+            "  </div>",
+            f'  <div class="dpr-home-dashboard-tags">{merged_tags_html}</div>' if merged_tags_html else "",
             "</section>",
             '<section class="dpr-home-dashboard-card dpr-home-brief-card">',
             '  <div class="dpr-home-dashboard-header">',
             "    <div>",
-            '      <span class="dpr-home-dashboard-kicker">合并后生成</span>',
+            '      <span class="dpr-home-dashboard-kicker">全局研究视角</span>',
             '      <h3 class="dpr-home-dashboard-title">今日简报</h3>',
             "    </div>",
             '    <strong class="dpr-home-dashboard-count">AI</strong>',
@@ -1146,33 +1164,8 @@ def build_latest_report_section(
             "</section>",
         ]
     )
-
-    for section_class, title, entries in (
-        ("dpr-home-deep-card", "精读推荐", deep_entries),
-        ("dpr-home-skim-card", "速读推荐", quick_entries),
-    ):
-        tags_html = _home_dashboard_tags(entries)
-        papers_html = _home_dashboard_papers(entries)
-        body_html = papers_html or '<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>'
-        lines.extend(
-            [
-                f'<section class="dpr-home-dashboard-card {section_class}">',
-                '  <div class="dpr-home-dashboard-header">',
-                "    <div>",
-                '      <span class="dpr-home-dashboard-kicker">今日累计</span>',
-                f'      <h3 class="dpr-home-dashboard-title">{title}</h3>',
-                "    </div>",
-                f'    <strong class="dpr-home-dashboard-count">{len(entries)} 篇</strong>',
-                "  </div>",
-                '  <div class="dpr-home-dashboard-body">',
-                body_html,
-                "  </div>",
-                f'  <div class="dpr-home-dashboard-tags">{tags_html}</div>' if tags_html else "",
-                "</section>",
-            ]
-        )
     lines.append("</div>")
-    return "\n".join(lines)
+    return "\n".join(line for line in lines if line != "")
 
 
 def normalize_sidebar_tag(tag: str) -> str:

@@ -70,12 +70,14 @@ def test_home_latest_report_renders_one_two_by_two_dashboard():
         run_count=2,
     )
 
-    assert html.count('class="dpr-home-dashboard-card ') == 4
+    assert html.count('class="dpr-home-dashboard-card ') == 2
     assert 'class="dpr-home-dashboard-grid"' in html
     assert "dpr-home-report-card" in html
     assert "dpr-home-brief-card" in html
-    assert "dpr-home-deep-card" in html
-    assert "dpr-home-skim-card" in html
+    assert "dpr-home-deep-card" not in html
+    assert "dpr-home-skim-card" not in html
+    assert "dpr-home-report-subsection is-deep" in html
+    assert "dpr-home-report-subsection is-skim" in html
     assert "今日汇总" in html
     assert "累计更新" in html and "2 次" in html
     assert "共 3 篇" in html
@@ -119,7 +121,7 @@ def test_same_day_home_sync_replaces_the_dashboard_instead_of_appending(tmp_path
 
     content = Path(home_path).read_text(encoding="utf-8")
     assert content.count('class="dpr-home-dashboard-grid"') == 1
-    assert content.count('class="dpr-home-dashboard-card ') == 4
+    assert content.count('class="dpr-home-dashboard-card ') == 2
     assert "累计更新</dt><dd>2 次" in content
     assert "共 3 篇" in content
     assert "合并后重新生成。" in content
