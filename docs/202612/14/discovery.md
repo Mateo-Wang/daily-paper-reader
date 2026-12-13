@@ -33,3 +33,8 @@
 - `[2612.08782]` TASC: Trajectory-Aware Spatiotemporally Coherent Scene Evolution in Plan-Conditioned Driving World Models — 复算分 `7.14`（`below_intake_min_score(7.14<7.6)`）
 - `[2612.04460]` ConVeRT: Verifying Offline VLM Constraints for Weather-Aware Driving Policy Fine-Tuning — 复算分 `7.12`（`below_intake_min_score(7.12<7.6)`）
 - `[2612.03209]` AUC-CoT: Action-Uncertainty-Conditioned Chain-of-Thought Reasoning for Vision-Language-Action Models — 复算分 `6.76`（`below_intake_min_score(6.76<7.6)`）
+
+## 2026-12-14 补采与缺口清零记录（Run 2，02:30 CST）
+- **覆盖缺口清零**：复跑 `daily_fetch.py` 全部成功（`gaps=0`），`cs.CV` / `cs.AI` / `cs.LG` 全量分页及 `huggingface.co`（HF Daily 5 天 + Trending 共 144 篇、HF Blog RSS）均已完整恢复，去重后未读候选增至 **2,939** 篇；`daily_triage.py` 命中 1,931 篇，输出 250 篇清单（驾驶 88、旧作 25、HF 复核 134、X 线索 11）。
+- **Twitter/X 与多源线索补充**：追加执行 6 条公开索引检索（覆盖 `site:x.com` 驾驶/WAM/VLA/机器人方向、`arxiv.org/abs/2612` 公开索引、大厂官网与 OpenReview/知乎/小红书），`x_ids.json` 扩展至 22 条 arXiv ID（新增 `2612.15093`/`2612.15277`/`2612.16278`/`2612.14607`/`2612.10561`/`2612.12818`/`2612.07966` 等线索）；X 登录墙与检索收录延迟限制仍如实保留，未绕过登录或反爬。
+- **全文核验权限边界与高质量候选沉淀**：拟对 22 篇新增高潜力候选做内存 PDF 全文提取时，自定义提取脚本的免沙箱执行被权限策略拒绝。严格遵守「无正文不得冒充全文精读入库」底线，本轮不新增精读条目（完整保留 Run 1 已核验的 13 篇精读笔记与累计状态），将本轮缺口清零后新发现的 17 篇高潜力未精读候选（含 `ForeseeDrive`、`ResWAM`、`DexWM-Bench`、`HumanoidDojo`、`WAM-Policy`、`EleNav`、`RoboDeliberator`、`RoboAct-WorldVLA`、`A Simple World Action Model`、`SAVER`、`STLoD-GS`、`ECOS`、`Code Any Shape`、`SAMTok-v2` 等）通过 `candidates_watchlist.py` 归档至 `docs/candidates/index.json`（当日高质量候选累计 49 篇）。
