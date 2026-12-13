@@ -25,23 +25,23 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-13</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-14</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 12 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 13 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>12</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>13</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-meta">最近更新：2026-12-12 18:59:55 UTC · 状态：成功</p>
+  <p class="dpr-home-dashboard-meta">最近更新：2026-12-13 16:19:24 UTC · 状态：成功</p>
   <div class="dpr-home-report-subsection is-deep">
     <div class="dpr-home-report-subhead">
       <span class="dpr-home-report-subtitle">精读推荐</span>
-      <strong class="dpr-home-report-subcount">12 篇</strong>
+      <strong class="dpr-home-report-subcount">13 篇</strong>
     </div>
-    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Driving World Models Move the Camera, Not the Scene">Driving World Models Move the Camera, Not the Scene</span></li><li><span class="dpr-home-dashboard-paper-title" title="TouchWAM: Unification Unlocks Scale for Tactile Dexterous World Action Models">TouchWAM: Unification Unlocks Scale for Tactile Dexterous World Action Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="AR-WAM: Efficient Streaming World-Action Modeling for Autonomous Driving">AR-WAM: Efficient Streaming World-Action Modeling for Autonomous Driving</span></li></ul></div>
+    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="One Latent World for Heterogeneous LiDARs: A Scan Pattern Agnostic 4D World Model via Direct Ray Decoding">One Latent World for Heterogeneous LiDARs: A Scan Pattern Agnostic 4D World Model via Direct Ray Decoding</span></li><li><span class="dpr-home-dashboard-paper-title" title="DriveOddsBench: Are Driving Video World Models Aligned with Real-World Odds?">DriveOddsBench: Are Driving Video World Models Aligned with Real-World Odds?</span></li><li><span class="dpr-home-dashboard-paper-title" title="Lend Me Your Hands: Exploring Egocentric-Only Pretraining of World Action Models">Lend Me Your Hands: Exploring Egocentric-Only Pretraining of World Action Models</span></li></ul></div>
   </div>
   <div class="dpr-home-report-subsection is-skim">
     <div class="dpr-home-report-subhead">
@@ -50,7 +50,7 @@
     </div>
     <div class="dpr-home-dashboard-body"><p class="dpr-home-dashboard-empty">今日暂无速读推荐。</p></div>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>8</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>6</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>3</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>3</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>2</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>8</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>6</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>5</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>4</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>3</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -61,9 +61,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日研究紧密围绕<strong>世界模型从“会画视频”走向“真可控、可交互、可落地的物理底座”</strong>展开三条主线。在世界模型真实性与可控性审计上，<strong>Driving World Models Move the Camera, Not the Scene</strong> 用真实重定时 LiDAR 与双目视差揭穿六大开源驾驶世界模型“相机动了但场景几何没动”的假可控，并定位出规划—几何通道错配；<strong>NaviX-WAM</strong> 则从联合生成内部切入，以 TCAC 稀疏跨模态锚点与 VISTA 轨迹对齐直接缩小视觉与动作脱节鸿沟；<strong>Nostos</strong> 用 0.115% 参数的双槽像素重投影与 Null 槽注意力为流式世界模型补上转身回访的场景持久性。</p>
-<p>在高效世界-动作建模与具身规模化上，<strong>AR-WAM</strong> 用无条件因果历史 KV 缓存叠加单步纯噪声未来与 Dr. GRPO，让单前视相机在 NAVSIM 冲上 94.0 PDMS 且延迟压至 133 ms；<strong>DFM-WAM</strong> 证明 2.3B 纯离散流匹配搭配转移核精确相消 PPO 与视觉变化奖励，即可追平乃至反超 5B–8B 连续基线；<strong>TouchWAM</strong> 以统一触觉潜空间、手部槽位与 8,048 小时人机语料并配高频触觉反射全面刷新触觉灵巧操作榜单且全量开源；<strong>Entangle</strong> 则借严格时空对齐的 V2V 人类演示与同任务对比学习打通零微调上下文操作泛化。</p>
-<p>在端到端闭环规划与 4D 神经仿真底座上，<strong>NaviDrive</strong> 将 SD 地图长视界导航显式拆解为五类元动作与解码器级隔离专家，配合 3DGS 反事实导航增广在 Odyssey 闭环飙升 20 分；<strong>STRIDE</strong> 与 <strong>IGGLoop</strong> 分别沿着多模态 PTv3 自监督实例分解与 176M 无位姿 Looped Transformer 两条路线推进可编辑前馈 4D 驾驶重建；<strong>Making the World React Realistically</strong> 首次打通视觉闭环 MARL 背景车与 3D 锚定动态车灯，而 <strong>WorldOcc</strong> 反其道而行之，用无参数刚性参考帧算子配 91K 对抗策略跑出 1270 FPS 闭环占据仿真并揭示开闭环脱钩。</p>
+<p>今日研究沿着<strong>世界模型几何解耦与可信度审计、具身数据与闭环强化学习、以及端侧测试时适应</strong>三条主线齐头并进。在物理世界底座的真实性与持久性审计上，<strong>DriveOddsBench</strong> 以预注册精确秩检验与自编码器对齐读数实测 11 款驾驶世界模型，揭穿全员严重低估不确定性且缩放无法自然改善概率校准；<strong>Acting Without Knowing</strong> 跨千余交互物理任务揭示前沿多模态模型“会解题但不懂后果”，新动作迁移甚至逊于静止猜测。与之呼应，<strong>One Latent World</strong> 将紧凑极坐标潜网格与直接射线解码解耦，跨异构激光雷达实现零样本感知跃升；<strong>ONTO（Being Before Seeing）</strong> 以“先立 3D 几何骨架、后挂载体素面外观记忆”的范式将 20 分钟长程重访闭环 PSNR 推升至 22.5–24.6 dB；<strong>WAM-Sim0.1</strong>、<strong>LandV</strong> 与 <strong>PanDWM</strong> 则分别从三层持久化记忆叠加在线流匹配 RL、30/10 非对称视频-无 VAE 雷达双向互惠对齐，以及双半幅全景带配多光心 4D 高斯抬升三条路径推进可控多模态驾驶仿真。</p>
+<p>在具身操作的数据缩放、分层协同与真机闭环后训练上，<strong>Lend Me Your Hands</strong> 通过严格单变量受控实验厘清第一视角人类视频配方，证明逐帧相机系、SKEL 解剖学臂关节与免标定后置 PRoPE 可令 17.5k 小时纯人类预训练在零机器人预训练下逼近机器人预训练近九成增益；<strong>WEVO</strong> 利用 3DGS 仿真冷启动与 11 小时失败 Play 中期训练对齐 20 条真机轨迹，在视频世界模型内跑通闭环稠密 DICE-RL，将 Unitree G1 真机成功率从 23.3% 跃升至 75.0%（同时反证直接仿真 RL 会崩至 10.0%）；<strong>PAT</strong> 将云端编排蒸馏至本地 FP8 模型并以无工具在策略自举配回放微调 VLA，在八大基准与盲测真机上大幅超越脚本演示与 RECAP；<strong>DC-HIL + VRA</strong> 则把人工接管精准路由至冻结 VLA 的残差监督、接管前反事实降权与自适应权限边界，单卡将真机精密插孔与移位压杆成功率推上 70%–80%。</p>
+<p>在端侧推理加速与三维测试时适应上，<strong>AdaVGGT</strong> 冻结前馈几何主干、仅对深度与位姿头注入低秩 LoRA 并跨重叠时间块因果延续优化器动量，在 KITTI Odometry 上将追踪误差直降 66% 至 6.15 m 并全面超越 ORB-SLAM3，同时详尽剖析了未标定内参引发的光度退化陷阱；<strong>PCP</strong> 则以仅 1.9 ms 的标定动作投影先验与多阶滑窗协方差取代传统视觉显著性剪枝，砍掉七成 VLA 视觉令牌实现 1.5 倍端侧提速，并在真机视觉扰动下反向超越未剪枝原模型。</p>
   </div>
 </section>
 </div>
