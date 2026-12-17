@@ -25,7 +25,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-14</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-17</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 13 篇</strong>
@@ -35,13 +35,13 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>13</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-meta">最近更新：2026-12-13 16:19:24 UTC · 状态：成功</p>
+  <p class="dpr-home-dashboard-meta">最近更新：2026-12-17 07:35:20 UTC · 状态：成功</p>
   <div class="dpr-home-report-subsection is-deep">
     <div class="dpr-home-report-subhead">
       <span class="dpr-home-report-subtitle">精读推荐</span>
       <strong class="dpr-home-report-subcount">13 篇</strong>
     </div>
-    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="One Latent World for Heterogeneous LiDARs: A Scan Pattern Agnostic 4D World Model via Direct Ray Decoding">One Latent World for Heterogeneous LiDARs: A Scan Pattern Agnostic 4D World Model via Direct Ray Decoding</span></li><li><span class="dpr-home-dashboard-paper-title" title="DriveOddsBench: Are Driving Video World Models Aligned with Real-World Odds?">DriveOddsBench: Are Driving Video World Models Aligned with Real-World Odds?</span></li><li><span class="dpr-home-dashboard-paper-title" title="Lend Me Your Hands: Exploring Egocentric-Only Pretraining of World Action Models">Lend Me Your Hands: Exploring Egocentric-Only Pretraining of World Action Models</span></li></ul></div>
+    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="LaDrive: End-to-End Driving Can Be Simpler Than You Think with World-Action Models">LaDrive: End-to-End Driving Can Be Simpler Than You Think with World-Action Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Scaling Native Robot Control in Foundation Models from Pre-Training to Real-Time Deployment">Scaling Native Robot Control in Foundation Models from Pre-Training to Real-Time Deployment</span></li><li><span class="dpr-home-dashboard-paper-title" title="MCL-VLA: Multiple Choice Driving with Vision-Language-Action Models">MCL-VLA: Multiple Choice Driving with Vision-Language-Action Models</span></li></ul></div>
   </div>
   <div class="dpr-home-report-subsection is-skim">
     <div class="dpr-home-report-subhead">
@@ -50,7 +50,7 @@
     </div>
     <div class="dpr-home-dashboard-body"><p class="dpr-home-dashboard-empty">今日暂无速读推荐。</p></div>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>8</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>6</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>5</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>4</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>3</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>8</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>7</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>6</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>6</strong></span><span class="dpr-home-dashboard-tag">8.6 <strong>2</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -61,9 +61,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日研究沿着<strong>世界模型几何解耦与可信度审计、具身数据与闭环强化学习、以及端侧测试时适应</strong>三条主线齐头并进。在物理世界底座的真实性与持久性审计上，<strong>DriveOddsBench</strong> 以预注册精确秩检验与自编码器对齐读数实测 11 款驾驶世界模型，揭穿全员严重低估不确定性且缩放无法自然改善概率校准；<strong>Acting Without Knowing</strong> 跨千余交互物理任务揭示前沿多模态模型“会解题但不懂后果”，新动作迁移甚至逊于静止猜测。与之呼应，<strong>One Latent World</strong> 将紧凑极坐标潜网格与直接射线解码解耦，跨异构激光雷达实现零样本感知跃升；<strong>ONTO（Being Before Seeing）</strong> 以“先立 3D 几何骨架、后挂载体素面外观记忆”的范式将 20 分钟长程重访闭环 PSNR 推升至 22.5–24.6 dB；<strong>WAM-Sim0.1</strong>、<strong>LandV</strong> 与 <strong>PanDWM</strong> 则分别从三层持久化记忆叠加在线流匹配 RL、30/10 非对称视频-无 VAE 雷达双向互惠对齐，以及双半幅全景带配多光心 4D 高斯抬升三条路径推进可控多模态驾驶仿真。</p>
-<p>在具身操作的数据缩放、分层协同与真机闭环后训练上，<strong>Lend Me Your Hands</strong> 通过严格单变量受控实验厘清第一视角人类视频配方，证明逐帧相机系、SKEL 解剖学臂关节与免标定后置 PRoPE 可令 17.5k 小时纯人类预训练在零机器人预训练下逼近机器人预训练近九成增益；<strong>WEVO</strong> 利用 3DGS 仿真冷启动与 11 小时失败 Play 中期训练对齐 20 条真机轨迹，在视频世界模型内跑通闭环稠密 DICE-RL，将 Unitree G1 真机成功率从 23.3% 跃升至 75.0%（同时反证直接仿真 RL 会崩至 10.0%）；<strong>PAT</strong> 将云端编排蒸馏至本地 FP8 模型并以无工具在策略自举配回放微调 VLA，在八大基准与盲测真机上大幅超越脚本演示与 RECAP；<strong>DC-HIL + VRA</strong> 则把人工接管精准路由至冻结 VLA 的残差监督、接管前反事实降权与自适应权限边界，单卡将真机精密插孔与移位压杆成功率推上 70%–80%。</p>
-<p>在端侧推理加速与三维测试时适应上，<strong>AdaVGGT</strong> 冻结前馈几何主干、仅对深度与位姿头注入低秩 LoRA 并跨重叠时间块因果延续优化器动量，在 KITTI Odometry 上将追踪误差直降 66% 至 6.15 m 并全面超越 ORB-SLAM3，同时详尽剖析了未标定内参引发的光度退化陷阱；<strong>PCP</strong> 则以仅 1.9 ms 的标定动作投影先验与多阶滑窗协方差取代传统视觉显著性剪枝，砍掉七成 VLA 视觉令牌实现 1.5 倍端侧提速，并在真机视觉扰动下反向超越未剪枝原模型。</p>
+<p>今日研究围绕<strong>世界动作模型潜空间与接口重塑、原生视觉语言控制与高效后训练，以及世界模型与智能体闭环评测的科学审计</strong>三条主线纵深展开。在世界模型究竟该在何种空间与接口上落地这一核心分歧上，<strong>LaDrive</strong> 证明在冻结通用 VFM 上用场景预测、动作规划与特征重建三梯度联合塑形超紧致潜空间，仅靠单前视零标注即可在 NAVSIM、HUGSIM、AlpaSim 与 Odyssey 四大闭环基准击败百亿参数或视频像素世界模型；<strong>WindowWorld0</strong> 从大规模双臂预训练审计中得出呼应结论——视频与动作梯度近似正交（余弦仅 0.003），修好分视角独立编码、2+2 异频时间窗与实测法兰相对位姿带来的真机收益（+23.0 pp）远超追加七千小时遥操数据；<strong>HWM-0</strong> 则从规模上限探索十万小时统一世界建模与模态对齐 RoPE，横扫十项仿真（含三项灵巧手榜）并量化人手视频缩放律，但真机组合任务的“高进度低完成”也暴露了大底座的收尾瓶颈；在车端部署侧，<strong>BADAS-3-Edge</strong> 凭借 2,000 万段行车记录仪先验与双相位共享权重 KV 缓存流，首次把四任务世界模型塞进 2.9 W / 1 GB 芯片实现 8 Hz 三小时零超时运行；<strong>DriveRSI</strong> 则探索在单 MoT 架构内融合策略、模拟器与评估器并做动态失败重挖 Flow-GRPO，产出极具实战价值的防崩塌配方。</p>
+<p>在策略架构与强化学习后训练范式上，<strong>SPAR</strong> 打通了无动作头原生 VLM 从回放数据引擎、45B 具身 CPT、22 词元运动学短思维链共微调、周期免疫 FDPO 强化学习到状态保护混合量化 CUDA 巨核的全生命周期，不仅将系统二空间推理内化为单卡 92 ms 零思维链控制，还用 16 基准审计揭露了多款工业 VLA 的通用能力塌陷；<strong>MCL-VLA</strong> 以仅 +4% 耗时在轻量驾驶 VLA 尾部嵌入因果多选查询与 0.11% 参数冻结假设后训练打分器，登顶 Bench2Drive 与 Fail2Drive 纯视觉 VLA 并以 1/16 参数在实景 AlpaSim 超越 10.5B Alpamayo；<strong>Track Action Model（TAM）</strong> 直接重塑 3D 视频点追踪器为参考锚定动作策略，借全程联合稠密轨迹监督在物体大幅位姿偏移与 LIBERO-PRO 位置互换上实现断层外推；<strong>ReOPD</strong> 以极简的主从符号共识化解师生梯度冲突，让 1B 剪枝学生以 2.1 倍速在仿真与双臂真机全面反超 4B 教师；<strong>MemoryDP</strong> 则用 14.5M 三层轻量记忆配合跨集记忆交换因果验真，攻克千步级状态歧义操作。</p>
+<p>在智能体边界与世界模型可信度审计上，三项工作共同拉高了领域的科学准绳。<strong>REINS</strong> 开源了智能体驾驶脚手架，证明未经驾驶微调的 Gemini 4 Neon 借代码沙盒即可刷新 Bench2Drive 纯图像纪录并成为 Fail2Drive 长尾泛化唯一零退化方法，更用受控消融坐实“讲清车身控制胜过完美感知”；与此同时，<strong>Correlation Is Not Agreement（TwinTrial）</strong> 经 419 次配对真机审计揭穿高聚合排序相关性（τ=1.00）背后潜藏着近半单次裁决错误、八成画面清晰的“干净假失败”以及反预测的 VLM 裁判置信度（AUROC 0.37）；<strong>Can a Driving World Model Take Both Exits?</strong> 则从数学可辨识性出发，用三阶段反事实审计揭露双出口基准存在全区间通关的闭眼捷径，且生成后纯显示贴图即可让运动观测器凭空制造虚假交互，为下一代世界模型基准划定了必须先过的反捷径底线。</p>
   </div>
 </section>
 </div>
