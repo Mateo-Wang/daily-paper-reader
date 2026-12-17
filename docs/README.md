@@ -25,23 +25,23 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-17</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-18</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 13 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 14 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>13</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>14</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-meta">最近更新：2026-12-17 07:35:20 UTC · 状态：成功</p>
+  <p class="dpr-home-dashboard-meta">最近更新：2026-12-17 18:57:25 UTC · 状态：成功</p>
   <div class="dpr-home-report-subsection is-deep">
     <div class="dpr-home-report-subhead">
       <span class="dpr-home-report-subtitle">精读推荐</span>
-      <strong class="dpr-home-report-subcount">13 篇</strong>
+      <strong class="dpr-home-report-subcount">14 篇</strong>
     </div>
-    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="LaDrive: End-to-End Driving Can Be Simpler Than You Think with World-Action Models">LaDrive: End-to-End Driving Can Be Simpler Than You Think with World-Action Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Scaling Native Robot Control in Foundation Models from Pre-Training to Real-Time Deployment">Scaling Native Robot Control in Foundation Models from Pre-Training to Real-Time Deployment</span></li><li><span class="dpr-home-dashboard-paper-title" title="MCL-VLA: Multiple Choice Driving with Vision-Language-Action Models">MCL-VLA: Multiple Choice Driving with Vision-Language-Action Models</span></li></ul></div>
+    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="ReWAM: A Unified Framework for Representation-Centric Analysis of World-Action Modeling">ReWAM: A Unified Framework for Representation-Centric Analysis of World-Action Modeling</span></li><li><span class="dpr-home-dashboard-paper-title" title="Cosmos-Latent-Policy: Video Foundation Model is Action Policy Learner in Latent Space">Cosmos-Latent-Policy: Video Foundation Model is Action Policy Learner in Latent Space</span></li><li><span class="dpr-home-dashboard-paper-title" title="Lento 1.0: Unlocking Real-time Generalist Robot-Use Agents via Minimal-Complete Interfaces">Lento 1.0: Unlocking Real-time Generalist Robot-Use Agents via Minimal-Complete Interfaces</span></li></ul></div>
   </div>
   <div class="dpr-home-report-subsection is-skim">
     <div class="dpr-home-report-subhead">
@@ -50,7 +50,7 @@
     </div>
     <div class="dpr-home-dashboard-body"><p class="dpr-home-dashboard-empty">今日暂无速读推荐。</p></div>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>8</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>7</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>6</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>6</strong></span><span class="dpr-home-dashboard-tag">8.6 <strong>2</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>6</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>6</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>6</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>5</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>4</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -61,9 +61,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日研究围绕<strong>世界动作模型潜空间与接口重塑、原生视觉语言控制与高效后训练，以及世界模型与智能体闭环评测的科学审计</strong>三条主线纵深展开。在世界模型究竟该在何种空间与接口上落地这一核心分歧上，<strong>LaDrive</strong> 证明在冻结通用 VFM 上用场景预测、动作规划与特征重建三梯度联合塑形超紧致潜空间，仅靠单前视零标注即可在 NAVSIM、HUGSIM、AlpaSim 与 Odyssey 四大闭环基准击败百亿参数或视频像素世界模型；<strong>WindowWorld0</strong> 从大规模双臂预训练审计中得出呼应结论——视频与动作梯度近似正交（余弦仅 0.003），修好分视角独立编码、2+2 异频时间窗与实测法兰相对位姿带来的真机收益（+23.0 pp）远超追加七千小时遥操数据；<strong>HWM-0</strong> 则从规模上限探索十万小时统一世界建模与模态对齐 RoPE，横扫十项仿真（含三项灵巧手榜）并量化人手视频缩放律，但真机组合任务的“高进度低完成”也暴露了大底座的收尾瓶颈；在车端部署侧，<strong>BADAS-3-Edge</strong> 凭借 2,000 万段行车记录仪先验与双相位共享权重 KV 缓存流，首次把四任务世界模型塞进 2.9 W / 1 GB 芯片实现 8 Hz 三小时零超时运行；<strong>DriveRSI</strong> 则探索在单 MoT 架构内融合策略、模拟器与评估器并做动态失败重挖 Flow-GRPO，产出极具实战价值的防崩塌配方。</p>
-<p>在策略架构与强化学习后训练范式上，<strong>SPAR</strong> 打通了无动作头原生 VLM 从回放数据引擎、45B 具身 CPT、22 词元运动学短思维链共微调、周期免疫 FDPO 强化学习到状态保护混合量化 CUDA 巨核的全生命周期，不仅将系统二空间推理内化为单卡 92 ms 零思维链控制，还用 16 基准审计揭露了多款工业 VLA 的通用能力塌陷；<strong>MCL-VLA</strong> 以仅 +4% 耗时在轻量驾驶 VLA 尾部嵌入因果多选查询与 0.11% 参数冻结假设后训练打分器，登顶 Bench2Drive 与 Fail2Drive 纯视觉 VLA 并以 1/16 参数在实景 AlpaSim 超越 10.5B Alpamayo；<strong>Track Action Model（TAM）</strong> 直接重塑 3D 视频点追踪器为参考锚定动作策略，借全程联合稠密轨迹监督在物体大幅位姿偏移与 LIBERO-PRO 位置互换上实现断层外推；<strong>ReOPD</strong> 以极简的主从符号共识化解师生梯度冲突，让 1B 剪枝学生以 2.1 倍速在仿真与双臂真机全面反超 4B 教师；<strong>MemoryDP</strong> 则用 14.5M 三层轻量记忆配合跨集记忆交换因果验真，攻克千步级状态歧义操作。</p>
-<p>在智能体边界与世界模型可信度审计上，三项工作共同拉高了领域的科学准绳。<strong>REINS</strong> 开源了智能体驾驶脚手架，证明未经驾驶微调的 Gemini 4 Neon 借代码沙盒即可刷新 Bench2Drive 纯图像纪录并成为 Fail2Drive 长尾泛化唯一零退化方法，更用受控消融坐实“讲清车身控制胜过完美感知”；与此同时，<strong>Correlation Is Not Agreement（TwinTrial）</strong> 经 419 次配对真机审计揭穿高聚合排序相关性（τ=1.00）背后潜藏着近半单次裁决错误、八成画面清晰的“干净假失败”以及反预测的 VLM 裁判置信度（AUROC 0.37）；<strong>Can a Driving World Model Take Both Exits?</strong> 则从数学可辨识性出发，用三阶段反事实审计揭露双出口基准存在全区间通关的闭眼捷径，且生成后纯显示贴图即可让运动观测器凭空制造虚假交互，为下一代世界模型基准划定了必须先过的反捷径底线。</p>
+<p>今日研究沿着<strong>世界模型潜空间与去视频化提速、实时交互接口与多时间尺度闭环控制，以及驾驶闭环评测与多传感器仿真可信度</strong>三条主线形成高度呼应。在世界动作模型最核心的“表征选择与推理延迟”分歧上，<strong>ReWAM</strong> 在统一 698M 流匹配骨架下控制变量横评九种世界表征，揭示了动作恢复、世界-动作一致性与规划得分间的强相关律，确立自监督视觉特征（DINOv3）全面领先像素 VAE 与 BEV，并通过 <strong>ETI-cache</strong> 反转因果掩码实现训练期世界监督直传动作专家、推理期 59 ms 纯动作执行；在机器人侧，<strong>Cosmos-Latent-Policy</strong> 给出了异曲同工的突破——用仅 1.05M 参数的潜空间查询网关从冻结 16B 视频生成器榨取运动先验，策略阶段彻底卸掉视频生成器实现五倍提速，在四大仿真与 UR7e 真机全面反超原百亿底座；表征底层方面，<strong>360°-JEPA</strong> 则证明沿球面旋转精确物理射线做潜空间对齐，仅需 1.5 卡时零推理开销即可让普通平面 ViT 几乎抹平 360° 极区塌陷并单调扩展至 6.7B。</p>
+<p>在具身操控与实时控制范式上，多篇工作从接口、触觉、记忆与数据四个切口合力突破泛化与延迟瓶颈。<strong>Lento 1.0</strong> 揭示智能体-机器人接口（ARI）的偏差-方差倒 U 律，以五原语极简完备接口配合无思维链纯仿真闭环微调与 RUAInfer 云边重叠加速，让开源 27B 模型在八大仿真均分反超闭源旗舰并将真机延迟压至 0.89 秒；<strong>TouchCompass（Touch in the Loop）</strong> 携 3.2 万条含恢复轨迹的 TouchAtlas 数据集，用中层流式交互调制在多步去噪途中注入实时触觉与执行残差，根治异步动作块边界跳变并在接触密集真机任务大幅领先；<strong>HERM-VLA</strong> 以零额外编码器的单视角键值检索与循环工作记忆，仅增 16 ms 即让长程非马尔可夫操作跃升近 16 个百分点；<strong>Web-VLA</strong> 从 150 万小时野生视频提炼 8.5 万小时三维手部动作，证实第三视角多样性在近万小时第一视角与真机数据之上仍带来决定性泛化增量；在强化学习与抗扰侧，<strong>TrustIntervene</strong> 让掩码深度世界模型在执行前认证自动恢复动作将真机人工接管率大降四成，<strong>STAR</strong> 则通过“先学控制再离线对齐表征”零交互大幅拉升视觉 RL 与扩散策略的抗扰上限。</p>
+<p>在自动驾驶推理、底盘安全与闭环仿真评测上，五项工作共同把研究推向更贴近真实物理与长尾交互的深水区。<strong>LaVLA</strong> 拆穿隐式思维链中大容量解码器绕过隐变量与梯度浪费的症结，以证据-动作链路监督、0.8B 无旁路解码器与失配加权刷新规划表现；<strong>ChassisHarness</strong> 在亚毫秒级确定性四支柱控制内核与异步大模型间建立向上物理能力包络合约，在低附着幻觉与推理卡顿下彻底消除甩尾；<strong>RigSplat</strong> 首次在动态高斯仿真器中统一异步共享刚体位姿、外参精修与相机/激光雷达/毫米波三模态渲染，令零微调下游 3D 检测器大幅回血；而 <strong>ReCast（Do Occupancy World Models Really Follow Actions?）</strong> 与 <strong>Scene2Flow</strong> 分别从“反事实轨迹动作忠实度”与“端到端策略对周边车流的振荡与拥堵外溢”切入，前者用相对位姿绑定可变形注意力大幅修复分布外失控，后者用碰撞分期与暴露归一化协议戳破了自车中心评测与粗放统计口径的盲区。</p>
   </div>
 </section>
 </div>
