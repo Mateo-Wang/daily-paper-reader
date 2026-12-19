@@ -27,6 +27,10 @@ function testThemeCssStructureAndResponsiveTiers() {
   assert.ok(css.includes('html.dpr-dark') && css.includes('body.dpr-dark .content'), 'dark mode must paint html and .content canvas dark');
   assert.ok(css.includes('overscroll-behavior: contain'), 'sidebar must isolate overscroll from main content');
   assert.ok(css.includes('@media (min-width: 1024px)') && css.includes('height: 100dvh !important'), 'desktop/tablet landscape must use independent disjoint scroll panes');
+  const desktopPane = css.match(/@media \(min-width: 1024px\)\s*\{[^@]*?section\.content,\s*\.content\s*\{([^}]+)\}/)?.[1];
+  assert.match(desktopPane, /align-items:\s*flex-start/, 'article must grow beyond the scroll pane so its padding follows the last paragraph');
+  const folio = fs.readFileSync('app/folio.css', 'utf8');
+  assert.match(folio, /\.dpr-paper-page article\.markdown-section\s*\{[^}]*padding-bottom:[^;]*dvh[^;]*safe-area-inset-bottom/, 'paper needs reading room below the last line on desktop and mobile');
   assert.ok(css.includes('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important'), 'mobile paper hero actions must use 2-column grid');
 }
 
