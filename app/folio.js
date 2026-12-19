@@ -7,7 +7,7 @@
   const localRoute = value => typeof value === 'string' && /^(?:\d{6}\/\d{2}|\d{8}-\d{8}|conference\/[^/?#]+)\/[^/?#]+$/.test(value)
     && !value.includes('..');
   const matches = (p, query) => {
-    const text = [p.title, p.id, p.date, p.summary, p.mechanism, p.route, p.note, ...(p.tags || [])].join(' ').toLowerCase();
+    const text = [p.title, p.id, p.date, p.summary, p.mechanism, p.route, ...(p.tags || [])].join(' ').toLowerCase();
     return query.toLowerCase().trim().split(/\s+/).every(term => text.includes(term));
   };
   const dailyRows = day => (day.papers || []).filter(p => localRoute(p.route)).map(p => ({
@@ -16,9 +16,8 @@
     score: Number(p.score) || 0
   })).sort((a, b) => Number(b.priority) - Number(a.priority) || a.rank - b.rank || b.score - a.score);
 
-  function searchRows(map, candidates, saved) {
-    const papers = (map?.papers || []).filter(p => localRoute(p.route))
-      .map(p => ({ ...p, note: saved[p.route]?.note }));
+  function searchRows(map, candidates) {
+    const papers = (map?.papers || []).filter(p => localRoute(p.route));
     const seen = new Set(papers.map(p => p.id));
     for (const day of candidates?.days || []) {
       for (const p of day.items || []) {
@@ -41,12 +40,12 @@
   let current = null;
   let library;
   let refreshHome;
+  let lastEdition;
   let dialog;
   let sections = [];
   let markerObserver;
   const symbols = {
     save: 'M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4Z',
-    notes: 'M13 5H4v15h15v-9M10 14l1-4 8-8 3 3-8 8Z',
     book: 'M2 5q5-2 10 1 5-3 10-1v15q-5-2-10 0-5-2-10 0ZM12 6v14',
     list: 'M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5',
     arrow: 'M4 12h16m-6-6 6 6-6 6',
@@ -144,13 +143,6 @@
     const dir = date.slice(0, 7).replace('-', '') + '/' + date.slice(-2);
     // The navigation already links to both full collections.
     root.querySelectorAll('[data-dpr-home-candidates], [data-dpr-home-surveys]').forEach(el => el.remove());
-    let day;
-    try { day = await loadJson('docs/' + dir + '/_daily_state.json'); }
-    catch { return; } // Leave the complete static report usable on legacy forks.
-    if (!grid.isConnected || day.date !== date.replaceAll('-', '')) return;
-    const rows = dailyRows(day);
-    if (!rows.length) return;
-    const count = rows.filter(p => p.priority).length;
     const weekday = new Date(date + 'T12:00:00').toLocaleDateString('zh-CN', { weekday: 'long' });
     const brief = grid.querySelector('.dpr-home-brief-card .dpr-home-dashboard-body p')?.textContent || '';
     const subject = brief.split(/[。！？]/)[0];
@@ -167,7 +159,9 @@
       <div class="folio-report"></div>
     </details>
     ${intro ? `<p class="folio-intro">${escape(intro)}</p>` : ''}
-    <div class="folio-filter"></div><div class="folio-list"></div><footer class="folio-stats"></footer>`;
+    <div class="folio-filter" hidden></div>
+    <div class="folio-list" aria-busy="true"><p class="folio-empty" role="status">正在加载论文…</p></div>
+    <footer class="folio-stats"></footer>`;
     grid.before(issue);
     // Older editions nested both reading lists in the totals card.
     // Move existing nodes, preserving the original counts and static text.
@@ -182,14 +176,20 @@
     }
     issue.querySelector('.folio-report').append(grid);
     const filter = issue.querySelector('.folio-filter');
-    let mode = count ? 'priority' : 'all';
     const list = issue.querySelector('.folio-list');
+    const revision = grid.querySelector('.dpr-home-dashboard-meta')?.textContent.trim();
+    let rows = lastEdition?.date === date && lastEdition.revision === revision ? lastEdition.rows : [];
+    let mode;
     function refresh() {
       if (!issue.isConnected) return;
+      if (!rows.length) return;
       const reads = window.DPRSidebar?.getReadState() || {};
       const saved = desk();
       const unread = rows.filter(p => !reads[p.route]);
       const groups = { priority: rows.filter(p => p.priority), all: rows, unread };
+      mode ||= groups.priority.length ? 'priority' : 'all';
+      filter.hidden = false;
+      list.removeAttribute('aria-busy');
       filter.innerHTML = Object.entries({ priority: '优先精读', all: '全部', unread: '未读' }).map(([k, name]) =>
         `<button type="button" data-scope="${k}" aria-pressed="${mode === k}">${name} <small>${groups[k].length}</small></button>`).join('');
       list.innerHTML = groups[mode].map(p =>
@@ -209,6 +209,8 @@
       refresh();
       filter.querySelector('[aria-pressed=true]').focus({ preventScroll: true });
     });
+    // Move the static report into the new layout before the first network wait.
+    // Return visits can show this edition immediately while it revalidates.
     refreshHome = refresh;
     refresh();
     attachUpdates(root, issue.querySelector('.folio-stats'));
@@ -217,6 +219,25 @@
       if (res.ok && issue.isConnected) issue.querySelector('.folio-stats').insertAdjacentHTML(
         'beforeend', `<a href="#/${dir}/discovery">检索记录</a>`);
     }).catch(() => {});
+
+    let next;
+    try {
+      const day = await loadJson('docs/' + dir + '/_daily_state.json');
+      if (day.date === date.replaceAll('-', '')) next = dailyRows(day);
+    } catch { /* Keep the current edition or its static brief available. */ }
+    if (!issue.isConnected) return;
+    if (!next?.length) {
+      if (!rows.length) {
+        issue.querySelector('.folio-brief').open = true;
+        list.removeAttribute('aria-busy');
+        list.textContent = '';
+      }
+      return;
+    }
+    if (JSON.stringify(next) === JSON.stringify(rows)) return;
+    rows = next;
+    lastEdition = { date, revision, rows };
+    refresh();
   }
 
   function openDialog(title, body) {
@@ -245,23 +266,21 @@
   document.addEventListener('dpr-reading-settings', readingSettings);
 
   function shelf(kind) {
-    const saved = desk();
     const searching = kind === 'find';
-    const tabs = { desk: '稍后读', notes: '笔记', history: '最近阅读' };
+    const tabs = { desk: '稍后读', history: '最近阅读' };
     const controls = searching ? '' : `<div class="folio-tabs">${Object.entries(tabs).map(([key, label]) =>
       action(key, label, '', `aria-pressed="${kind === key}"`)).join('')}</div>`;
     const el = openDialog(searching ? '搜索论文' : '我的书桌', `${controls}
-      <input class="folio-search" type="search" placeholder="${searching ? '标题、标签、机制或笔记关键词' : '搜索当前列表'}" aria-label="${searching ? '搜索论文' : '搜索书桌'}">
+      <input class="folio-search" type="search" placeholder="${searching ? '搜索标题、标签或研究方法' : '搜索当前列表'}" aria-label="${searching ? '搜索论文' : '搜索书桌'}">
       <div class="folio-results" aria-live="polite"></div>`);
     const input = el.querySelector('input');
     const results = el.querySelector('.folio-results');
-    let items = Object.entries(saved).map(([route, p]) => ({ ...p, route }))
-      .filter(p => localRoute(p.route) && (kind === 'desk' ? p.saved : kind === 'notes' ? p.note : p.seen))
+    let items = searching ? [] : Object.entries(desk()).map(([route, p]) => ({ ...p, route }))
+      .filter(p => localRoute(p.route) && (kind === 'desk' ? p.saved : p.seen))
       .sort((a, b) => kind === 'history' ? b.seen - a.seen : b.updated - a.updated);
     if (!searching) {
       input.hidden = !items.length;
-      results.insertAdjacentHTML('afterend', `<footer><span>仅保存在本机浏览器</span>
-        ${kind === 'notes' && items.length ? action('export', '导出 Markdown') : ''}</footer>`);
+      results.insertAdjacentHTML('afterend', '<footer>仅保存在本机浏览器</footer>');
     }
     let limit = 60;
     let warning = '';
@@ -273,9 +292,9 @@
           <strong>${escape(p.title)}</strong><small>候选 · 原文 ↗　${escape(p.summary)}</small>
         </a></div>` :
         `<div class="folio-result"><button data-folio="open" data-route="${escape(p.route)}">
-          <strong>${escape(p.title)}</strong><small>${escape(p.note || p.summary || p.date || p.route.slice(0, 9))}</small>
+          <strong>${escape(p.title)}</strong><small>${escape(p.summary || p.date || p.route.slice(0, 9))}</small>
         </button>${pin(p, saved)}</div>`).join('') || `<p class="folio-empty">${input.value ? '没有匹配的论文' :
-          ({ desk: '点击论文旁的书签图标，添加到稍后读。', notes: '阅读时用「笔记」记录想法或摘录原文。', history: '最近打开的论文会出现在这里。', find: '暂无可检索论文。' })[kind]}</p>`;
+          ({ desk: '点击论文旁的书签图标，添加到稍后读。', history: '最近打开的论文会出现在这里。', find: '暂无可检索论文。' })[kind]}</p>`;
       if (warning) results.insertAdjacentHTML('afterbegin', '<p role="status">' + warning + '</p>');
       if (filtered.length > limit) {
         results.insertAdjacentHTML('beforeend', action('more', `显示更多 · 还有 ${filtered.length - limit} 篇`));
@@ -301,52 +320,12 @@
         library = null;
         warning = '部分索引未加载，重新打开搜索可重试。';
       }
-      items = searchRows(map.value, candidates.value, saved);
+      items = searchRows(map.value, candidates.value);
       show();
     }).catch(() => {
       library = null;
       results.textContent = '论文库暂时无法加载，请重新打开搜索。';
     });
-  }
-
-  function editNote() {
-    if (!current) return;
-    const selected = window.getSelection();
-    const quote = selected?.anchorNode && $('.dpr-page-content')?.contains(selected.anchorNode)
-      ? selected.toString().trim() : '';
-    const paper = current;
-    const note = desk()[paper.route]?.note || '';
-    const el = openDialog('阅读笔记', `<p class="folio-caption">${escape(paper.title)}</p>
-      <textarea aria-label="阅读笔记内容" placeholder="记下值得复现的方法、证据或疑问…"></textarea>
-      <footer><span role="status">只保存在本机浏览器</span>
-      ${action('notes', '全部笔记')}</footer>`);
-    const area = el.querySelector('textarea');
-    area.value = note;
-    const save = () => {
-      el.querySelector('[role=status]').textContent = update(paper, { note: area.value })
-        ? '已自动保存到本机' : '保存失败，请复制笔记';
-    };
-    area.oninput = save;
-    if (quote) {
-      area.value += (note ? '\n\n' : '') + '> ' + quote.replaceAll('\n', '\n> ') + '\n\n';
-      save();
-    }
-    area.focus();
-    area.setSelectionRange(area.value.length, area.value.length);
-  }
-
-  function exportNotes() {
-    const text = Object.entries(desk()).filter(([route, row]) => localRoute(route) && row.note)
-      .map(([route, row]) => `## [${row.title}](${location.href.split('#')[0]}#/${route})\n\n${row.note}`).join('\n\n---\n\n');
-    if (!text) {
-      dialog.querySelector('footer span').textContent = '暂无笔记可导出';
-      return;
-    }
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
-    link.download = 'Folio-notes.md';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 
   function renderPaper(root, paperId, meta) {
@@ -360,6 +339,7 @@
     if (info) {
       const details = document.createElement('details');
       details.className = 'folio-info';
+      details.open = true;
       details.innerHTML = '<summary>论文信息与导出</summary>';
       info.before(details);
       details.append(info);
@@ -374,7 +354,6 @@
     const strip = document.createElement('div');
     strip.className = 'folio-strip';
     strip.innerHTML = `${sections.length ? action('sections', '目录', 'list') : ''}
-      ${action('edit', '笔记', 'notes', 'title="选中正文再打开笔记，可自动摘录"')}
       ${pin(current)}
       ${action('focus', '专注', 'focus', 'aria-pressed="false"')}
       ${sections[saved?.section] && saved.section > 0 ? action('resume', '接着读', 'arrow') : ''}`;
@@ -408,19 +387,13 @@
     }
   }
 
-  // Preserve a text selection when clicking the note button.
-  document.addEventListener('mousedown', e => {
-    if (e.target.closest('[data-folio=edit]') && !window.getSelection()?.isCollapsed) e.preventDefault();
-  });
   document.addEventListener('click', e => {
     const button = e.target.closest('[data-folio]');
     if (!button) return;
     const { folio, route, title } = button.dataset;
-    if (['desk', 'history', 'notes', 'find'].includes(folio)) shelf(folio);
+    if (['desk', 'history', 'find'].includes(folio)) shelf(folio);
     if (folio === 'settings') readingSettings();
     if (folio === 'close') dialog.close();
-    if (folio === 'edit') editNote();
-    if (folio === 'export') exportNotes();
     if (folio === 'focus') changeFocus(!document.body.classList.contains('folio-focus'));
     if (folio === 'open' && localRoute(route)) {
       dialog?.close();

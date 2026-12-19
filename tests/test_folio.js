@@ -14,7 +14,7 @@ const rows = dailyRows({ papers: [paper, { ...paper, route: route + '-2', score:
 assert.equal(rows.length, 2);
 assert.equal(rows[0].route, route + '-2');
 assert.ok(matches(rows[1], '  jepa   DYNAMICS 视频'));
-assert.ok(matches({ ...rows[0], note: '待复现' }, '待复现 jepa'));
+assert.equal(matches({ ...rows[0], note: '待复现' }, '待复现 jepa'), false);
 assert.equal(matches(rows[1], 'jepa 导航'), false);
 assert.deepEqual(dailyRows({}), []);
 
@@ -24,8 +24,8 @@ const merged = searchRows({ papers: [{ ...rows[0], route, id: 'read' }] }, {
     { id: 'read', url: 'https://arxiv.org/abs/456' },
     { id: 'invalid', url: 'javascript:alert(1)' },
   ] }],
-}, { [route]: { note: '复现' } });
+});
 assert.equal(merged.length, 2);
 assert.ok(matches(merged[0], '候选 vla'));
-assert.ok(matches(merged[1], '复现'));
-assert.equal(searchRows(null, null, {}).length, 0);
+assert.ok(matches(merged[1], 'jepa dynamics'));
+assert.equal(searchRows(null, null).length, 0);

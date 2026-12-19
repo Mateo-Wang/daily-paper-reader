@@ -2973,7 +2973,8 @@ window.$docsify = {
             codeLink = '';
           }
         }
-        lines.push(`<p><strong>代码开源</strong>: ${escapeHtml(codeStatus)}${codeLink ? ` · <a href="${escapeHtml(codeLink)}" target="_blank" rel="noopener noreferrer">项目链接</a>` : ''}</p>`);
+        const statusLabel = codeLink ? codeStatus.replace('（' + codeUrl + '）', '').trim() || codeStatus : codeStatus;
+        lines.push(`<p><strong>代码开源</strong>: ${escapeHtml(statusLabel)}${codeLink ? ` · <a href="${escapeHtml(codeLink)}" target="_blank" rel="noopener noreferrer">项目链接</a>` : ''}</p>`);
         lines.push(
           '<p class="paper-meta-link-row paper-meta-obsidian-row" data-obsidian-export-row>' +
           '<span class="paper-meta-link-label"><strong>Obsidian</strong>:</span> ' +
