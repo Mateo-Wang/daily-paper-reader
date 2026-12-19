@@ -367,8 +367,8 @@
     var stored = safeStorage(window.localStorage, 'getItem', VISIBLE_KEY);
     if (stored === '0') return false;
     if (stored === '1') return true;
-    // 兼容旧版 sessionStorage 隐藏状态
-    return safeStorage(window.sessionStorage, 'getItem', LEGACY_SESSION_HIDDEN_KEY) !== '1';
+    // 桌宠由读者在阅读设置中主动开启。
+    return false;
   }
 
   function syncToggleControls(visible) {

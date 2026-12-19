@@ -453,7 +453,7 @@ def select_research(client: CodexClient, papers: list[dict], profile: dict) -> l
             "7.0-7.9扎实但偏增量或证据有明显缺口；6.0-6.9有用但一般；0-5.9弱、空泛、同质化或缺依据。"
             "同一批候选的分数分布须拉开：中位数应在7.0-7.8，≥8.5不超过两成，≥9.0通常为零；"
             "field_fit 9分以上仅限直接解决驾驶/机器人核心问题且有闭环或真机证据，仅关键词沾边应低于7。"
-            "入库由代码闸门按总分≥8.0、领域契合≥7.0和每日上限统一截断（见 src/daily_scoring.py）。"
+            "请独立评分，入库按画像 selection_policy 内的总分、研究质量、领域契合及每日上限统一筛选。"
             "每个id恰好返回一次；tags仅从问题轴tag选择。strong/worth_reading需给出"
             "具体推荐理由、可迁移的技术机制和可操作实验设想，不能泛称未来可用于驾驶。"
             "对中心领域内工作也评估是否只是同质化增量，避免只因主题相关全收。"
@@ -463,7 +463,7 @@ def select_research(client: CodexClient, papers: list[dict], profile: dict) -> l
             "role区分已有物理证据的中心研究core与尚待物理迁移验证的cross_domain_inspiration；"
             "后者要明确假设边界，不把具体迁移设想写成已验证结果。"
             "无原始技术证据的公关或社交宣传只能watch。推荐等级与三个维度分数一致；"
-            "所有达到入库标准的独立工作都可入选，不设篇数配额，日内优先精读层由代码另行横向校准。",
+            "评分阶段不要提前限额或按分布强制调整单篇分数，日内优先精读层由代码另行横向校准。",
             {"interest_profile": profile, "papers": data}, VALUE_SCHEMA)
         by_id = {p["id"]: p for p in batch}
         returned = [row["id"] for row in output["papers"]]
@@ -522,6 +522,16 @@ def discovery_report(root: Path, day: str, audit: dict) -> list[str]:
     atomic_json(directory / "_discovery.json", public)
     rows = [f"# {day[:4]}-{day[4:6]}-{day[6:]} 检索覆盖与研究线索", "", audit.get("research_summary", ""), "",
             "社交平台按公开可检索内容记录覆盖；检索无结果不等于平台没有相关工作。", ""]
+    extra = audit.get("supplement")
+    if extra:
+        rows += ["## 补充检索", "",
+                 f"候选 {extra['pool']} 篇，初筛 {extra['shortlist']} 篇，新增待核验 {len(extra['added'])} 篇。",
+                 f"已有论文的更新线索 {extra['revision_leads']} 条。", ""]
+        if extra["source_warnings"]:
+            rows.append(f"补充来源出现 {len(extra['source_warnings'])} 条警告，详情见抓取清单。")
+        rows.append("")
+    if audit.get("gate", {}).get("watchlist"):
+        rows += [f"质量合格但方向稍远或超出名额的 {len(audit['gate']['watchlist'])} 篇论文转入[候选库](#/candidates/README)。", ""]
     plan = audit.get("axis_query_plan", {})
     rows += ["## 九轴主查询轮询", "",
              f"本轮计划：{', '.join(plan.get('primary_axes', [])) or '无'}。",
@@ -556,6 +566,13 @@ DIGEST_SCHEMA = obj({"macro_markdown": STR, "blind_spots": STRINGS, "next_querie
 def research_digest(root: Path, day: str, state: dict, profile: dict, client: CodexClient, stopped=False):
     """A verified work map plus synthesis; no unsupported seed claims enter the map."""
     from codex_client import atomic_json
+    from build_research_map import write_research_map
+
+    def section(analysis, heading):
+        text = analysis.get("detailed_markdown", "")
+        body = text.partition("## " + heading)[2].split("\n## ", 1)[0]
+        return " ".join(body.split())[:600]
+
     works = {}
     for date, records in state["records"].items():
         for record in records:
@@ -565,8 +582,11 @@ def research_digest(root: Path, day: str, state: dict, profile: dict, client: Co
                 "tags": paper.get("llm_tags", []), "role": paper.get("research_role", "core"),
                 "source_url": paper["url"], "route": record["entry"]["route"],
                 "evidence_level": record["provenance"]["evidence_level"],
-                "tldr": analysis["tldr"], "mechanism": paper.get("transferable_mechanism", analysis["method"]),
-                "result": analysis["result"], "caveat": paper.get("evidence_caveat", ""),
+                "tldr": analysis["tldr"],
+                "mechanism": paper.get("transferable_mechanism") or analysis.get("method")
+                or section(analysis, "三、核心创新与方法"),
+                "result": analysis.get("result") or section(analysis, "五、关键实验结果"),
+                "caveat": paper.get("evidence_caveat", ""),
                 "experiment": paper.get("experiment_idea", ""),
             }
     entries = list(works.values())
@@ -609,25 +629,12 @@ def research_digest(root: Path, day: str, state: dict, profile: dict, client: Co
     (date_dir / "research_digest.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
     with (date_dir / "README.md").open("a", encoding="utf-8") as handle:
         handle.write(f"\n[宏观脉络、正反证据与盲区反查](#/{day[:6]}/{day[6:]}/research_digest)\n")
-    map_dir = root / "docs/research"
-    map_dir.mkdir(parents=True, exist_ok=True)
-    rows = ["# 研究问题地图", "", "以自动驾驶和具身智能为中心，记录实际阅读过的机制、证据与跨域启发。", ""]
-    for axis in profile["axes"]:
-        group = [entry for entry in entries if "query:" + axis["tag"] in entry["tags"]]
-        if not group:
-            continue
-        rows += ["## " + axis["tag"], "", axis["question"], ""]
-        for entry in group:
-            role = "跨域启发，迁移待验证" if entry["role"] == "cross_domain_inspiration" else "中心研究"
-            rows += [f"- [{entry['title']}](#/{entry['route']})（{role}；{entry['evidence_level']}）。"
-                     f"{entry['mechanism']} [原始来源]({entry['source_url']})"]
-        rows.append("")
-    (map_dir / "README.md").write_text("\n".join(rows), encoding="utf-8")
     if digest["next_queries"] or digest["blind_spots"]:
         state["next_research_questions"] = {"queries": digest["next_queries"], "blind_spots": digest["blind_spots"]}
     questions = state.get("next_research_questions", {})
     atomic_json(root / "archive/codex_daily/research_map.json", {"works": entries, "last_updated": day,
                                                                "next_queries": questions.get("queries", []),
                                                                "blind_spots": questions.get("blind_spots", [])})
-    return [str((date_dir / "research_digest.md").relative_to(root)), "docs/research/README.md",
+    write_research_map(root)
+    return [str((date_dir / "research_digest.md").relative_to(root)), "docs/research/README.md", "docs/research/map.json",
             "archive/codex_daily/research_map.json"]

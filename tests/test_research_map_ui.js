@@ -8,14 +8,17 @@ function testRealResearchMapRenderAndFiltering() {
   const norm = rmap.normalizePayload(realData);
   assert.equal(norm.axes.length, 9);
   assert.ok(norm.total_papers >= 400);
-  assert.equal(norm.latest_date, '2026-12-12');
+  assert.equal(norm.latest_date, realData.papers.map(p => p.date).sort().at(-1));
 
   const html = rmap.renderMapHtml(norm, { activeAxis: 'driving', sortBy: 'latest', highOnly: false, query: '' });
   assert.ok(html.includes('研究脉络地图'));
   assert.ok(html.includes('自动驾驶与闭环规划'));
   assert.ok(html.includes('世界模型与生成动力学'));
   assert.ok(html.includes('data-rmap-axis="evaluation_science"'));
-  assert.ok(html.includes('Flow Model Post-Training'));
+  const newest = rmap.filterAxisPapers(norm, { activeAxis: 'driving', sortBy: 'latest' })[0];
+  assert.ok(html.includes(newest.href));
+  const older = rmap.renderMapHtml(norm, { activeAxis: 'driving', query: 'Flow Model Post-Training' });
+  assert.ok(older.includes('2612.16508-flow-model-post-training'));
 
   const topDriving = rmap.filterAxisPapers(norm, { activeAxis: 'driving', sortBy: 'score', highOnly: true, query: '' });
   assert.ok(topDriving.length > 0);

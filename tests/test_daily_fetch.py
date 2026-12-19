@@ -239,3 +239,48 @@ def test_community_awesome_and_lab_rss_feeds_backfill_recent_papers(tmp_path: Pa
     assert not any(p["title"] == "Old Blog Post" for p in lab_feeds)
     assert manifest["lab_rss_posts_count"] >= 1
     assert manifest["awesome_recent_count"] >= 1
+
+def test_pagination_uses_total_for_short_pages_and_flags_repeated_pages():
+    calls = []
+    def fetch(url):
+        calls.append(url)
+        pid = "2612.10001" if len(calls) == 1 else "2612.10002"
+        return _make_feed([(pid, "Recent", "2026-12-03T00:00:00Z", [])]).replace(
+            "</feed>", "<totalResults>3</totalResults></feed>")
+
+    rows, status = daily_fetch.fetch_arxiv_window(
+        "cat:cs.RO", datetime(2026, 12, 1, tzinfo=timezone.utc),
+        page_size=2, max_items=3, fetcher=fetch, sleep_sec=0)
+    assert len(rows) == 2 and not status["reached_cutoff"]
+    assert "start=1" in calls[1] and "max_results=1" in calls[2]
+    assert "repeated page" in status["errors"][0]
+
+
+def test_retry_only_missing_external_ids_and_report_invalid_input():
+    calls = []
+    def fetch(url):
+        calls.append(url)
+        return _make_feed([("2612.10001", "Found", "2026-12-03T00:00:00Z", [])])
+
+    rows, errors = daily_fetch.fetch_arxiv_by_ids(
+        ["2612.10001v2", "2612.10002", "bad"], fetcher=fetch, sleep_sec=0)
+    assert len(rows) == 1
+    assert len(calls) == 2 and "2612.10001" not in calls[1]
+    assert "bad" in str(errors) and "2612.10002" in str(errors)
+
+
+def test_versions_are_audited_without_duplicate_admission(tmp_path):
+    state = tmp_path / "state.json"
+    state.write_text('{"seen": ["2612.10001v1"]}')
+    def fetch(url):
+        if "huggingface.co" in url:
+            return "[]"
+        return _make_feed([("2612.10001", "A revision", "2026-12-01T00:00:00Z", [])]).replace(
+            "10001v1", "10001v2").replace("<updated>2026-12-01", "<updated>2026-12-03")
+
+    manifest = daily_fetch.run_fetch(day_str="20261203", out_dir=tmp_path, state_path=state,
+                                     docs_dir=tmp_path, enable_community_feeds=False,
+                                     fetcher=fetch, sleep_sec=0)
+    assert manifest["complete"] and manifest["unseen_candidates"] == 0
+    assert manifest["revision_leads"] == 1
+    assert json.loads((tmp_path / "revisions.json").read_text())[0]["versioned_id"] == "2612.10001v2"

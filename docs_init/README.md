@@ -12,6 +12,33 @@
 </section>
 <!-- dpr-frontier-home -->
 
+<section class="dpr-home-notice-card dpr-home-panel" aria-label="更新公告">
+  <div class="dpr-home-panel-header">
+    <h3 class="dpr-home-notice-title">更新公告</h3>
+  </div>
+  <div class="dpr-home-notice-entry">
+    <span class="dpr-home-notice-date">12-20</span>
+    <div>
+      <span class="dpr-home-notice-entry-title">Folio 上线。</span>
+      <span class="dpr-home-notice-entry-summary">每日研读增加跨方向补检，支持搜索精读与候选论文、稍后读、摘录笔记和章节续读。</span>
+    </div>
+  </div>
+  <div class="dpr-home-notice-entry">
+    <span class="dpr-home-notice-date">11-29</span>
+    <div>
+      <span class="dpr-home-notice-entry-title">论文调研评分与追踪升级</span>
+      <span class="dpr-home-notice-entry-summary">综合研究质量、方法启发与领域契合度，新增九轴覆盖轮询和论文卡片进展原地更新。</span>
+    </div>
+  </div>
+  <div class="dpr-home-notice-entry">
+    <span class="dpr-home-notice-date">11-29</span>
+    <div>
+      <span class="dpr-home-notice-entry-title">论文解读模板升级</span>
+      <span class="dpr-home-notice-entry-summary">固定六大章节，按论文复杂度灵活展开，完整保留摘要并标注实验出处。</span>
+    </div>
+  </div>
+</section>
+
 <div class="dpr-home-dashboard-grid">
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">

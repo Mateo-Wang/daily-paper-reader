@@ -263,12 +263,10 @@
     return [
       '<header class="dpr-cand-hero">',
       '  <div class="dpr-cand-hero-top">',
-      '    <a class="dpr-cand-back-btn" href="#/"><span aria-hidden="true">←</span> 返回首页</a>',
       '    <span class="dpr-cand-stat-pill">共 ' + safeData.total_count + ' 篇 · ' + safeData.day_count + ' 天' + (filtered.total !== safeData.total_count ? ' · 当前 ' + filtered.total + ' 篇' : '') + '</span>',
       '  </div>',
-      '  <p class="dpr-home-candidates-eyebrow">HIGH-QUALITY CANDIDATES · WATCHLIST</p>',
       '  <h1 class="dpr-cand-title">高质量候选</h1>',
-      '  <p class="dpr-cand-subtitle">收录每日调研中质量高、值得留意但未进入精读配额的论文。按日期归档、数量不限，只保留标题、一句中文核心概括与原论文直达链接，不占用左侧精读列表。</p>',
+      '  <p class="dpr-cand-subtitle">这里保留值得跟进、暂未精读的工作。按日期或方向筛选，查看一句话摘要和原文。</p>',
       '</header>',
       '<div class="dpr-cand-controls">',
       '  <div class="dpr-cand-search-wrap">',

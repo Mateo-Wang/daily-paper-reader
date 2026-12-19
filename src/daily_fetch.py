@@ -1,10 +1,10 @@
-"""每日多源候选抓取工具：替代临时手写抓取脚本，从根源消除漏召回。
+"""每日多源候选抓取工具：替代临时手写抓取脚本，降低漏召回风险。
 
 设计要点（针对 2026-12-11 漏召回 arXiv:2612.11222 的根因修复）：
-1. 按时间窗分页而非固定条数截断：对 cs.CV / cs.RO / cs.AI / cs.LG / eess.SY 按 submittedDate
+1. 按时间窗分页而非固定条数截断：对 DEFAULT_CATEGORIES 中的分类按 submittedDate
    持续翻页，直到该分类最旧条目早于 `now - lookback_days`（默认 7 天），杜绝热门分类被 120 篇截断。
 2. 三通道互补召回：
-   - 通道 A：核心分类时间窗全量分页扫库（不漏任何近期 cs.CV/RO/AI/LG/eess.SY 论文）；
+   - 通道 A：核心分类时间窗全量分页扫库；
    - 通道 B：跨全部分类的核心主题词定向 arXiv API 查询（默认 14 天，覆盖小众/跨学科分类）；
    - 通道 C：近 5 天 Hugging Face Daily Papers + 可选外部 ID/Awesome 清单反查补齐 arXiv 元数据。
 3. 可靠网络传输与重试：优先使用 curl（或带重试的 requests），遇到 IncompleteRead / 超时自动退避重试；
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import email.utils
+import hashlib
 import json
 import re
 import subprocess
@@ -39,10 +40,22 @@ NS = {
     "arxiv": "http://arxiv.org/schemas/atom",
 }
 
-DEFAULT_CATEGORIES = ("cs.RO", "cs.CV", "cs.AI", "cs.LG", "cs.CL", "eess.SY")
+DEFAULT_CATEGORIES = ("cs.RO", "cs.CV", "cs.AI", "cs.LG", "cs.CL", "eess.SY", "cs.GR", "eess.IV", "cs.MA")
 
 # 跨全部分类的定向高优先级查询（全覆盖 9 条研究轴，兜底落在 cs.GR / eess.IV / stat.ML 等非核心分类的重磅论文）
 DEFAULT_TARGETED_QUERIES: dict[str, str] = {
+    "interactive_driving": (
+        'all:("traffic simulation" OR "motion forecasting" OR "ego planning" OR "closed-loop planning" '
+        'OR "autonomous vehicle" OR "NAVSIM" OR "nuPlan" OR "Bench2Drive")'
+    ),
+    "physical_interaction": (
+        'all:("tactile sensing" OR "force control" OR "contact-rich" OR "whole-body control" '
+        'OR "robot foundation model" OR "action chunking" OR "embodied reasoning")'
+    ),
+    "reasoning_and_safety": (
+        'all:("counterfactual reasoning" OR "causal world model" OR "spatial reasoning" '
+        'OR "test-time search" OR "safety certificate" OR "control barrier function")'
+    ),
     "driving_core": (
         'all:("autonomous driving" OR "driving world" OR "driving worlds" '
         'OR "driving simulator" OR "end-to-end driving" OR "driving policy" OR "driving VLA")'
@@ -157,12 +170,18 @@ def http_get_text(url: str, *, retries: int = 3, timeout: int = 45, backoff: flo
 
 def parse_arxiv_feed(xml_text: str) -> list[dict]:
     root = ET.fromstring(xml_text.encode("utf-8"))
+    return _parse_entries(root)
+
+
+def _parse_entries(root: ET.Element) -> list[dict]:
+    if root.tag != "{http://www.w3.org/2005/Atom}feed":
+        raise ValueError("Expected an Atom feed")
     papers: list[dict] = []
     for entry in root.findall("atom:entry", NS):
         raw_id = (entry.findtext("atom:id", "", NS) or "").strip()
-        m = re.search(r"(\d{4}\.\d{4,5}(?:v\d+)?)", raw_id)
+        m = re.search(r"(?:^|/abs/)((?:\d{4}\.\d{4,5}|[a-zA-Z.-]+/\d{7})(?:v\d+)?)$", raw_id)
         if not m:
-            continue
+            raise ValueError(f"Invalid arXiv entry: {raw_id[:120]}")
         vid = m.group(1)
         bid = strip_version(vid)
         title = re.sub(r"\s+", " ", (entry.findtext("atom:title", "", NS) or "").strip())
@@ -216,7 +235,12 @@ def fetch_arxiv_window(
     errors: list[str] = []
     date_field = "updated" if sort_by == "lastUpdatedDate" else "published"
 
-    for start in range(0, max_items, page_size):
+    if page_size < 1 or max_items < 1:
+        raise ValueError("page_size and max_items must be positive")
+    start = 0
+    seen_pages = set()
+    while start < max_items:
+        requested = min(page_size, max_items - start)
         url = (
             "https://export.arxiv.org/api/query?"
             + urllib.parse.urlencode(
@@ -225,21 +249,32 @@ def fetch_arxiv_window(
                     "sortBy": sort_by,
                     "sortOrder": "descending",
                     "start": str(start),
-                    "max_results": str(page_size),
+                    "max_results": str(requested),
                 }
             )
         )
         try:
-            xml_text = fetcher(url)
-            batch = parse_arxiv_feed(xml_text)
+            feed = ET.fromstring(fetcher(url).encode("utf-8"))
+            batch = _parse_entries(feed)
+            count = feed.findtext("{*}totalResults")
+            total = int(count) if count else None
         except Exception as exc:
             errors.append(f"start={start}: {exc}")
             break
 
         pages += 1
         if not batch:
+            if total is not None and start < total:
+                errors.append(f"start={start}: empty page before totalResults={total}")
+                break
             reached_cutoff = True
             break
+        signature = tuple(p["id"] for p in batch)
+        if signature in seen_pages:
+            errors.append(f"start={start}: repeated page")
+            break
+        seen_pages.add(signature)
+        start += len(batch)
 
         for p in batch:
             stamp_dt = parse_iso_utc(p.get(date_field)) or parse_iso_utc(p.get("published"))
@@ -254,7 +289,7 @@ def fetch_arxiv_window(
         if earliest_dt is not None and earliest_dt < cutoff_utc:
             reached_cutoff = True
             break
-        if len(batch) < page_size:
+        if (total is not None and start >= total) or (total is None and len(batch) < requested):
             reached_cutoff = True
             break
         if sleep_sec > 0:
@@ -280,21 +315,35 @@ def fetch_arxiv_by_ids(
     sleep_sec: float = 1.0,
     fetcher: Callable[[str], str] = http_get_text,
 ) -> tuple[list[dict], list[str]]:
-    clean_ids = sorted({strip_version(x) for x in ids if re.fullmatch(r"\d{4}\.\d{4,5}", strip_version(x))})
-    results: list[dict] = []
-    errors: list[str] = []
-    for i in range(0, len(clean_ids), batch_size):
-        chunk = clean_ids[i : i + batch_size]
-        url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(
-            {"id_list": ",".join(chunk), "max_results": str(len(chunk))}
-        )
-        try:
-            results.extend(parse_arxiv_feed(fetcher(url)))
-        except Exception as exc:
-            errors.append(f"id_list[{i}:{i+len(chunk)}]: {exc}")
-        if sleep_sec > 0 and i + batch_size < len(clean_ids):
-            time.sleep(sleep_sec)
-    return results, errors
+    normalized = {strip_version(x) for x in ids}
+    clean_ids = sorted(pid for pid in normalized if re.fullmatch(r"\d{4}\.\d{4,5}", pid))
+    invalid = sorted(normalized.difference(clean_ids))
+    results = {}
+    errors = [f"Invalid IDs: {', '.join(invalid)}"] if invalid else []
+    # A successful HTTP response can still omit individual ids. Retry only those ids
+    # in smaller batches, with a bounded number of attempts during an outage.
+    pending = clean_ids
+    last_error = ""
+    for attempt, size in enumerate((batch_size, max(1, batch_size // 4))):
+        for i in range(0, len(pending), size):
+            chunk = pending[i:i + size]
+            if sleep_sec > 0 and (i or attempt):
+                time.sleep(sleep_sec)
+            url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(
+                {"id_list": ",".join(chunk), "max_results": str(len(chunk))}
+            )
+            try:
+                for paper in parse_arxiv_feed(fetcher(url)):
+                    if paper["id"] in chunk:
+                        results[paper["id"]] = paper
+            except Exception as exc:
+                last_error = str(exc)
+        pending = [pid for pid in pending if pid not in results]
+        if not pending:
+            break
+    if pending:
+        errors.append(f"Unresolved IDs: {', '.join(pending)}. {last_error}")
+    return list(results.values()), errors
 
 
 def fetch_hf_daily_window(
@@ -311,26 +360,9 @@ def fetch_hf_daily_window(
         url = f"https://huggingface.co/api/daily_papers?date={d_str}"
         try:
             raw = json.loads(fetcher(url))
-            if isinstance(raw, list):
-                dates_ok.append(d_str)
-                for item in raw:
-                    p = item.get("paper") or item
-                    bid = strip_version(p.get("id") or "")
-                    if bid and bid not in papers:
-                        papers[bid] = {
-                            "id": bid,
-                            "title": p.get("title", ""),
-                            "upvotes": p.get("upvotes", 0),
-                            "date": d_str,
-                        }
-        except Exception as exc:
-            errors.append(f"{d_str}: {exc}")
-    # 同步补充 HF Trending（捕获过去一周在 X / 社区持续发酵的热门论文）
-    trending_url = "https://huggingface.co/api/daily_papers?sort=trending"
-    try:
-        raw_t = json.loads(fetcher(trending_url))
-        if isinstance(raw_t, list):
-            for item in raw_t:
+            if not isinstance(raw, list):
+                raise ValueError("Expected an HF Daily list")
+            for item in raw:
                 p = item.get("paper") or item
                 bid = strip_version(p.get("id") or "")
                 if bid and bid not in papers:
@@ -338,10 +370,29 @@ def fetch_hf_daily_window(
                         "id": bid,
                         "title": p.get("title", ""),
                         "upvotes": p.get("upvotes", 0),
-                        "date": "trending",
+                        "date": d_str,
                     }
-                elif bid in papers:
-                    papers[bid]["upvotes"] = max(int(papers[bid].get("upvotes", 0) or 0), int(p.get("upvotes", 0) or 0))
+            dates_ok.append(d_str)
+        except Exception as exc:
+            errors.append(f"{d_str}: {exc}")
+    # 同步补充 HF Trending（捕获过去一周在 X / 社区持续发酵的热门论文）
+    trending_url = "https://huggingface.co/api/daily_papers?sort=trending"
+    try:
+        raw_t = json.loads(fetcher(trending_url))
+        if not isinstance(raw_t, list):
+            raise ValueError("Expected an HF Trending list")
+        for item in raw_t:
+            p = item.get("paper") or item
+            bid = strip_version(p.get("id") or "")
+            if bid and bid not in papers:
+                papers[bid] = {
+                    "id": bid,
+                    "title": p.get("title", ""),
+                    "upvotes": p.get("upvotes", 0),
+                    "date": "trending",
+                }
+            elif bid in papers:
+                papers[bid]["upvotes"] = max(int(papers[bid].get("upvotes", 0) or 0), int(p.get("upvotes", 0) or 0))
     except Exception as exc:
         errors.append(f"trending: {exc}")
     return list(papers.values()), {"dates_ok": dates_ok, "count": len(papers), "errors": errors}
@@ -506,10 +557,15 @@ def run_fetch(
         "backfill_ids": {},
     }
     coverage_gaps: list[str] = []
+    revisions: dict[str, dict] = {}
 
     def merge_paper(p: dict, channel_tag: str) -> None:
         bid = strip_version(p["id"])
         if bid in seen or p.get("versioned_id", "") in seen:
+            # Revisions are leads for updating the original note, never new admissions.
+            if (channel_tag.startswith("updated:") and p.get("versioned_id") not in seen
+                    and p.get("updated") != p.get("published")):
+                revisions[bid] = p
             return
         if bid not in by_id:
             entry = dict(p)
@@ -518,6 +574,8 @@ def run_fetch(
             by_id[bid] = entry
         else:
             ch = by_id[bid].setdefault("fetch_channels", [])
+            if (p.get("updated") or "") > (by_id[bid].get("updated") or ""):
+                by_id[bid] = dict(p, id=bid, fetch_channels=ch)
             if channel_tag not in ch:
                 ch.append(channel_tag)
 
@@ -548,7 +606,7 @@ def run_fetch(
             q,
             targeted_cutoff,
             page_size=min(page_size, 150),
-            max_items=600,
+            max_items=max_items_per_cat,
             sleep_sec=sleep_sec,
             fetcher=fetcher,
         )
@@ -557,6 +615,8 @@ def run_fetch(
             merge_paper(p, f"targeted:{name}")
         if st["errors"]:
             coverage_gaps.append(f"targeted query {name} errors: {st['errors']}")
+        elif not st["reached_cutoff"]:
+            coverage_gaps.append(f"targeted query {name} truncated before {targeted_cutoff.date()}")
 
     # Channel B2: Recent major v2/v3 revisions (lastUpdatedDate) for core driving/WAM/VLA topics
     if updated_lookback_days > 0:
@@ -566,7 +626,7 @@ def run_fetch(
                 updated_cutoff,
                 sort_by="lastUpdatedDate",
                 page_size=min(page_size, 150),
-                max_items=300,
+                max_items=max_items_per_cat,
                 sleep_sec=sleep_sec,
                 fetcher=fetcher,
             )
@@ -575,12 +635,14 @@ def run_fetch(
                 merge_paper(p, f"updated:{name}")
             if st["errors"]:
                 coverage_gaps.append(f"updated query {name} errors: {st['errors']}")
+            elif not st["reached_cutoff"]:
+                coverage_gaps.append(f"updated query {name} truncated before {updated_cutoff.date()}")
 
     # Channel C: Multi-day HF Daily + Trending
     hf_papers, hf_st = fetch_hf_daily_window(day_dt, hf_days=hf_days, fetcher=fetcher)
     channel_stats["hf_daily"] = hf_st
-    if hf_st["errors"] and not hf_st["dates_ok"]:
-        coverage_gaps.append(f"hf_daily failed completely: {hf_st['errors']}")
+    if len(hf_st["dates_ok"]) < hf_days:
+        coverage_gaps.append(f"hf_daily incomplete: {hf_st['errors']}")
 
     # Channel D & E: Active Awesome trackers + Top AI Lab official RSS feeds (indirect X / lab-launch coverage)
     awesome_by_source: dict[str, list[str]] = {}
@@ -610,54 +672,30 @@ def run_fetch(
     extra_ids = sorted(set(_load_id_file(extra_ids_path)))
     awesome_ids_flat = sorted({pid for ids in awesome_by_source.values() for pid in ids})
     lab_arxiv_ids = sorted({pid for post in lab_posts for pid in post.get("arxiv_ids", [])})
-    for bid in x_ids:
-        if bid in by_id:
-            ch = by_id[bid].setdefault("fetch_channels", [])
-            if "x_social" not in ch:
-                ch.append("x_social")
-    for bid in awesome_ids_flat:
-        if bid in by_id:
-            ch = by_id[bid].setdefault("fetch_channels", [])
-            if "awesome_feed" not in ch:
-                ch.append("awesome_feed")
-    for bid in lab_arxiv_ids:
-        if bid in by_id:
-            ch = by_id[bid].setdefault("fetch_channels", [])
-            if "lab_rss" not in ch:
-                ch.append("lab_rss")
-
-    missing_external_ids: list[str] = [
-        p["id"] for p in hf_papers if p["id"] not in seen and p["id"] not in by_id
-    ]
-    for bid in extra_ids + x_ids + awesome_ids_flat + lab_arxiv_ids:
-        if bid not in seen and bid not in by_id:
-            missing_external_ids.append(bid)
-
-    x_id_set = set(x_ids)
-    awesome_id_set = set(awesome_ids_flat)
-    lab_id_set = set(lab_arxiv_ids)
+    signals = {
+        "x_social": x_ids, "awesome_feed": awesome_ids_flat, "lab_rss": lab_arxiv_ids,
+        "hf_daily": [p["id"] for p in hf_papers], "manual": extra_ids,
+    }
+    external = set().union(*signals.values())
+    missing_external_ids = sorted(external - seen - by_id.keys())
     if missing_external_ids:
         resolved, res_errs = fetch_arxiv_by_ids(missing_external_ids, sleep_sec=sleep_sec, fetcher=fetcher)
         channel_stats["backfill_ids"] = {
             "requested": len(set(missing_external_ids)),
             "resolved": len(resolved),
-            "x_requested": len(x_id_set),
-            "awesome_requested": len(awesome_id_set),
-            "lab_rss_requested": len(lab_id_set),
+            "x_requested": len(x_ids),
+            "awesome_requested": len(awesome_ids_flat),
+            "lab_rss_requested": len(lab_arxiv_ids),
+            "unresolved": sorted(set(missing_external_ids) - {p["id"] for p in resolved}),
             "errors": res_errs,
         }
         for p in resolved:
-            bid = strip_version(p["id"])
-            if bid in x_id_set:
-                merge_paper(p, "x_social")
-            if bid in awesome_id_set:
-                merge_paper(p, "awesome_feed")
-            if bid in lab_id_set:
-                merge_paper(p, "lab_rss")
-            if bid not in x_id_set and bid not in awesome_id_set and bid not in lab_id_set:
-                merge_paper(p, "external_id_backfill")
+            merge_paper(p, "external_id_backfill")
         if res_errs:
             coverage_gaps.append(f"external id_list backfill errors: {res_errs}")
+    for channel, ids in signals.items():
+        for bid in set(ids) & by_id.keys():
+            merge_paper(by_id[bid], channel)
 
     candidates = sorted(by_id.values(), key=lambda x: (x.get("published") or "", x["id"]), reverse=True)
     (out_dir / "arxiv_unseen.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -667,6 +705,7 @@ def run_fetch(
         encoding="utf-8",
     )
     (out_dir / "lab_feeds.json").write_text(json.dumps(lab_posts, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / "revisions.json").write_text(json.dumps(list(revisions.values()), ensure_ascii=False, indent=2), encoding="utf-8")
     x_out_path = out_dir / "x_ids.json"
     if not x_out_path.exists():
         x_out_path.write_text(json.dumps(x_ids, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -681,6 +720,7 @@ def run_fetch(
         "targeted_cutoff_utc": targeted_cutoff.isoformat(),
         "seen_count": len(seen),
         "unseen_candidates": len(candidates),
+        "candidates_sha256": hashlib.sha256((out_dir / "arxiv_unseen.json").read_bytes()).hexdigest(),
         "hf_daily_count": len(hf_papers),
         "awesome_recent_count": len(awesome_ids_flat),
         "lab_rss_posts_count": len(lab_posts),
@@ -688,6 +728,9 @@ def run_fetch(
         "earliest_candidate_published": min((c["published"] for c in candidates if c.get("published")), default=None),
         "latest_candidate_published": max((c["published"] for c in candidates if c.get("published")), default=None),
         "channels": channel_stats,
+        "revision_leads": len(revisions),
+        "source_warnings": [err for source in ("awesome_feeds", "lab_rss", "hf_daily")
+                            for err in channel_stats[source].get("errors", [])],
         "coverage_gaps": coverage_gaps,
         "complete": len(coverage_gaps) == 0,
     }
@@ -731,6 +774,8 @@ def main(argv: list[str] | None = None) -> int:
         f"hf={manifest['hf_daily_count']} window={manifest['earliest_candidate_published']}..{manifest['latest_candidate_published']} "
         f"gaps={len(manifest['coverage_gaps'])}"
     )
+    for warning in manifest["source_warnings"]:
+        print(f"  [WARN] {warning}", file=sys.stderr)
     for gap in manifest["coverage_gaps"]:
         print(f"  [GAP] {gap}", file=sys.stderr)
     if manifest["coverage_gaps"] and not args.allow_partial:

@@ -17,6 +17,13 @@
     <h3 class="dpr-home-notice-title">更新公告</h3>
   </div>
   <div class="dpr-home-notice-entry">
+    <span class="dpr-home-notice-date">12-20</span>
+    <div>
+      <span class="dpr-home-notice-entry-title">Folio 上线。</span>
+      <span class="dpr-home-notice-entry-summary">每日研读增加跨方向补检，支持搜索精读与候选论文、稍后读、摘录笔记和章节续读。</span>
+    </div>
+  </div>
+  <div class="dpr-home-notice-entry">
     <span class="dpr-home-notice-date">11-29</span>
     <div>
       <span class="dpr-home-notice-entry-title">论文调研评分与追踪升级</span>
@@ -28,13 +35,6 @@
     <div>
       <span class="dpr-home-notice-entry-title">论文解读模板升级</span>
       <span class="dpr-home-notice-entry-summary">固定六大章节，按论文复杂度灵活展开，完整保留摘要并标注实验出处。</span>
-    </div>
-  </div>
-  <div class="dpr-home-notice-entry">
-    <span class="dpr-home-notice-date">11-28</span>
-    <div>
-      <span class="dpr-home-notice-entry-title">多源 Agent 调研与研究脉络</span>
-      <span class="dpr-home-notice-entry-summary">按研究问题扩展检索，新增宏观脉络与盲区反查，取消每日入库篇数上限。社交公开线索回溯原始材料核验。</span>
     </div>
   </div>
 </section>

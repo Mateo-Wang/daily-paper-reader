@@ -16,7 +16,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import unicodedata
+from collections import Counter
+from functools import lru_cache
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,7 +37,7 @@ DEFAULT_AXIS_PATTERNS: dict[str, dict[str, list[str]]] = {
             "autonomous vehicle", "autonomous vehicles", "nuscenes", "navsim", "nuplan", "carla", "waymo",
             "bench2drive", "argoverse", "kitti", "motion forecasting", "trajectory prediction",
             "motion planning for driving", "v2x", "vehicle-to-everything", "planning for autonomous",
-            "drivelm", "openscene", "highway driving", "urban driving", "autonomous-driving",
+            "drivelm", "openscene", "ego planning", "traffic simulation", "ego trajectory", "highway driving", "urban driving", "autonomous-driving",
             # 精确限定“driving + 真实驾驶名词”，避免把 driving this / driving performance / driving premature 误判为驾驶
             r"re:driving[ -](?:worlds?|polic(?:y|ies)|scenes?|models?|simulators?|simulations?|videos?|scenarios?|agents?|vlas?|vlms?|behaviors?|planners?|planning|benchmarks?|datasets?|trajector(?:y|ies)|environments?|stacks?|systems?|maneuvers?|decisions?|control|perception|prediction|safety|skills?|scores?|experiments?)",
         ],
@@ -47,7 +51,7 @@ DEFAULT_AXIS_PATTERNS: dict[str, dict[str, list[str]]] = {
             "robot", "robots", "robotic", "manipulation", "humanoid", "quadruped", "dexterous", "grasping",
             "bimanual", "vision-language-action", "vla", "embodied", "teleoperation", "sim-to-real",
             "loco-manipulation", "mobile manipulator", "mobile manipulation", "visuomotor",
-            "egocentric", "vision-language navigation", "embodied navigation", "whole-body",
+            "egocentric", "vision-language navigation", "contact-rich", "tactile sensing", "robotics", "embodied navigation", "whole-body",
         ],
         "weak": ["tactile", "locomotion", "navigation", "gripper", "end-effector", "policy learning"],
     },
@@ -65,7 +69,7 @@ DEFAULT_AXIS_PATTERNS: dict[str, dict[str, list[str]]] = {
         "strong": [
             "world model", "world models", "world-action", "world action model", "world action models",
             "world simulator", "world simulation", "4d world", "neural simulator", "jepa", "video generation",
-            "video diffusion", "video prediction", "action-conditioned", "latent dynamics", "generative simulation",
+            "video diffusion", "video prediction", "action-conditioned", "latent dynamics", "generative simulation", "latent prediction", "world generation",
             "interactive world", "video world model",
         ],
         "weak": ["dynamics model", "future prediction", "diffusion", "simulator"],
@@ -102,7 +106,7 @@ DEFAULT_AXIS_PATTERNS: dict[str, dict[str, list[str]]] = {
             "reinforcement learning", "reinforcement fine-tuning", "rlvr", "grpo", "ppo", "preference optimization",
             "dpo", "reward model", "process reward", "verifiable reward", "verifiable rewards", "reward hacking",
             "data scaling", "offline rl", "online rl", "real-world rl", "on-policy distillation",
-            "reward learning", "post-training",
+            "reward learning", "post-training", "self-distillation", "continual self-improvement",
         ],
         "weak": ["reward", "synthetic data", "human video", "self-improvement", "data engine"],
     },
@@ -137,12 +141,13 @@ DEFAULT_TRIAGE_POLICY = {
 }
 
 
-def _compile(terms: list[str]) -> re.Pattern | None:
+@lru_cache(maxsize=128)
+def _compile(terms: tuple[str, ...]) -> re.Pattern | None:
     """普通词按整词匹配；以 ``re:`` 开头的条目按正则匹配（用于“driving + 名词”这类开放短语）。"""
     if not terms:
         return None
     parts = []
-    for term in sorted(set(terms), key=len, reverse=True):
+    for term in sorted(set(terms), key=lambda term: (-len(term), term)):
         parts.append(term[3:] if term.startswith("re:") else re.escape(term.lower()))
     return re.compile(rf"(?<![a-z0-9])(?:{'|'.join(parts)})(?![a-z0-9])")
 
@@ -161,10 +166,12 @@ def load_policy(profile: dict | None) -> dict:
 def axis_hits(text: str, patterns: dict = DEFAULT_AXIS_PATTERNS) -> dict[str, dict[str, list[str]]]:
     """返回各轴命中的 strong / weak 词；weak 仅在同轴 strong 命中时保留。"""
     # 去掉 LaTeX 行内公式美元符，避免 "$π$-Flow" / "$\\pi_0$" 这类写法被边界符号阻断匹配
-    lowered = text.replace("$", "").lower()
+    lowered = unicodedata.normalize("NFKC", text).replace("$", "").lower()
+    lowered = re.sub(r"[‐‑–—−]", "-", lowered)
+    lowered = re.sub(r"\s+", " ", lowered)
     result: dict[str, dict[str, list[str]]] = {}
     for axis, groups in patterns.items():
-        strong_re, weak_re = _compile(groups.get("strong", [])), _compile(groups.get("weak", []))
+        strong_re, weak_re = _compile(tuple(groups.get("strong", []))), _compile(tuple(groups.get("weak", [])))
         strong = sorted(set(strong_re.findall(lowered))) if strong_re else []
         if not strong:
             continue
@@ -190,13 +197,14 @@ def _parse_time(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     except ValueError:
         return None
 
 
 def base_id(paper_id: str) -> str:
-    return re.sub(r"v\d+$", "", str(paper_id or ""))
+    return re.sub(r"v\d+$", "", str(paper_id or "").strip())
 
 
 def in_window(paper: dict, window_start: datetime) -> bool:
@@ -210,6 +218,33 @@ def published_in_window(paper: dict, window_start: datetime) -> bool:
     return published is not None and published >= window_start
 
 
+def _watch_terms(profile: dict, policy: dict) -> re.Pattern | None:
+    # Only use distinctive seed names. Generic one-word names like FAST are ambiguous.
+    terms = list(policy.get("watch_terms", []))
+    for work in profile.get("seed_works", []):
+        for part in work.get("title", "").split(" / "):
+            if re.fullmatch(r"[a-zA-Z0-9.-]+(?: [a-zA-Z0-9.-]+){0,3}", part) and len(part) >= 6:
+                terms.append(part)
+    return _compile(tuple(t.strip()
+                          for t in terms if t.strip() and not t.startswith("re:")))
+
+
+def _axis_order(pool: list[dict], axis: str) -> list[dict]:
+    """Rank evidence on this axis alone. Cross-axis keyword volume must not win every list."""
+    rows = [r for r in pool if axis in r["axes"]]
+    frequency = Counter(term for row in rows for term in row["matched_terms"][axis]["strong"])
+
+    def strength(row):
+        terms = row["matched_terms"][axis]
+        title = row["title_terms"].get(axis, [])
+        rare = max((1 / frequency[w] ** 0.5 for w in title), default=0)
+        external = set(row["discovery_signals"]) - {"title_hit"}
+        return (bool(title), bool(row["watch_matches"]), min(2, len(external)),
+                rare, min(3, len(terms["strong"])), min(2, len(terms["weak"])),
+                row["published"] or "", row["id"])
+    return sorted(rows, key=strength, reverse=True)
+
+
 def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: datetime | None = None,
                     hf_ids: set[str] | None = None, awesome_ids: set[str] | None = None,
                     hf_meta: dict[str, dict] | None = None, x_ids: set[str] | None = None) -> dict:
@@ -221,12 +256,28 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
     hf_ids = {base_id(x) for x in (hf_ids or set())} | set(hf_meta_norm)
     awesome_ids = {base_id(x) for x in (awesome_ids or set())}
     x_ids_norm = {base_id(x) for x in (x_ids or set())}
+    watch = _watch_terms(profile or {}, policy)
+    # A multi-source paper gets one review slot, using its freshest metadata.
+    unique = {}
     for paper in papers:
-        if "x_social" in (paper.get("fetch_channels") or []):
-            x_ids_norm.add(base_id(paper.get("id")))
+        bid = base_id(paper.get("id"))
+        if not bid:
+            raise ValueError("Candidate missing id")
+        previous = unique.get(bid, {})
+        channels = set(previous.get("fetch_channels") or []) | set(paper.get("fetch_channels") or [])
+        if "x_social" in channels:
+            x_ids_norm.add(bid)
+        if "hf_daily" in channels:
+            hf_ids.add(bid)
+        if "awesome_feed" in channels:
+            awesome_ids.add(bid)
+        newest = max((paper, previous), key=lambda p: p.get("updated") or p.get("published") or "")
+        unique[bid] = dict(newest, fetch_channels=sorted(channels))
+    papers = list(unique.values())
     title_bonus = float(policy.get("title_strong_bonus", 1.5))
     max_title_axes = int(policy.get("max_title_bonus_axes", 2))
 
+    leads = []
     scored: list[dict] = []
     dropped: list[dict] = []
     hf_watchlist: list[dict] = []
@@ -236,7 +287,13 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
         abstract = paper.get("abstract", "") or ""
         bid = base_id(paper.get("id"))
         hits = axis_hits(f"{title}\n{abstract}")
+        channels = set(paper["fetch_channels"])
+        watch_matches = sorted(set(watch.findall(title.lower()))) if watch else []
         if not hits:
+            if (watch_matches or channels.intersection({"manual", "lab_rss"}) or
+                    (bid in x_ids_norm and (bid in hf_ids or bid in awesome_ids))):
+                leads.append({"id": paper["id"], "title": title, "watch_matches": watch_matches,
+                              "channels": sorted(channels), "reason": "verify_topic_before_scoring"})
             dropped.append({"id": paper.get("id"), "title": title, "reason": "no_axis_match"})
             if bid in hf_ids:
                 hf_watchlist.append({
@@ -256,7 +313,9 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
         score = relevance_score(hits, policy)
         if title_hits and title_bonus > 0:
             score += title_bonus * min(len(title_hits), max_title_axes)
-        signals = []
+        signals = sorted(channels.intersection({"manual", "lab_rss"}))
+        if watch_matches:
+            signals.append("tracked_title")
         if title_hits:
             signals.append("title_hit")
         if bid in hf_ids:
@@ -277,6 +336,9 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
             "triage_score": round(score, 3),
             "axes": sorted(hits),
             "title_axes": sorted(title_hits),
+            "title_terms": {axis: info["strong"] for axis, info in title_hits.items()},
+            "watch_matches": watch_matches,
+            "targeted": any(c.startswith("targeted:") for c in channels),
             "matched_terms": hits,
             "discovery_signals": signals,
             "backfill": backfill,
@@ -319,23 +381,62 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
     rest = [row for row in pool if row["id"] not in reserved_ids]
     shortlist = reserved + rest[:max(0, size - len(reserved))]
     shortlist.sort(key=lambda row: (row["triage_score"], row.get("published") or ""), reverse=True)
+    # Keep the original relevance list intact. Extra slots are for abstract review
+    # only, and cannot consume the deep-reading budget or displace a base candidate.
+    base_count = len(shortlist)
+    selected_ids = {r["id"] for r in shortlist}
+    additions = []
+    axis_lists = {axis: _axis_order(fresh, axis) for axis in DEFAULT_AXIS_PATTERNS}
+
+    def rescue(row, reason):
+        if row["id"] not in selected_ids:
+            row["review_reason"] = reason
+            additions.append(row)
+            selected_ids.add(row["id"])
+
+    depth = max(0, int(policy.get("axis_review_depth", 0)))
+    for axis, ordered in axis_lists.items():
+        # Give distinct named techniques a chance before repeating umbrella
+        # terms such as "benchmark" or "world model" across all slots.
+        representatives = {}
+        for row in ordered:
+            for term in row["title_terms"].get(axis, []):
+                representatives.setdefault(term, row)
+        for row in list(representatives.values())[:depth]:
+            if axis in row["title_axes"]:
+                rescue(row, "axis:" + axis)
+
+    signals = {"hf_daily", "awesome_list", "x_social", "manual", "lab_rss", "tracked_title"}
+    flagged = [r for r in fresh if r["id"] not in selected_ids and (
+        (r["title_axes"] and (signals.intersection(r["discovery_signals"]) or r["targeted"]))
+        or set(r["discovery_signals"]).intersection({"x_social", "lab_rss", "manual", "tracked_title"}))]
+    flagged.sort(key=lambda r: ("manual" in r["discovery_signals"], bool(r["watch_matches"]),
+                                "x_social" in r["discovery_signals"] or "lab_rss" in r["discovery_signals"],
+                                len(signals.intersection(r["discovery_signals"])), r["targeted"],
+                                r["triage_score"], r["published"] or ""), reverse=True)
+    for row in flagged[:max(0, int(policy.get("signal_review_limit", 0)))]:
+        rescue(row, "tracked_or_external")
+    shortlist.extend(additions)
     for rank, row in enumerate(shortlist, 1):
         row["triage_rank"] = rank
 
-    # 生成 9 条轴各自的 Top-10 雷达榜，防止精读阶段遗漏单轴神作
-    axis_leaders: dict[str, list[dict]] = {}
-    for axis in DEFAULT_AXIS_PATTERNS:
-        leaders = [row for row in shortlist if axis in row["axes"]][:10]
-        axis_leaders[axis] = [
-            {
-                "triage_rank": row["triage_rank"],
-                "id": row["id"],
-                "triage_score": row["triage_score"],
-                "title": row["title"],
-                "signals": row["discovery_signals"],
-            }
-            for row in leaders
-        ]
+    axis_leaders = {
+        axis: [{key: row.get(key) for key in ("triage_rank", "id", "triage_score", "title")}
+               | {"signals": row["discovery_signals"]} for row in ordered[:10]]
+        for axis, ordered in axis_lists.items()
+    }
+    # Start with recent, high-relevance papers. Interleave specialist work
+    # without making older, high keyword-count surveys dominate the first page.
+    recent = now - timedelta(days=7)
+    primary = sorted(shortlist, key=lambda r: (
+        published_in_window(r, recent), not r["backfill"], r["triage_score"]), reverse=True)
+    specialist = [rows[i] for i in range(10) for rows in axis_lists.values()
+                  if i < len(rows) and rows[i]["id"] in selected_ids]
+    review_order = {}
+    for i, row in enumerate(primary):
+        review_order[row["id"]] = None
+        if i % 3 == 2 and i // 3 < len(specialist):
+            review_order[specialist[i // 3]["id"]] = None
 
     # HF Daily 高赞但排名靠后（>50）或落榜的条目写入审计表，防止创意标题的大厂重磅被关键词漏掉
     shortlisted = {row["id"] for row in shortlist}
@@ -388,6 +489,10 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
         "total_candidates": len(papers),
         "matched": len(scored),
         "shortlist_size": len(shortlist),
+        "base_shortlist_size": base_count,
+        "additional_review_ids": [row["id"] for row in additions],
+        "review_order": list(review_order),
+        "unmatched_leads": leads,
         "driving_in_shortlist": sum(row["is_driving"] for row in shortlist),
         "backfill_in_shortlist": sum(row["backfill"] for row in shortlist),
         "axis_counts": {axis: sum(1 for row in shortlist if axis in row["axes"]) for axis in DEFAULT_AXIS_PATTERNS},
@@ -431,10 +536,28 @@ def _read_ids(path: Path | None, key: str = "id") -> set[str]:
     return out
 
 
+def compare_shortlists(previous: dict, current: dict, daily_state: dict) -> dict:
+    """Replay against past admissions, never using them for ranking."""
+    def ids(report, field):
+        return {base_id(row["id"]) for row in report[field]}
+
+    before, after = ids(previous, "shortlist"), ids(current, "shortlist")
+    if (before | ids(previous, "dropped")) != (after | ids(current, "dropped")):
+        raise ValueError("两次初筛的候选 ID 不一致，不能比较覆盖率")
+    if previous.get("candidates_sha256") and previous["candidates_sha256"] != current["candidates_sha256"]:
+        raise ValueError("两次初筛的候选内容不一致")
+    admitted = {base_id(row["paper_id"]) for row in daily_state["papers"]}
+    return {"historical_admissions": len(admitted), "before": len(before & admitted),
+            "after": len(after & admitted), "review_delta": len(after) - len(before),
+            "recovered": sorted((admitted & after) - before),
+            "regressions": sorted((admitted & before) - after), "missing": sorted(admitted - after)}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--candidates", type=Path, required=True, help="arXiv 候选 JSON 列表")
     parser.add_argument("--out", type=Path, required=True, help="输出 shortlist JSON")
+    parser.add_argument("--compare", type=Path, help="用旧 shortlist 与当日已收录论文离线核对覆盖率")
     parser.add_argument("--hf", type=Path, help="HF Daily JSON（含 id）")
     parser.add_argument("--awesome", type=Path, help="Awesome 清单 JSON（{来源: [id,...]}）")
     parser.add_argument("--x-ids", type=Path, help="Twitter/X 线索提取到的 arXiv ID JSON")
@@ -442,25 +565,48 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--day", help="运行日 YYYYMMDD（北京时间），默认当前时间")
     args = parser.parse_args(argv)
 
-    papers = json.loads(args.candidates.read_text(encoding="utf-8"))
+    raw = args.candidates.read_bytes()
+    papers = json.loads(raw)
     profile = json.loads(args.profile.read_text(encoding="utf-8")) if args.profile.exists() else {}
     now = None
     if args.day:
         now = datetime.strptime(args.day, "%Y%m%d").replace(hour=23, minute=59, tzinfo=timezone(timedelta(hours=8)))
-    hf_meta = _read_hf_meta(args.hf)
+    folder = args.candidates.parent
+    hf_meta = _read_hf_meta(args.hf or folder / "hf_daily.json")
     report = rank_candidates(
         papers,
         profile,
         now=now,
-        hf_ids=_read_ids(args.hf),
-        awesome_ids=_read_ids(args.awesome),
+        hf_ids=set(hf_meta),
+        awesome_ids=_read_ids(args.awesome or folder / "awesome_ids.json"),
         hf_meta=hf_meta,
-        x_ids=_read_ids(args.x_ids),
+        x_ids=_read_ids(args.x_ids or folder / "x_ids.json"),
     )
+    report["candidates_sha256"] = hashlib.sha256(raw).hexdigest()
+    manifest_path = folder / "fetch_manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (manifest.get("unseen_candidates") != len(papers)
+                or (args.day and args.day != manifest.get("day"))
+                or manifest.get("candidates_sha256", report["candidates_sha256"]) != report["candidates_sha256"]):
+            raise ValueError("候选文件与抓取清单不匹配，请检查运行目录与日期")
+        report["coverage_gaps"] = manifest.get("coverage_gaps", [])
+        report["source_warnings"] = manifest.get("source_warnings", [])
+    if args.compare:
+        if not args.day or args.compare.resolve() == args.out.resolve():
+            parser.error("回放需要 --day，并将 --out 指向不同于原清单的路径")
+        state_file = ROOT / "docs" / args.day[:6] / args.day[6:] / "_daily_state.json"
+        reference = json.loads(state_file.read_text(encoding="utf-8"))
+        if reference["date"] != args.day:
+            raise ValueError("回放日期与日报不匹配")
+        previous = json.loads(args.compare.read_text(encoding="utf-8"))
+        report["replay"] = compare_shortlists(previous, report, reference)
+        print(json.dumps(report["replay"], ensure_ascii=False))
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(
         f"候选 {report['total_candidates']} → 命中 {report['matched']} → 清单 {report['shortlist_size']}"
-        f"（驾驶 {report['driving_in_shortlist']}，旧作 {report['backfill_in_shortlist']}，"
+        f"（新增复核 {len(report['additional_review_ids'])}，待核线索 {len(report['unmatched_leads'])}，"
+        f"抓取缺口 {len(report.get('coverage_gaps', []))}，驾驶 {report['driving_in_shortlist']}，旧作 {report['backfill_in_shortlist']}，"
         f"HF 复核 {len(report['hf_watchlist'])}，X 线索 {len(report['x_watchlist'])}）"
     )
     return 0

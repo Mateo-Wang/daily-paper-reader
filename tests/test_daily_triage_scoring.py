@@ -174,3 +174,107 @@ def test_x_social_ids_receive_signal_and_appear_in_x_watchlist():
     watch = {w["id"]: w["status"] for w in report["x_watchlist"]}
     assert watch["2612.77777"] == "shortlisted"
     assert watch["2612.77778"] == "no_axis_match"
+
+def test_known_work_titles_across_research_directions():
+    assert "driving" in axis_hits("NAVSIM: Data-Driven Non-Reactive Autonomous Vehicle Simulation and Benchmarking")
+    assert "robotics" in axis_hits("$π_{0.5}$: a Vision‑Language‑Action Model with Open-World Generalization")
+    assert "generative_dynamics" in axis_hits("V-JEPA 2: Self-Supervised Video Models Enable Understanding, Prediction and Planning")
+
+
+def test_rescue_preserves_base_and_keeps_unrelated_community_leads_out():
+    papers = [cand("one", "Autonomous driving world model NAVSIM closed-loop benchmark"),
+              cand("two", "Tactile sensing"),
+              cand("three", "Bright Sky"), cand("four", "Buzz")]
+    policy = {"shortlist_size": 1, "axis_review_depth": 2, "signal_review_limit": 1}
+    report = rank_candidates(papers, {"selection_policy": {"triage": policy}}, now=NOW,
+                             hf_ids={"three", "four"}, x_ids={"three"})
+    assert report["base_shortlist_size"] == 1
+    assert [row["id"] for row in report["shortlist"]] == ["one", "two"]
+    assert report["additional_review_ids"] == ["two"]
+    assert report["review_order"] == ["one", "two"]
+    assert [row["id"] for row in report["unmatched_leads"]] == ["three"]
+
+
+def test_newest_version_preserves_independent_signals():
+    first = dict(cand("2612.12345v1", "Driving"), fetch_channels=["hf_daily"])
+    new = dict(cand("2612.12345v2", "NAVSIM", published="2026-12-04T00:00:00Z"), fetch_channels=["x_social"])
+    report = rank_candidates([new, first], now=NOW)
+    assert report["review_order"] == ["2612.12345v2"]
+    assert {"hf_daily", "x_social"} <= set(report["shortlist"][0]["discovery_signals"])
+
+
+def test_quality_and_fit_are_independent_of_a_high_total():
+    profile = {"selection_policy": {"intake_min_score": 7.6, "intake_min_quality": 7.5, "intake_min_field_fit": 7}}
+    keep, rejected = gate_daily_papers([scored("weak", 7.4, 10, 10), scored("remote", 10, 10, 6.9),
+                                        scored("ok", 7.5, 8, 7), {"id": "missing", "llm_score": 10,
+                                        "recommendation": "strong"}], profile, now=NOW)
+    assert [row["id"] for row in keep] == ["ok"]
+    assert [row["reason"].split("(")[0] for row in rejected] == [
+        "below_intake_min_quality", "below_intake_min_field_fit", "missing_or_invalid_score_components"]
+
+
+def test_triage_does_not_mix_different_runs(tmp_path):
+    import pytest
+    import daily_triage
+    candidates = tmp_path / "arxiv_unseen.json"
+    candidates.write_text("[]")
+    (tmp_path / "fetch_manifest.json").write_text('{"unseen_candidates": 0, "candidates_sha256":"wrong"}')
+    with pytest.raises(ValueError, match="不匹配"):
+        daily_triage.main(["--candidates", str(candidates), "--out", str(tmp_path / "shortlist.json")])
+
+
+def test_agent_adds_unique_candidates_and_stops_on_partial_coverage(tmp_path, monkeypatch):
+    import json
+    import pytest
+    import daily_fetch
+    from codex_research import normalize_candidate
+    rows = [dict(cand(pid, "NAVSIM evaluation"), url=f"https://arxiv.org/abs/{pid}",
+                 pdf_url=f"https://arxiv.org/pdf/{pid}", authors=["Author"], fetch_channels=["manual"])
+            for pid in ("2612.12345", "2612.22222")]
+    manifest = {"coverage_gaps": [], "revision_leads": 0, "source_warnings": [], "candidates_sha256": "test"}
+    def fetch(out_dir, **kwargs):
+        out_dir.mkdir(exist_ok=True)
+        (out_dir / "arxiv_unseen.json").write_text(json.dumps(rows))
+        return manifest
+
+    monkeypatch.setattr(daily_fetch, "run_fetch", fetch)
+    audit = {"candidates": [{"source_url": rows[0]["url"] + "v2"}]}
+    daily.supplement_discovery(tmp_path, tmp_path, NOW, {}, audit)
+    assert audit["supplement"]["added"] == ["2612.22222"]
+    assert normalize_candidate(audit["candidates"][1])["id"] == "2612.22222"
+    manifest["coverage_gaps"].append("truncated")
+    with pytest.raises(RuntimeError, match="检索不完整"):
+        daily.supplement_discovery(tmp_path, tmp_path, NOW, {}, audit)
+
+
+def test_strong_near_misses_are_searchable_and_later_admissions_remove_them(tmp_path):
+    import json
+    policy = {"intake_min_score": 7.6, "intake_min_quality": 7.5, "intake_min_field_fit": 7,
+              "watchlist_min_fit": 6.5, "watchlist_min_quality": 8, "daily_intake_max": 1}
+    papers = [scored("2612.11111", 9, 9, 9), scored("2612.22222", 8.3, 8, 6.9),
+              scored("2612.33333", 9, 9, 5), scored("2612.44444", 7, 10, 10),
+              scored("2612.55555", 8.5, 8.5, 8)]
+    keep, rejected = gate_daily_papers(papers, {"selection_policy": policy}, now=NOW)
+    assert [p["id"] for p in keep] == ["2612.11111"]
+    items = daily.watchlist_candidates(papers, rejected, policy)
+    assert [item["id"] for item in items] == ["2612.22222", "2612.55555"]
+    assert "docs/candidates/index.json" in daily.update_watchlist(tmp_path, "20261205", items)
+    assert not daily.update_watchlist(tmp_path, "20261205", items)
+    (tmp_path / "docs/_sidebar.md").write_text("2612.22222v2")
+    daily.update_watchlist(tmp_path, "20261206", [])
+    data = json.loads((tmp_path / "docs/candidates/index.json").read_text())
+    assert data["total_count"] == 1 and data["days"][0]["items"][0]["id"] == "2612.55555"
+
+
+def test_historical_replay_reports_gains_and_losses_and_refuses_mixed_pools():
+    import pytest
+    from daily_triage import compare_shortlists
+    first, second = {"id": "a"}, {"id": "b"}
+    old = {"shortlist": [first], "dropped": [second]}
+    new = {"shortlist": [second], "dropped": [first]}
+    state = {"papers": [{"paper_id": "av2"}, {"paper_id": "b"}]}
+    result = compare_shortlists(old, new, state)
+    assert result["regressions"] == ["a"] and result["recovered"] == ["b"]
+    new["dropped"] = [{"id": "c"}]
+    with pytest.raises(ValueError, match="候选 ID"):
+        compare_shortlists(old, new, state)

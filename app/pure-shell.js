@@ -165,7 +165,7 @@
     } else if (String(window.location.hash || '').indexOf('/research') !== -1) {
       titleEl.textContent = '研究脉络地图';
     } else {
-      titleEl.textContent = 'Daily Paper Reader';
+      titleEl.textContent = 'Folio · Mateo';
     }
   }
 
@@ -181,11 +181,12 @@
       '  <button type="button" class="dpr-glass-icon-btn dpr-glass-menu-btn" data-dpr-menu-toggle aria-label="打开论文目录" aria-expanded="false">',
       '    <span class="dpr-menu-bars" aria-hidden="true"><i></i><i></i><i></i></span>',
       '  </button>',
-      '  <a class="dpr-glass-home-chip" href="#/" aria-label="返回首页">DPR</a>',
+      '  <a class="dpr-glass-home-chip" href="#/" aria-label="返回首页">Folio</a>',
       '</div>',
-      '<div class="dpr-glass-topbar-title">Daily Paper Reader</div>',
+      '<div class="dpr-glass-topbar-title">Folio · Mateo</div>',
       '<div class="dpr-glass-topbar-right">',
-      '  <button type="button" class="dpr-glass-icon-btn" data-dpr-quick-search aria-label="搜索论文" title="搜索论文">',
+      '  <button type="button" class="dpr-glass-icon-btn" data-folio="desk" aria-label="我的书桌">☷</button>',
+      '  <button type="button" class="dpr-glass-icon-btn" data-folio="find" aria-label="搜索论文" title="搜索论文">',
       '    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
       '  </button>',
       '  <button type="button" class="dpr-glass-text-btn" data-dpr-font-cycle aria-label="调整正文字号" title="调整正文字号">Aa</button>',
@@ -200,11 +201,16 @@
     desktopDock.setAttribute('role', 'toolbar');
     desktopDock.setAttribute('aria-label', '阅读显示设置');
     desktopDock.innerHTML = [
-      '<span class="dpr-desktop-dock-pet-slot" data-dpr-pet-switch-slot></span>',
+      '<button type="button" class="folio-desk" data-folio="desk">我的书桌</button>',
+      '<button type="button" class="folio-find" data-folio="find" aria-label="搜索论文库">搜索 <kbd>⌘ K</kbd></button>',
       '<button type="button" class="dpr-dock-btn dpr-dock-font-btn" data-dpr-font-cycle aria-label="调整正文字号" title="调整正文字号">Aa</button>',
       '<button type="button" class="dpr-dock-btn dpr-dock-theme-btn" data-dpr-theme-toggle aria-label="切换深浅色主题"><span class="dpr-theme-glyph" aria-hidden="true">🌙</span></button>',
     ].join('');
-    document.body.appendChild(desktopDock);
+    function placeDock() {
+      (document.querySelector('.folio-nav') || document.body).appendChild(desktopDock);
+    }
+    placeDock();
+    document.addEventListener('dpr-route-rendered', placeDock);
 
     // 3. 抽屉背景遮罩（点击外部立即关闭侧栏）
     backdrop = document.createElement('div');
@@ -248,14 +254,6 @@
       var sidebar = document.getElementById('dpr-sidebar-v2');
       var open = !(sidebar && sidebar.classList.contains('is-open'));
       setDrawerOpen(open);
-    });
-
-    topbar.querySelector('[data-dpr-quick-search]').addEventListener('click', function () {
-      setDrawerOpen(true);
-      window.setTimeout(function () {
-        var input = document.querySelector('#dpr-sidebar-v2 .dpr-sidebar-search');
-        if (input && typeof input.focus === 'function') input.focus();
-      }, 180);
     });
 
     document.addEventListener('click', function (e) {
@@ -456,7 +454,7 @@
     // 桌面/iPad 横屏双栏模式已将左右彻底拆分为互不嵌套的独立同级滚动容器（.dpr-sidebar-body 与 .content）。
     // 仅在极端跨栏惯性残留（指针已移入另一栏但 wheel 目标仍锁在旧栏）时瞬时交接，平时 100% 放行原生合成器滚动。
     window.addEventListener('wheel', function (e) {
-      if (e.ctrlKey || e.metaKey) return;
+      if (e.ctrlKey || e.metaKey || e.target.closest('dialog, .folio-scroll')) return;
       if (e.target && e.target.closest && e.target.closest('select')) return;
       var info = getActiveSidebarForScroll();
       if (!info || !info.bodyEl) return;

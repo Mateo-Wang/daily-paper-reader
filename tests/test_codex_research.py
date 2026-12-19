@@ -76,7 +76,8 @@ def test_adjacent_method_selected_for_specific_mechanism_without_keyword_gate():
     candidate = research.normalize_candidate(raw_candidate())
     candidate["primary_verified"] = True
     profile = {"axes": [{"tag": "memory_adaptation_agents"}]}
-    row = {"id": candidate["id"], "score": 8, "tags": ["memory_adaptation_agents"],
+    row = {"id": candidate["id"], "research_quality": 8, "method_inspiration": 9, "field_fit": 7,
+           "tags": ["memory_adaptation_agents"],
            "recommendation": "strong", "reason": "无需标注的递归状态更新可改善遮挡下状态估计",
            "role": "cross_domain_inspiration", "changed_dimension": "inference_execution",
            "transferable_mechanism": "将梯度更新的快权重与持久状态分离",
@@ -107,6 +108,11 @@ def test_default_agent_run_can_ingest_more_than_five(monkeypatch, tmp_path):
         remote_url=daily.DEFAULT_REPO, lookback_days=3, min_score=7, max_papers=None, discovery_mode="agent")
     result = daily.run(args)
     assert result["completed_today"] == 7 and result["pending"] == 0 and result["daily_limit"] is None
+    assert 'data-dpr-research-map' in (tmp_path / "docs/research/README.md").read_text()
+    import json
+    mapped = json.loads((tmp_path / "docs/research/map.json").read_text())
+    assert mapped["total_papers"] == 7
+    assert all("driving" in p["axes"] and p["mechanism"] == "状态更新机制" for p in mapped["papers"])
     again = daily.run(args)
     assert again["completed_today"] == 7
 
@@ -116,12 +122,12 @@ def test_social_coverage_is_not_claimed_without_tool_trace():
         last_trace = [{"event": "item.completed", "item": {"type": "web_search", "action": {"type": "search", "query": "memory research"}}}]
 
         def structured(self, *args, **kwargs):
-            return {"research_summary": "test", "candidates": [], "coverage": [
+            return {"research_summary": "test", "axis_coverage": [], "candidates": [], "coverage": [
                 {"lane": "xiaohongshu", "status": "searched_no_hits", "queries": ["小红书 memory"], "evidence_urls": [], "limitations": ""}]}
 
     from datetime import datetime, timezone
     date = datetime.now(timezone.utc)
-    result = research.discover(DiscoveryClient(), {"source_lanes": [{"key": "xiaohongshu"}]}, date, date, [])
+    result = research.discover(DiscoveryClient(), {"axes": [], "source_lanes": [{"key": "xiaohongshu"}]}, date, date, [])
     assert result["coverage"][0]["status"] == "not_attempted"
 
 
@@ -129,7 +135,7 @@ def test_source_audit_uses_actual_queries_instead_of_claimed_ones():
     query = "site:xiaohongshu.com 世界模型 新论文"
     result = {"coverage": [{"lane": "xiaohongshu", "status": "searched_no_hits", "queries": ["invented query"], "limitations": ""}],
               "actual_search_trace": [{"event": "item.completed", "item": {"action": {"type": "search", "queries": [query]}}}]}
-    audited = research.audit_queries(result, {"source_lanes": [{"key": "xiaohongshu", "domains": ["xiaohongshu.com"]}]})
+    audited = research.audit_queries(result, {"axes": [], "source_lanes": [{"key": "xiaohongshu", "domains": ["xiaohongshu.com"]}]})
     assert audited["coverage"][0]["queries"] == [query]
 
 

@@ -419,6 +419,7 @@ def write_paper(renderer, root: Path, day: str, paper: dict, analysis: dict, evi
                        "intake_tier": paper.get("intake_tier", "regular_intake"),
                        "priority_rank": paper.get("priority_rank"),
                        "score_components": paper.get("score_components", {}),
+                       "research_axes": paper.get("llm_tags", []),
                        "discovery_urls_json": json.dumps(paper.get("discovery_urls", [paper["url"]]), ensure_ascii=False)})
     if existing_record:
         provenance.update({"lifecycle_updated_at": datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(),
@@ -731,6 +732,46 @@ def document_history(root: Path, state: dict) -> list[dict]:
     return rows
 
 
+def supplement_discovery(root, local, now, profile, audit):
+    """Bring the same independent retrieval pass into the web-led agent pipeline."""
+    from daily_fetch import run_fetch
+    from daily_triage import rank_candidates
+
+    day = now.astimezone(ZONE).strftime("%Y%m%d")
+    folder = local / day
+    manifest = run_fetch(day_str=day, out_dir=folder, state_path=root / STATE_PATH, docs_dir=root / "docs")
+    if manifest["coverage_gaps"]:
+        # Never advance last_research_at as if a truncated scan had succeeded.
+        raise RuntimeError(f"检索不完整，见 {folder / 'fetch_manifest.json'}：{manifest['coverage_gaps']}")
+    papers = json.loads((folder / "arxiv_unseen.json").read_text(encoding="utf-8"))
+    report = rank_candidates(papers, profile, now=now)
+    report["candidates_sha256"] = manifest["candidates_sha256"]
+    atomic_json(folder / "shortlist.json", report)
+    by_id = {p["id"]: p for p in papers}
+    existing = {pid for row in audit["candidates"] for field in ("source_url", "pdf_url")
+                for pid in re.findall(r"arxiv[.]org/(?:abs|pdf)/(\d{4}\.\d{4,5})", row.get(field, ""))}
+    # Independent quotas for leading papers, rescues and unusual titles.
+    groups = [(report["review_order"], 36), (report["additional_review_ids"], 18),
+              ([r["id"] for r in report["unmatched_leads"]], 6)]
+    added = []
+    for ids, limit in groups:
+        chosen = [pid for pid in ids if pid not in existing][:limit]
+        for pid in chosen:
+            paper = by_id[pid]
+            audit["candidates"].append({
+                "title": paper["title"], "source_url": paper["url"], "pdf_url": paper["pdf_url"],
+                "abstract": paper["abstract"], "authors": paper["authors"], "published": paper["published"],
+                "updated": paper["updated"], "work_type": "paper", "discovery_urls": [paper["url"]],
+                "connection": "候选信号 " + ", ".join(paper["fetch_channels"]),
+                "verification_basis": "arXiv Atom metadata",
+            })
+            existing.add(pid)
+            added.append(pid)
+    audit["supplement"] = {"pool": len(papers), "shortlist": report["shortlist_size"], "added": added,
+                           "revision_leads": manifest["revision_leads"],
+                           "source_warnings": manifest["source_warnings"]}
+
+
 def research_candidates(root, client, state, now, seen, local, discovery_file=None):
     from codex_research import (load_profile, discover, normalize_candidate, verify_primary,
                                 PrimarySource, title_key)
@@ -759,6 +800,8 @@ def research_candidates(root, client, state, now, seen, local, discovery_file=No
         search_profile = dict(profile, previous_blind_spot_audit=state.get("next_research_questions", {}),
                               axis_query_plan=axis_plan)
         audit = discover(client, search_profile, start, now, known)
+        if profile.get("selection_policy", {}).get("triage", {}).get("supplement_agent"):
+            supplement_discovery(root, local, now, profile, audit)
     audit["axis_query_plan"] = axis_plan
     audit["primary_axes_searched"] = sorted(set(audit.get("primary_axes_searched", [])))
     update_axis_rotation(profile, state, day, audit["primary_axes_searched"])
@@ -816,7 +859,42 @@ def research_candidates(root, client, state, now, seen, local, discovery_file=No
     return profile, digest, verified, audit
 
 
-LAST_GATE_REPORT: dict = {"rejected": [], "warnings": []}
+LAST_GATE_REPORT: dict = {"rejected": [], "warnings": [], "watchlist": []}
+
+
+def watchlist_candidates(papers: list[dict], rejected: list[dict], policy: dict) -> list[dict]:
+    """Keep strong near-misses discoverable outside the daily reading queue."""
+    if not {"watchlist_min_fit", "watchlist_min_quality"} <= policy.keys():
+        return []
+    reasons = {row["id"]: row["reason"] for row in rejected}
+    items = []
+    for paper in papers:
+        reason = reasons.get(paper["id"], "")
+        if not reason.startswith(("daily_intake_cap(", "below_intake_min_field_fit(")):
+            continue
+        # Both reasons occur only after total and quality checks have passed.
+        scores = paper.get("score_components")
+        if not scores or float(scores["field_fit"]) < float(policy["watchlist_min_fit"]):
+            continue
+        if float(scores["research_quality"]) < float(policy["watchlist_min_quality"]):
+            continue
+        tags = {tag.removeprefix("query:") for tag in paper.get("llm_tags", [])}
+        track = "Autonomous Driving" if "driving" in tags else (
+            "Embodied Robotics" if "robotics" in tags else "General / Foundation")
+        items.append({"id": paper["id"], "title": paper["title"], "tag": track,
+                      "url": paper.get("url") or paper.get("pdf_url"),
+                      "summary": paper.get("sidebar_summary") or paper.get("canonical_evidence", "")})
+    return items
+
+
+def update_watchlist(root: Path, day: str, items: list[dict]) -> list[str]:
+    from candidates_watchlist import (WATCHLIST_JSON_REL, collect_admitted_ids, load_watchlist,
+                                      merge_watchlist, save_watchlist)
+    existing = load_watchlist(root / WATCHLIST_JSON_REL)
+    merged = merge_watchlist(existing, {day: items}, admitted_ids=collect_admitted_ids(root / "docs"))
+    if merged["days"] == existing.get("days", []):
+        return []
+    return [str(path.relative_to(root)) for path in save_watchlist(root, merged)]
 
 
 def assign_daily_tiers(papers: list[dict], profile: dict) -> list[dict]:
@@ -831,6 +909,7 @@ def assign_daily_tiers(papers: list[dict], profile: dict) -> list[dict]:
     warnings = score_distribution_warnings(papers, profile)
     eligible, rejected = gate_daily_papers(papers, profile)
     LAST_GATE_REPORT["rejected"] = rejected
+    LAST_GATE_REPORT["watchlist"] = watchlist_candidates(papers, rejected, policy)
     LAST_GATE_REPORT["warnings"] = warnings
     for message in warnings:
         print(f"[GATE] {message}", flush=True)
@@ -887,7 +966,10 @@ def run(args) -> dict:
             candidates.extend(batch)
         candidates = deduplicate(candidates + state["pending"], seen)
         profile_digest = hashlib.sha256(json.dumps(interests, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    candidates = deduplicate(candidates, set() if mode == "agent" else seen)
+    # A verified follow-up may update a previously read work in place.
+    # Other already read versions should never consume a second slot.
+    updates = {base_id(p["id"]) for p in candidates if p.get("_lifecycle_update")}
+    candidates = deduplicate(candidates, {pid for pid in seen if base_id(pid) not in updates})
     raw_path = local / f"{day}-candidates.json"
     atomic_json(raw_path, {"start": start.isoformat(), "end": now.isoformat(), "papers": candidates})
     prior_ranked = {p["id"]: p for p in state["pending"]} if state.get("profile_digest") == profile_digest else {}
@@ -904,6 +986,8 @@ def run(args) -> dict:
         ranked = sorted(reusable + select_research(client, unranked, profile),
                         key=lambda p: (p.get("recommendation") == "strong", p["llm_score"], p["updated"]), reverse=True)
         pending = assign_daily_tiers(ranked, profile)
+        if audit is not None:
+            audit["gate"] = dict(LAST_GATE_REPORT)
     else:
         ranked = sorted(reusable + rank_papers(client, unranked, interests), key=lambda p: (p["llm_score"], p["updated"], p["id"]), reverse=True)
         pending = [p for p in ranked if p["llm_score"] >= args.min_score]
@@ -967,7 +1051,6 @@ def run(args) -> dict:
         else:
             records.append(record)
         state["seen"] = sorted(set(state["seen"]) | {paper["id"]})
-        from codex_research import base_id
         state["pending"] = [p for p in state["pending"] if base_id(p["id"]) != base_id(paper["id"])]
         atomic_json(root / STATE_PATH, state)
         save_manifest(root, [str(STATE_PATH)] + [p for r in records for p in r["paths"]] + lifecycle_updated_paths)
@@ -986,7 +1069,7 @@ def run(args) -> dict:
     if audit:
         expected += [str(day_dir / "discovery.md"), str(day_dir / "_discovery.json")]
     if profile:
-        expected += [str(day_dir / "research_digest.md"), "docs/research/README.md", "archive/codex_daily/research_map.json"]
+        expected += [str(day_dir / "research_digest.md"), "docs/research/README.md", "docs/research/map.json", "archive/codex_daily/research_map.json"]
     fallback = (f"本日已完成 {len(records)} 项研究阅读，仍有 {len(state['pending'])} 项待续。"
                 "分析调用中断，已保留完成的论文与断点；本简报为运行统计，不添加研究结论。") if stopped_reason else None
     if not fallback and not records and failures:
@@ -1000,6 +1083,9 @@ def run(args) -> dict:
         paths += render_daily(renderer, root, day, records, client, fallback)
         if audit:
             from codex_research import discovery_report
+            if "watchlist_min_fit" in profile.get("selection_policy", {}):
+                expected += ["docs/candidates/index.json", "docs/candidates/README.md"]
+                paths += update_watchlist(root, day, audit["gate"]["watchlist"])
             paths += discovery_report(root, day, audit)
         if profile:
             from codex_research import research_digest

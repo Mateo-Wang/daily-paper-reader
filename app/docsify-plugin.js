@@ -1251,8 +1251,8 @@ window.$docsify = {
       const isPaperRouteFile = (file) => {
         const f = String(file || '');
         return (
-          /^(?:\d{6}\/\d{2}|\d{8}-\d{8})\/(?!README\.md$).+\.md$/i.test(f) ||
-          /^conference\/[^/]+\/(?!README\.md$).+\.md$/i.test(f)
+          /^(?:\d{6}\/\d{2}|\d{8}-\d{8})\/(?!(?:README|discovery|research_digest)\.md$).+\.md$/i.test(f) ||
+          /^conference\/[^/]+\/(?!(?:README|discovery|research_digest)\.md$).+\.md$/i.test(f)
         );
       };
 
@@ -1447,14 +1447,14 @@ window.$docsify = {
         // - 区间路径：#/YYYYMMDD-YYYYMMDD/slug
         // - 会议路径：#/conference/<conference-year>/slug
         return (
-          /^#\/(?:\d{6}\/\d{2}|\d{8}-\d{8})\/(?!README$).+/i.test(h) ||
-          /^#\/conference\/[^/]+\/(?!README$).+/i.test(h)
+          /^#\/(?:\d{6}\/\d{2}|\d{8}-\d{8})\/(?!(?:README|discovery|research_digest)$).+/i.test(h) ||
+          /^#\/conference\/[^/]+\/(?!(?:README|discovery|research_digest)$).+/i.test(h)
         );
       };
 
       const isPaperHrefFallback = (href) => {
         const h = normalizeHref(href);
-        return h.startsWith('#/') && h.includes('/') && !/\/README$/i.test(h);
+        return h.startsWith('#/') && h.includes('/') && !/\/(?:README|discovery|research_digest)$/i.test(h);
       };
 
       const collectPaperHrefsFromSidebar = () => {
@@ -1570,7 +1570,8 @@ window.$docsify = {
 
       const shouldIgnoreKeyNav = (event) => {
         if (!event) return true;
-        if (event.defaultPrevented) return true;
+        if (event.defaultPrevented || document.querySelector('dialog[open]')) return true;
+        if (event.key === ' ' && event.target?.closest?.('button, summary')) return true;
         if (event.metaKey || event.ctrlKey || event.altKey) return true;
         const target = event.target;
         if (!target) return false;
@@ -1624,7 +1625,7 @@ window.$docsify = {
       };
 
       // 页面切换动画时长
-      const DPR_TRANSITION_MS = 320;
+      const DPR_TRANSITION_MS = 180;
       try {
         document.documentElement.style.setProperty(
           '--dpr-transition-ms',
@@ -3175,7 +3176,9 @@ window.$docsify = {
             scrollInstantTop();
             window.requestAnimationFrame(scrollInstantTop);
           }
-          document.dispatchEvent(new Event('dpr-route-rendered'));
+          document.dispatchEvent(new CustomEvent('dpr-route-rendered', {
+            detail: { isHomePage, isPaperPage, paperId, meta: latestPaperMeta }
+          }));
         } catch {
           // ignore
         }

@@ -186,6 +186,7 @@ def _resolve_axes(
     # 1. Explicit query:<axis> tags from research_map.json or front matter
     for src_tags in (
         (rm_work or {}).get("tags") or [],
+        fm_meta.get("research_axes") or [],
         fm_meta.get("tags") or [],
     ):
         if isinstance(src_tags, str):
@@ -265,6 +266,7 @@ def build_research_map_data(root: Path) -> dict[str, Any]:
                 str(
                     meta_item.get("transferable_mechanism")
                     or (rm_work or {}).get("transferable_mechanism")
+                    or (rm_work or {}).get("mechanism")
                     or ""
                 ).split()
             )

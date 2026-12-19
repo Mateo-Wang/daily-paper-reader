@@ -59,6 +59,7 @@ def gate_daily_papers(papers: list[dict], profile: dict, *, now: datetime | None
     policy = profile.get("selection_policy", {}) or {}
     weights = _weights(policy)
     intake_floor = float(policy.get("intake_min_score", 6.0))
+    quality_floor = policy.get("intake_min_quality")
     fit_floor = policy.get("intake_min_field_fit")
     daily_max = policy.get("daily_intake_max")
     driving_reserved = int(policy.get("driving_reserved_slots", 0) or 0)
@@ -80,7 +81,8 @@ def gate_daily_papers(papers: list[dict], profile: dict, *, now: datetime | None
         comps = _components(paper)
         if comps is None:
             # 旧流程（Codex 结构化输出）总是带维度分；缺失说明是手写记录，不予入库。
-            if "score_components" in paper or policy.get("require_score_components"):
+            if ("score_components" in paper or policy.get("require_score_components")
+                    or quality_floor is not None or fit_floor is not None):
                 reject(paper, "missing_or_invalid_score_components")
                 continue
             score = float(paper.get("llm_score", 0))
@@ -89,6 +91,9 @@ def gate_daily_papers(papers: list[dict], profile: dict, *, now: datetime | None
             paper["llm_score"] = score
         if score < intake_floor:
             reject(paper, f"below_intake_min_score({score}<{intake_floor})")
+            continue
+        if quality_floor is not None and comps["research_quality"] < float(quality_floor):
+            reject(paper, f"below_intake_min_quality({comps['research_quality']}<{quality_floor})")
             continue
         if fit_floor is not None and comps is not None and comps["field_fit"] < float(fit_floor):
             reject(paper, f"below_intake_min_field_fit({comps['field_fit']}<{fit_floor})")

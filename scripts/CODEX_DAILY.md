@@ -49,13 +49,16 @@ X和小红书当前使用公开网页索引发现线索，不能保证平台内�
 
 ## 质量筛选与入库
 
-- **候选抓取用固定工具**：`python src/daily_fetch.py --day YYYYMMDD --out-dir <run_dir>`（默认 7 天核心分类 `cs.RO/CV/AI/LG/CL/eess.SY` 全量分页 + 14 天 9 轴跨分类定向查询 + 3 天核心主题 `v2/v3` 更新补扫 + 5 天 HF Daily 与外部 ID 反查补齐 + `curl` 自动重试），输出 `arxiv_unseen.json`、`hf_daily.json`、`fetch_manifest.json`；存在覆盖缺口（`coverage_gaps` 非空）时默认非零退出，严禁临时手写固定条数抓取脚本或静默吞掉丢包分类。
-- **初筛用固定工具**：`python src/daily_triage.py --candidates <候选JSON> --out <run_dir>/shortlist.json --day YYYYMMDD`（默认取前 250 篇供阅读摘要，同时输出 9 轴各自 Top-10 `axis_leaders` 与 `hf_watchlist` 复核表）
-  （可加 `--hf`、`--awesome`）。只衡量与研究轴的相关度：驾驶强词/弱词分级，驾驶权重 1.6、机器人 1.0，标题强命中加分且 9 轴各有前 8 保底，
-  不按 arXiv 分类或热度加权，清单中驾驶至少占 35%，旧作不超过 10%。不得每天临时手写关键词脚本。
+- **候选抓取用固定工具**：`python src/daily_fetch.py --day YYYYMMDD --out-dir <run_dir>`（默认 7 天核心分类 `cs.RO、cs.CV、cs.AI、cs.LG、cs.CL、eess.SY、cs.GR、eess.IV、cs.MA` 全量分页 + 14 天 9 轴跨分类定向查询 + 3 天核心主题 `v2/v3` 更新补扫 + 5 天 HF Daily 与外部 ID 反查补齐 + `curl` 自动重试），输出 `arxiv_unseen.json`、`hf_daily.json`、`fetch_manifest.json`；存在覆盖缺口（`coverage_gaps` 非空）时默认非零退出，严禁临时手写固定条数抓取脚本或静默吞掉丢包分类。
+- **初筛用固定工具**：`python src/daily_triage.py --candidates <候选JSON> --out <run_dir>/shortlist.json --day YYYYMMDD`。自动读取同目录的 HF、Awesome 和 X 线索。若抓取清单与候选文件的日期、数量或摘要值不符，先检查运行目录，避免混用两次结果。
+  - 基础清单保留 250 个位置，其中驾驶目标占比 35%，旧作最多 10%。每个方向再从全池按标题中的不同技术词选最多 10 个代表，另补最多 24 个有跟踪信号的候选。补入的论文仅进入摘要复核。
+  - 按 `review_order` 查看摘要，检查 `additional_review_ids`，逐项判断 `unmatched_leads` 是否确实相关。`axis_leaders` 中排名为空表示未进清单。已收录论文的更新见 `revisions.json`，不作为新论文重复入库。
+  - Agent 联网发现时默认再执行上述抓取。去重后从复核顺序、补位论文、待核线索分别最多追加 36、18、6 篇进行原始来源核验，可能增加网络请求和模型调用费用。`selection_policy.triage.supplement_agent` 可关闭这一步。显式指定发现文件时不自动补抓。
+- **历史回放**可在初筛命令中加 `--compare <旧清单路径>`，同时把 `--out` 指向新的文件。工具校验两次候选 ID 集合，对照当天累计收录的论文列出补回、退步和仍缺失的 ID。该指标只衡量已知论文进入摘要清单的比例，无法衡量未知漏检或最终推荐质量。
 - **打分后统一过闸**：`assign_daily_tiers` 调用 `src/daily_scoring.py`，用画像权重复算总分，
-  执行总分≥7.6、领域契合≥6.5、每日最多 25 篇（驾驶保留 8 个名额）、旧作每日最多 3 篇且须写 `backfill_reason`。
+  执行总分≥7.6、研究质量≥7.5、领域契合≥7.0、每日最多 25 篇（驾驶保留 8 个名额）、旧作每日最多 3 篇且须写 `backfill_reason`。
   被拒清单在 `codex_daily.LAST_GATE_REPORT`，发布脚本应写入当日审计文件；分数中位数过高时会打印通胀警告。
+- Agent 流程会将总分达标、质量至少 8.0、契合度至少 6.5 且仅因契合度或名额被排除的论文转入候选库。独立发布脚本可读取 `codex_daily.LAST_GATE_REPORT["watchlist"]`，同其他候选合并后调用 `codex_daily.update_watchlist(root, day, items)`，并记录返回的变更路径。
 - 门槛与名额都在 `scripts/codex_research_profile.json` 的 `selection_policy` 中配置。
 - 评价机制新意、证据、可迁移性、负结果与可操作实验启发，不按关键词、流量、大厂名气或来源配额凑数。
 - 跨领域推荐须给出具体技术联系与实验设想，不能只说未来可用于驾驶。

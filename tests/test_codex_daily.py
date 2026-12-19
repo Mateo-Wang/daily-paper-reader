@@ -24,11 +24,16 @@ def paper(pid="2611.12345v1"):
 
 def analysis():
     result = {key: "基于论文提供的证据。" for key in daily.ANALYSIS_SCHEMA["required"]}
+    from paper_analysis_prompt import REQUIRED_ANALYSIS_HEADINGS
+    result["detailed_markdown"] = "\n\n".join(h + "\n\n证据。" for h in REQUIRED_ANALYSIS_HEADINGS)
+    result["display_tags"] = []
     result["affiliations"] = ["1SenseTime Research", "Nanyang Technological University", "SenseTime Research"]
     return result
 
 
 class FakeClient:
+    model = 'test'
+    reasoning_effort = 'test'
     calls = 0
     cache_hits = 0
 

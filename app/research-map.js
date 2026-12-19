@@ -58,7 +58,6 @@
           id: clean(a.id),
           title: clean(a.title || a.id),
           subtitle: clean(a.subtitle),
-          color: clean(a.color || '#0284c7'),
           count: Number(a.count) || 0,
           highlights: Array.isArray(a.highlights) ? a.highlights : [],
         };
@@ -139,7 +138,7 @@
         return '<span class="dpr-rmap-axis-chip">' + escapeHtml(h.title) + '</span>';
       }).join('');
       return [
-        '<button type="button" class="dpr-rmap-axis-card' + active + '" data-rmap-axis="' + escapeHtml(axis.id) + '" style="--rmap-accent:' + escapeHtml(axis.color) + '" aria-pressed="' + (active ? 'true' : 'false') + '">',
+        '<button type="button" class="dpr-rmap-axis-card' + active + '" data-rmap-axis="' + escapeHtml(axis.id) + '" aria-pressed="' + (active ? 'true' : 'false') + '">',
         '  <div class="dpr-rmap-axis-top">',
         '    <span class="dpr-rmap-axis-name">' + escapeHtml(axis.title) + '</span>',
         '    <span class="dpr-rmap-axis-count">' + axis.count + ' 篇</span>',
@@ -192,15 +191,13 @@
     return [
       '<header class="dpr-rmap-hero">',
       '  <div class="dpr-rmap-hero-top">',
-      '    <a class="dpr-cand-back-btn" href="#/"><span aria-hidden="true">←</span> 返回首页</a>',
-      '    <span class="dpr-cand-stat-pill">共 ' + safe.total_papers + ' 篇精读 · 9 条研究轴' + (safe.latest_date ? ' · 更新至 ' + escapeHtml(safe.latest_date) : '') + '</span>',
+      '    <span class="dpr-cand-stat-pill">共 ' + safe.total_papers + ' 篇精读 · 9 个研究方向' + (safe.latest_date ? ' · 更新至 ' + escapeHtml(safe.latest_date) : '') + '</span>',
       '  </div>',
-      '  <p class="dpr-home-candidates-eyebrow">RESEARCH MAP</p>',
       '  <h1 class="dpr-cand-title">研究脉络地图</h1>',
-      '  <p class="dpr-cand-subtitle">按 9 个研究方向横向整理全部已精读论文。点选下方任意方向，即可集中浏览该方向的代表作、一句话中文导读与可复用机制。</p>',
+      '  <p class="dpr-cand-subtitle">选择研究方向，查找代表论文和可复用的方法。</p>',
       '</header>',
       '<section class="dpr-rmap-grid" aria-label="九条研究轴总览">' + cardsHtml + '</section>',
-      '<section class="dpr-rmap-workspace" data-rmap-workspace style="--rmap-accent:' + escapeHtml(axisObj ? axisObj.color : '#0284c7') + '">',
+      '<section class="dpr-rmap-workspace" data-rmap-workspace>',
       '  <div class="dpr-rmap-workspace-head">',
       '    <div>',
       '      <p class="dpr-rmap-workspace-kicker">当前方向</p>',
@@ -281,7 +278,8 @@
           if (win.innerWidth < 900) {
             var ws = el.querySelector('[data-rmap-workspace]');
             if (ws && typeof ws.scrollIntoView === 'function') {
-              ws.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              var reduce = win.matchMedia && win.matchMedia('(prefers-reduced-motion: reduce)').matches;
+              ws.scrollIntoView({ behavior: reduce ? 'instant' : 'smooth', block: 'start' });
             }
           }
         }

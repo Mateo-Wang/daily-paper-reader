@@ -508,7 +508,7 @@
   // ---------- 数据解析 ----------
   function normalizeTutorialLabel(label) {
     var text = String(label || '').trim();
-    return !text || text === '使用教程' || text === '教程' ? '文献综述阅读区' : text;
+    return !text || text === '使用教程' || text === '教程' || text === '文献综述阅读区' ? '教程' : text;
   }
 
   // 把 docs/_sidebar.md 文本解析成 model
@@ -1748,6 +1748,9 @@
 
   function renderSidebarHeader(homeHref, tutorialHref, homeLabel, tutorialLabel) {
     return (
+      '<a class="folio-brand" href="#/" aria-label="Folio 首页">' +
+      '<svg width="31" height="32" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 7 16 11 29 7V26L16 30 3 26Z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M16 28V9L6 2V22Z" fill="currentColor"/><path d="M17 28V9L26 2V22Z" fill="#b8a4e3"/></svg>' +
+      '<span>Folio</span><small>by Mateo</small></a>' +
       '<header class="dpr-sidebar-header">' +
       renderQuickLink('dpr-sidebar-quick-home', homeHref, '🏠', homeLabel) +
       renderQuickLink('dpr-sidebar-quick-tutorial', tutorialHref, '📖', normalizeTutorialLabel(tutorialLabel)) +
@@ -2199,7 +2202,7 @@
       html.push('  <div class="dpr-sidebar-panel-header dpr-sidebar-panel-header-has-axis dpr-sidebar-panel-header-' + safeAttr(opts.group) + '">');
       html.push('    <button type="button" class="dpr-sidebar-panel-toggle" data-panel-toggle="' + safeAttr(opts.group) + '" aria-expanded="' + (opts.expanded ? 'true' : 'false') + '">');
       html.push('      <span class="dpr-sidebar-day-arrow" aria-hidden="true">▸</span>');
-      html.push('      <span class="dpr-sidebar-panel-title">' + safeText(opts.icon + ' ' + opts.title) + '</span>');
+      html.push('      <span class="dpr-sidebar-panel-title">' + safeText(opts.title) + '</span>');
       html.push('    </button>');
       html.push('    <button type="button" class="dpr-sidebar-axis-toggle dpr-sidebar-header-axis-toggle" data-axis-toggle="' + safeAttr(opts.group) + '" title="' + safeAttr(opts.toggleLabel) + '">⇄</button>');
       html.push('    <span class="dpr-sidebar-day-counts"><span class="dpr-sidebar-day-unread">' + unreadCount + '</span>/<span class="dpr-sidebar-day-total">' + totalCount + '</span></span>');
@@ -2207,7 +2210,7 @@
     } else {
       html.push('  <button type="button" class="dpr-sidebar-panel-header" data-panel-toggle="' + safeAttr(opts.group) + '" aria-expanded="' + (opts.expanded ? 'true' : 'false') + '">');
       html.push('    <span class="dpr-sidebar-day-arrow" aria-hidden="true">▸</span>');
-      html.push('    <span class="dpr-sidebar-panel-title">' + safeText(opts.icon + ' ' + opts.title) + '</span>');
+      html.push('    <span class="dpr-sidebar-panel-title">' + safeText(opts.title) + '</span>');
       html.push('    <span class="dpr-sidebar-day-counts"><span class="dpr-sidebar-day-unread">' + unreadCount + '</span>/<span class="dpr-sidebar-day-total">' + totalCount + '</span></span>');
       html.push('  </button>');
     }
@@ -3117,6 +3120,11 @@
     getCurrentHref: function () { return currentRouteHref(); },
     getCurrentPaperHref: function () { return findCurrentPaperHrefFromModel(state.model); },
     getCurrentReportHref: function () { return findCurrentReportHrefFromModel(state.model); },
+    openPaper: function (href) {
+      if (!/^#\//.test(href) || currentRouteHref() === href) return;
+      rememberPendingPaperHref(href);
+      window.location.hash = href;
+    },
     openMobile: function () { return toggleMobile(true); },
     closeMobile: function () { return toggleMobile(false); },
     toggleMobile: function () { return toggleMobile(); },
