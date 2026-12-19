@@ -15,6 +15,9 @@ function testRealResearchMapRenderAndFiltering() {
   assert.ok(html.includes('自动驾驶与闭环规划'));
   assert.ok(html.includes('世界模型与生成动力学'));
   assert.ok(html.includes('data-rmap-axis="evaluation_science"'));
+  assert.equal((html.match(/data-rmap-axis=/g) || []).length, norm.axes.length);
+  assert.ok(!html.includes('dpr-rmap-axis-chip'));
+  assert.ok(!html.includes('dpr-rmap-axis-bar'));
   const newest = rmap.filterAxisPapers(norm, { activeAxis: 'driving', sortBy: 'latest' })[0];
   assert.ok(html.includes(newest.href));
   const older = rmap.renderMapHtml(norm, { activeAxis: 'driving', query: 'Flow Model Post-Training' });

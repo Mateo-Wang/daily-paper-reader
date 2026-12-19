@@ -155,17 +155,17 @@ async function testJsonAssetsArePrefetchedWithAssetBatch() {
   const urls = appended.map((el) => el.href || el.src || '');
 
   assert.ok(!urls.includes('app/conference-stats.json'));
-  assert.deepEqual(appended.fetches.map((item) => item.url), ['app/conference-stats.json?v=folio-4']);
+  assert.deepEqual(appended.fetches.map((item) => item.url), ['app/conference-stats.json?v=folio-5']);
   assert.equal(appended.fetches[0].options.cache, 'force-cache');
   assert.ok(appended.jsonPromises['app/conference-stats.json']);
 }
 
-function testPureShellAndPetLoadInDeferredStage() {
+function testReaderModulesLoad() {
   const html = fs.readFileSync('index.html', 'utf8');
   assert.ok(html.includes("path: 'app/pure-shell.js'"), 'pure-shell module should be loaded');
   assert.ok(html.includes("path: 'app/candidates-watchlist.js'"), 'candidates-watchlist module should be loaded');
   assert.ok(html.includes("path: 'app/research-map.js'"), 'research-map module should be loaded');
-  assert.ok(html.includes("path: 'app/momo-pet.js'"), 'momo-pet module should be loaded');
+  assert.ok(!html.includes("app/momo-pet.js"), "retired pet module should not load");
   assert.ok(html.includes('viewport-fit=cover'), 'viewport should enable iOS safe-area support');
   assert.ok(!html.includes('subscriptions.manager.js'), 'removed legacy subscription manager should not load');
   assert.ok(!html.includes('secret.session.js'), 'removed legacy secret gate should not load');
@@ -178,7 +178,7 @@ Promise.resolve()
   .then(testVersionedAppAssetsUseImmutableCdnPath)
   .then(testLatestIsRejectedAsAppAssetVersion)
   .then(testJsonAssetsArePrefetchedWithAssetBatch)
-  .then(testPureShellAndPetLoadInDeferredStage)
+  .then(testReaderModulesLoad)
   .then(testInitialLoadFailureCannotLeavePendingBlankScreen)
   .then(() => {
     console.log('index asset loader tests passed');

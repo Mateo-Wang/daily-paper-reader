@@ -2909,9 +2909,13 @@ window.$docsify = {
 
         // Hero：保留既有元数据、标签和 PDF 操作，只重组它们的视觉层级。
         lines.push('<header class="paper-hero">');
-        lines.push('<div class="paper-hero-eyebrow"><span>论文解读</span><span aria-hidden="true">·</span>');
+        lines.push('<div class="paper-hero-eyebrow">');
         lines.push(`<span>${renderSourceChips(sourceText)}</span>`);
-        lines.push(`<span aria-hidden="true">·</span><span>${escapeHtml(dateText)}</span></div>`);
+        lines.push(`<span aria-hidden="true">·</span><span>${escapeHtml(dateText)}</span>`);
+        if (meta.score !== undefined && meta.score !== null) {
+          lines.push(`<span aria-hidden="true">·</span><span>评分 ${escapeHtml(String(meta.score))}</span>`);
+        }
+        lines.push('</div>');
         lines.push('<div class="paper-title-row paper-hero-title-row">');
         if (titleZh || titleEn) {
           lines.push(`<h1 class="paper-title-en paper-title-primary${titleEn ? '' : ' paper-title-only'}">${escapeHtml(titleEn || titleZh)}</h1>`);
@@ -2921,14 +2925,6 @@ window.$docsify = {
         }
         lines.push('</div>');
         lines.push('<div class="paper-hero-actions">');
-        lines.push('<div class="paper-hero-signals">');
-        if (displayTags.length) {
-          lines.push(`<span class="paper-hero-tags">${renderTags(displayTags)}</span>`);
-        }
-        if (meta.score !== undefined && meta.score !== null) {
-          lines.push(`<span class="paper-hero-score">Score <strong>${escapeHtml(String(meta.score))}</strong></span>`);
-        }
-        lines.push('</div>');
         lines.push('<div class="paper-hero-favorite-wrap">');
         lines.push('<button type="button" class="paper-favorite-toggle" data-paper-favorite-toggle aria-pressed="false" title="收藏论文"><span class="paper-favorite-icon" data-paper-favorite-icon aria-hidden="true">☆</span><span data-paper-favorite-label>收藏</span></button>');
         lines.push('<span class="paper-favorite-status" data-paper-favorite-status aria-live="polite"></span>');
@@ -2945,7 +2941,7 @@ window.$docsify = {
         lines.push('</header>');
         lines.push('');
 
-        // 左侧作者与机构，右侧保留来源、日期、代码开源情况和 Obsidian 操作
+        // 论文补充信息与导出
         lines.push('<div class="paper-meta-row">');
 
         // 左侧：作者与机构
@@ -2962,10 +2958,10 @@ window.$docsify = {
         }
         lines.push('</div>');
 
-        // 右侧：来源、日期、代码开源情况与 Obsidian
         lines.push('<div class="paper-meta-right">');
-        lines.push(`<p><strong>来源</strong>: ${renderSourceChips(sourceText)}</p>`);
-        lines.push(`<p><strong>日期</strong>: ${escapeHtml(dateText)}</p>`);
+        if (displayTags.length) {
+          lines.push(`<span class="paper-hero-tags">${renderTags(displayTags)}</span>`);
+        }
         const codeStatus = String(meta.code_status || '论文未说明').trim();
         const codeUrl = String(meta.code_url || '').trim();
         let codeLink = '';
@@ -2990,10 +2986,7 @@ window.$docsify = {
         lines.push('</div>');
         lines.push('');
 
-        // 已停用论文图表/表格图片轮播，查看原文图表统一通过顶部「打开 PDF」跳转。
-        // 注意：在 Markdown 中插入 HTML block（如 <hr>）后，需要一个“空行”才能让后续的 `##` 等 Markdown 正常解析。
-        // 这里通过追加两个空行，确保最终输出以 `<hr>\n\n` 结尾。
-        lines.push('<hr>');
+        // 保留空行，确保后续 Markdown 标题正常解析。
         lines.push('');
         lines.push('');
 

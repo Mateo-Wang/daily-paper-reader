@@ -59,7 +59,6 @@
           title: clean(a.title || a.id),
           subtitle: clean(a.subtitle),
           count: Number(a.count) || 0,
-          highlights: Array.isArray(a.highlights) ? a.highlights : [],
         };
       }),
       papers: papers.map(function (p) {
@@ -121,7 +120,6 @@
     var highOnly = !!(opts && opts.highOnly);
     var visibleCount = Number((opts && opts.visibleCount) || PAGE_STEP);
 
-    var maxAxisCount = Math.max.apply(null, [1].concat(safe.axes.map(function (a) { return a.count; })));
     var filtered = filterAxisPapers(safe, {
       activeAxis: activeAxis,
       query: query,
@@ -133,19 +131,12 @@
 
     var cardsHtml = safe.axes.map(function (axis) {
       var active = axis.id === activeAxis ? ' is-active' : '';
-      var pct = Math.max(8, Math.round((axis.count / maxAxisCount) * 100));
-      var chips = (axis.highlights || []).slice(0, 2).map(function (h) {
-        return '<span class="dpr-rmap-axis-chip">' + escapeHtml(h.title) + '</span>';
-      }).join('');
       return [
         '<button type="button" class="dpr-rmap-axis-card' + active + '" data-rmap-axis="' + escapeHtml(axis.id) + '" aria-pressed="' + (active ? 'true' : 'false') + '">',
         '  <div class="dpr-rmap-axis-top">',
         '    <span class="dpr-rmap-axis-name">' + escapeHtml(axis.title) + '</span>',
         '    <span class="dpr-rmap-axis-count">' + axis.count + ' 篇</span>',
         '  </div>',
-        '  <p class="dpr-rmap-axis-desc">' + escapeHtml(axis.subtitle) + '</p>',
-        '  <div class="dpr-rmap-axis-bar"><span style="width:' + pct + '%"></span></div>',
-        chips ? '  <div class="dpr-rmap-axis-chips">' + chips + '</div>' : '',
         '</button>',
       ].join('');
     }).join('');
@@ -194,26 +185,24 @@
       '    <span class="dpr-cand-stat-pill">共 ' + safe.total_papers + ' 篇精读 · 9 个研究方向' + (safe.latest_date ? ' · 更新至 ' + escapeHtml(safe.latest_date) : '') + '</span>',
       '  </div>',
       '  <h1 class="dpr-cand-title">研究脉络地图</h1>',
-      '  <p class="dpr-cand-subtitle">选择研究方向，查找代表论文和可复用的方法。</p>',
       '</header>',
       '<section class="dpr-rmap-grid" aria-label="九条研究轴总览">' + cardsHtml + '</section>',
       '<section class="dpr-rmap-workspace" data-rmap-workspace>',
       '  <div class="dpr-rmap-workspace-head">',
       '    <div>',
-      '      <p class="dpr-rmap-workspace-kicker">当前方向</p>',
       '      <h2 class="dpr-rmap-workspace-title">' + escapeHtml(axisObj ? axisObj.title : '全部论文') + ' <span class="dpr-rmap-workspace-count">' + filtered.length + ' 篇</span></h2>',
       axisObj && axisObj.subtitle ? '      <p class="dpr-rmap-workspace-desc">' + escapeHtml(axisObj.subtitle) + '</p>' : '',
       '    </div>',
       '  </div>',
       '  <div class="dpr-rmap-toolbar">',
       '    <div class="dpr-cand-search-wrap dpr-rmap-search-box">',
-      '      <input type="search" class="dpr-cand-search" data-rmap-search value="' + escapeHtml(query) + '" placeholder="在当前研究轴搜索标题、一句话导读或可复用机制…" aria-label="搜索当前研究轴论文">',
+      '      <input type="search" class="dpr-cand-search" data-rmap-search value="' + escapeHtml(query) + '" placeholder="搜索当前方向的标题、摘要或方法" aria-label="搜索当前研究轴论文">',
       query ? '      <button type="button" class="dpr-cand-search-clear" data-rmap-clear aria-label="清空搜索">×</button>' : '',
       '    </div>',
       '    <div class="dpr-rmap-toolbar-pills">',
-      '      <button type="button" class="dpr-cand-pill' + (sortBy === 'latest' ? ' is-active' : '') + '" data-rmap-sort="latest">按最新日期</button>',
-      '      <button type="button" class="dpr-cand-pill' + (sortBy === 'score' ? ' is-active' : '') + '" data-rmap-sort="score">按高分代表作</button>',
-      '      <button type="button" class="dpr-cand-pill dpr-cand-pill-subtle' + (highOnly ? ' is-active' : '') + '" data-rmap-high="toggle">精选 ≥8.5 ★</button>',
+      '      <button type="button" class="dpr-cand-pill' + (sortBy === 'latest' ? ' is-active' : '') + '" data-rmap-sort="latest">最新</button>',
+      '      <button type="button" class="dpr-cand-pill' + (sortBy === 'score' ? ' is-active' : '') + '" data-rmap-sort="score">高分</button>',
+      '      <button type="button" class="dpr-cand-pill dpr-cand-pill-subtle' + (highOnly ? ' is-active' : '') + '" data-rmap-high="toggle">只看 ≥8.5</button>',
       '    </div>',
       '  </div>',
       papersHtml,
@@ -334,8 +323,8 @@
     if (!win || !win.document) return;
     if (!win.document.querySelector('[data-dpr-research-map]')) return;
     if (!state.loaded || force) {
+      fetchMap(!!force).then(render);
       render();
-      fetchMap(!!force).then(function () { render(); });
     } else {
       render();
     }
@@ -345,34 +334,9 @@
     if (!targetWin || !targetWin.document || targetWin.__dprResearchMapInit) return;
     targetWin.__dprResearchMapInit = true;
 
-    targetWin.$docsify = targetWin.$docsify || {};
-    var plugins = targetWin.$docsify.plugins || [];
-    plugins.push(function (hook) {
-      hook.doneEach(function () {
-        hydrateIfNeeded(false);
-      });
-    });
-    targetWin.$docsify.plugins = plugins;
-
-    targetWin.addEventListener('hashchange', function () {
-      targetWin.setTimeout(function () { hydrateIfNeeded(false); }, 40);
-    });
-
-    if (targetWin.document.readyState === 'loading') {
-      targetWin.document.addEventListener('DOMContentLoaded', function () { hydrateIfNeeded(false); });
-    } else {
-      hydrateIfNeeded(false);
-    }
-
-    if (typeof targetWin.MutationObserver === 'function' && targetWin.document.body) {
-      var obs = new targetWin.MutationObserver(function () {
-        var el = targetWin.document.querySelector('[data-dpr-research-map]');
-        if (el && !el.querySelector('.dpr-rmap-hero')) {
-          hydrateIfNeeded(false);
-        }
-      });
-      obs.observe(targetWin.document.body, { childList: true, subtree: true });
-    }
+    // Deferred modules may load before or after the first route has rendered.
+    targetWin.document.addEventListener('dpr-route-rendered', function () { hydrateIfNeeded(false); });
+    hydrateIfNeeded(false);
   }
 
   return {

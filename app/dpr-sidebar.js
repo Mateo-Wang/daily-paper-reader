@@ -20,6 +20,7 @@
   var SEARCH_DEBOUNCE_MS = 200;
   var FILTER_KEY = 'dpr_sidebar_filter_v2';
   var COLLAPSE_KEY = 'dpr_sidebar_collapse_v4';
+  var DESKTOP_COLLAPSED_KEY = 'folio.sidebar.collapsed';
   var WIDTH_KEY = 'dpr_sidebar_width_v2';
   var LEGACY_DEFAULT_SIDEBAR_WIDTH = 373;
   var DEFAULT_SIDEBAR_WIDTH = 298;
@@ -1632,6 +1633,7 @@
     activeConferenceTag: '',
     sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
     sidebarCollapsed: false,
+    desktopCollapsed: true,
     titleOverflowFrame: 0,
   };
 
@@ -1760,13 +1762,11 @@
 
   function renderSidebarFooterControls(collapsed) {
     var collapseLabel = collapsed ? '展开侧边栏' : '收起侧边栏';
-    var isDark = document.body && document.body.classList && document.body.classList.contains('dpr-dark');
     return (
       '<div class="dpr-sidebar-footer">' +
       '  <button type="button" class="dpr-sidebar-footer-btn dpr-sidebar-collapse-btn" data-sidebar-collapse aria-label="' +
       safeAttr(collapseLabel) + '" title="' + safeAttr(collapseLabel) + '">☰</button>' +
-      '  <button type="button" class="dpr-sidebar-footer-btn dpr-sidebar-theme-btn" data-dpr-theme-toggle aria-label="' +
-      (isDark ? '切换浅色模式' : '切换深色模式') + '" title="' + (isDark ? '切换浅色模式' : '切换深色模式') + '"><span class="dpr-theme-glyph" aria-hidden="true">' + (isDark ? '☀️' : '🌙') + '</span></button>' +
+      '  <button type="button" class="dpr-sidebar-footer-btn dpr-sidebar-settings-btn" data-sidebar-settings aria-label="阅读设置" title="阅读设置">⚙</button>' +
       '</div>'
     );
   }
@@ -1830,20 +1830,7 @@
   }
 
   function openSettingsPanel() {
-    dispatchNamedEvent('ensure-arxiv-ui');
-    window.setTimeout(function () {
-      dispatchNamedEvent('load-arxiv-subscriptions');
-
-      var overlay = document.getElementById('arxiv-search-overlay');
-      if (overlay) {
-        overlay.style.display = 'flex';
-        requestAnimationFrame(function () {
-          requestAnimationFrame(function () {
-            overlay.classList.add('show');
-          });
-        });
-      }
-    }, 100);
+    dispatchNamedEvent('dpr-reading-settings');
   }
 
   function openFeedbackPanel() {
@@ -2617,7 +2604,10 @@
   }
 
   function toggleSidebarCollapsed() {
-    return applySidebarCollapsed(!state.sidebarCollapsed);
+    var collapsed = applySidebarCollapsed(!state.sidebarCollapsed);
+    state.desktopCollapsed = collapsed;
+    try { window.localStorage.setItem(DESKTOP_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch (e) {}
+    return collapsed;
   }
 
   function setFavoriteStatus(message, tone) {
@@ -2724,22 +2714,9 @@
   function syncResponsiveSidebarMode() {
     var root = state.rootEl || $('#dpr-sidebar-v2');
     if (!root || !root.classList) return state.sidebarCollapsed;
-    if (isOverlaySidebarViewport()) {
-      state.sidebarCollapsed = false;
-      root.classList.remove('is-collapsed');
-      if (document.body && document.body.classList) {
-        document.body.classList.remove('dpr-sidebar-v2-collapsed');
-      }
-      updateCollapseButtonLabel(root);
-      return false;
-    }
+    if (isOverlaySidebarViewport()) return applySidebarCollapsed(false);
     root.classList.remove('is-open');
-    if (document.body && document.body.classList) {
-      document.body.classList.toggle('dpr-sidebar-v2-collapsed', state.sidebarCollapsed);
-    }
-    root.classList.toggle('is-collapsed', state.sidebarCollapsed);
-    updateCollapseButtonLabel(root);
-    return state.sidebarCollapsed;
+    return applySidebarCollapsed(state.desktopCollapsed);
   }
 
   // ---------- 事件 ----------
@@ -3105,6 +3082,8 @@
   function start() {
     state.filter = loadPersistedFilter();
     state.rootEl = ensureRoot();
+    try { state.desktopCollapsed = window.localStorage.getItem(DESKTOP_COLLAPSED_KEY) !== '0'; } catch (e) {}
+    syncResponsiveSidebarMode();
     applySidebarWidth(loadPersistedSidebarWidth());
     state.rootEl.innerHTML = '<div class="dpr-sidebar-loading">加载中…</div>';
     loadAndRender();

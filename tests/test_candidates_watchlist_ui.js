@@ -55,6 +55,12 @@ function testHomeCardAndPageRender() {
   assert.ok(pageHtml.includes('2026-12-11'));
   assert.ok(pageHtml.includes('href="https://arxiv.org/pdf/2612.07204"'));
 
+  const selected = watchlist.renderPageHtml(norm, { selectedDate: '2026-12-11', selectedTag: 'World Models & WAM' });
+  assert.equal((selected.match(/<select /g) || []).length, 2);
+  assert.ok(selected.includes('value="2026-12-11" selected'));
+  assert.ok(selected.includes('value="World Models &amp; WAM" selected'));
+  assert.ok(!selected.includes('CS-WAM'));
+
   const filtered = watchlist.filterDays(norm, { query: '共形', selectedDate: 'all', selectedTag: 'all' });
   assert.equal(filtered.total, 1);
   assert.equal(filtered.days[0].items[0].id, '2612.07204');

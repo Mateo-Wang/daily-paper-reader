@@ -4,7 +4,7 @@
  * - Hydrates the homepage entry card (`[data-dpr-home-candidates]`) with live
  *   counts, latest-date preview items, and a direct CTA to `#/candidates/README`.
  * - Hydrates the dedicated watchlist page (`[data-dpr-candidates-page]`) with
- *   instant search, date pills, domain-tag pills, collapsible date groups, and
+ *   instant search, date and topic filters, collapsible date groups, and
  *   direct external links to original PDFs/papers.
  * - Completely isolated from `docs/_sidebar.md` so candidates never clutter the
  *   main curated reading list.
@@ -201,21 +201,14 @@
     });
     var tags = collectTags(safeData);
 
-    var datePills = [
-      '<button type="button" class="dpr-cand-pill' + (selectedDate === 'all' ? ' is-active' : '') + '" data-cand-date="all">全部日期 (' + safeData.total_count + ')</button>',
-    ].concat(safeData.days.map(function (group) {
-      var active = selectedDate === group.date ? ' is-active' : '';
-      return '<button type="button" class="dpr-cand-pill' + active + '" data-cand-date="' + escapeHtml(group.date) + '">' + escapeHtml(group.date) + ' (' + group.items.length + ')</button>';
-    })).join('');
-
-    var tagPills = tags.length
-      ? [
-          '<button type="button" class="dpr-cand-pill dpr-cand-pill-subtle' + (selectedTag === 'all' ? ' is-active' : '') + '" data-cand-tag="all">全部方向</button>',
-        ].concat(tags.map(function (entry) {
-          var active = selectedTag === entry.tag ? ' is-active' : '';
-          return '<button type="button" class="dpr-cand-pill dpr-cand-pill-subtle' + active + '" data-cand-tag="' + escapeHtml(entry.tag) + '">' + escapeHtml(entry.tag) + ' (' + entry.count + ')</button>';
-        })).join('')
-      : '';
+    function option(value, selected, count) {
+      return '<option value="' + escapeHtml(value) + '"' + (value === selected ? ' selected' : '') +
+        '>' + escapeHtml(value) + ' (' + count + ')</option>';
+    }
+    var dateFilter = '<select data-cand-date aria-label="按日期筛选"><option value="all">全部日期</option>' +
+      safeData.days.map(function (day) { return option(day.date, selectedDate, day.items.length); }).join('') + '</select>';
+    var tagFilter = tags.length ? '<select data-cand-tag aria-label="按方向筛选"><option value="all">全部方向</option>' +
+      tags.map(function (entry) { return option(entry.tag, selectedTag, entry.count); }).join('') + '</select>' : '';
 
     var bodyHtml = '';
     if (!safeData.total_count) {
@@ -266,15 +259,14 @@
       '    <span class="dpr-cand-stat-pill">共 ' + safeData.total_count + ' 篇 · ' + safeData.day_count + ' 天' + (filtered.total !== safeData.total_count ? ' · 当前 ' + filtered.total + ' 篇' : '') + '</span>',
       '  </div>',
       '  <h1 class="dpr-cand-title">高质量候选</h1>',
-      '  <p class="dpr-cand-subtitle">这里保留值得跟进、暂未精读的工作。按日期或方向筛选，查看一句话摘要和原文。</p>',
+      '  <p class="dpr-cand-subtitle">值得跟进、尚未精读的论文。</p>',
       '</header>',
       '<div class="dpr-cand-controls">',
       '  <div class="dpr-cand-search-wrap">',
-      '    <input type="search" class="dpr-cand-search" data-cand-search value="' + escapeHtml(query) + '" placeholder="搜索论文标题、一句话中文概括、arXiv 编号或方向…" aria-label="搜索高质量候选论文">',
+      '    <input type="search" class="dpr-cand-search" data-cand-search value="' + escapeHtml(query) + '" placeholder="搜索标题、摘要或 arXiv 编号" aria-label="搜索高质量候选论文">',
       query ? '    <button type="button" class="dpr-cand-search-clear" data-cand-clear aria-label="清空搜索">×</button>' : '',
       '  </div>',
-      '  <div class="dpr-cand-filter-row" role="group" aria-label="按日期筛选">' + datePills + '</div>',
-      tagPills ? '  <div class="dpr-cand-filter-row" role="group" aria-label="按方向筛选">' + tagPills + '</div>' : '',
+      '  <div class="dpr-cand-filter-row">' + dateFilter + tagFilter + '</div>',
       '</div>',
       '<div class="dpr-cand-groups">' + bodyHtml + '</div>',
     ].join('');
@@ -333,19 +325,16 @@
     if (!pageEl || pageEl.dataset.candBound === '1') return;
     pageEl.dataset.candBound = '1';
 
+    pageEl.addEventListener('change', function (e) {
+      if (!e.target.matches('[data-cand-date], [data-cand-tag]')) return;
+      var isDate = e.target.hasAttribute('data-cand-date');
+      if (isDate) state.selectedDate = e.target.value;
+      else state.selectedTag = e.target.value;
+      renderAll();
+      pageEl.querySelector(isDate ? '[data-cand-date]' : '[data-cand-tag]')?.focus({ preventScroll: true });
+    });
+
     pageEl.addEventListener('click', function (e) {
-      var dateBtn = e.target.closest('[data-cand-date]');
-      if (dateBtn) {
-        state.selectedDate = clean(dateBtn.getAttribute('data-cand-date')) || 'all';
-        renderAll();
-        return;
-      }
-      var tagBtn = e.target.closest('[data-cand-tag]');
-      if (tagBtn) {
-        state.selectedTag = clean(tagBtn.getAttribute('data-cand-tag')) || 'all';
-        renderAll();
-        return;
-      }
       var toggleBtn = e.target.closest('[data-cand-toggle-day]');
       if (toggleBtn) {
         var day = clean(toggleBtn.getAttribute('data-cand-toggle-day'));
@@ -386,10 +375,8 @@
     );
     if (!hasTarget) return;
     if (!state.loaded || forceReload) {
+      fetchWatchlist(!!forceReload).then(renderAll);
       renderAll();
-      fetchWatchlist(!!forceReload).then(function () {
-        renderAll();
-      });
     } else {
       renderAll();
     }
@@ -399,35 +386,9 @@
     if (!targetWin || !targetWin.document || targetWin.__dprCandidatesInit) return;
     targetWin.__dprCandidatesInit = true;
 
-    // Hook into Docsify route completion
-    targetWin.$docsify = targetWin.$docsify || {};
-    var plugins = targetWin.$docsify.plugins || [];
-    plugins.push(function (hook) {
-      hook.doneEach(function () {
-        hydrateIfNeeded(false);
-      });
-    });
-    targetWin.$docsify.plugins = plugins;
-
-    targetWin.addEventListener('hashchange', function () {
-      targetWin.setTimeout(function () { hydrateIfNeeded(false); }, 40);
-    });
-
-    if (targetWin.document.readyState === 'loading') {
-      targetWin.document.addEventListener('DOMContentLoaded', function () { hydrateIfNeeded(false); });
-    } else {
-      hydrateIfNeeded(false);
-    }
-
-    if (typeof targetWin.MutationObserver === 'function' && targetWin.document.body) {
-      var obs = new targetWin.MutationObserver(function () {
-        var el = targetWin.document.querySelector('[data-dpr-home-candidates], [data-dpr-candidates-page]');
-        if (el && !el.querySelector('.dpr-home-candidates-eyebrow')) {
-          hydrateIfNeeded(false);
-        }
-      });
-      obs.observe(targetWin.document.body, { childList: true, subtree: true });
-    }
+    // Deferred modules may load before or after the first route has rendered.
+    targetWin.document.addEventListener('dpr-route-rendered', function () { hydrateIfNeeded(false); });
+    hydrateIfNeeded(false);
   }
 
   return {

@@ -678,11 +678,8 @@
       }
     });
 
-    w.document.addEventListener('dpr-docsify-ready', function () { refresh(); });
-    w.addEventListener('hashchange', function () {
-      w.setTimeout(function () { refresh(); }, 0);
-    });
-    w.setTimeout(function () { refresh(); }, 0);
+    w.document.addEventListener('dpr-route-rendered', refresh);
+    refresh();
   }
 
   return {

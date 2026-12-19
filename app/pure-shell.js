@@ -83,7 +83,7 @@
   function syncThemeButtons(dark) {
     var icon = dark ? '☀️' : '🌙';
     var label = dark ? '切换浅色模式' : '切换深色模式';
-    document.querySelectorAll('[data-dpr-theme-toggle], .dpr-sidebar-theme-btn').forEach(function (btn) {
+    document.querySelectorAll('[data-dpr-theme-toggle]').forEach(function (btn) {
       btn.setAttribute('aria-label', label);
       btn.setAttribute('title', label);
       btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
@@ -107,7 +107,7 @@
     document.documentElement.style.setProperty('--dpr-font-scale', String(safePct / 100));
     if (persist) safeSet(FONT_SCALE_KEY, safePct);
     document.querySelectorAll('[data-dpr-font-cycle]').forEach(function (btn) {
-      btn.textContent = safePct === 100 ? 'Aa' : (safePct + '%');
+      btn.textContent = safePct + '%';
       btn.setAttribute('title', '调整正文字号（当前 ' + safePct + '%）');
     });
   }
@@ -154,19 +154,12 @@
     if (!topbar) return;
     var titleEl = topbar.querySelector('.dpr-glass-topbar-title');
     if (!titleEl) return;
+    var title = 'Folio · Mateo';
     if (document.body.classList.contains('dpr-paper-page')) {
       var heroTitle = document.querySelector('.paper-hero .paper-title-primary, .markdown-section h1');
-      var txt = heroTitle ? String(heroTitle.textContent || '').trim() : '论文精读';
-      titleEl.textContent = txt || '论文精读';
-    } else if (String(window.location.hash || '').indexOf('/candidates') !== -1) {
-      titleEl.textContent = '高质量候选';
-    } else if (String(window.location.hash || '').indexOf('/tutorial') !== -1) {
-      titleEl.textContent = '文献综述阅读区';
-    } else if (String(window.location.hash || '').indexOf('/research') !== -1) {
-      titleEl.textContent = '研究脉络地图';
-    } else {
-      titleEl.textContent = 'Folio · Mateo';
+      title = heroTitle && heroTitle.textContent.trim() || '论文精读';
     }
+    if (titleEl.textContent !== title) titleEl.textContent = title;
   }
 
   function buildChrome() {
@@ -189,22 +182,20 @@
       '  <button type="button" class="dpr-glass-icon-btn" data-folio="find" aria-label="搜索论文" title="搜索论文">',
       '    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
       '  </button>',
-      '  <button type="button" class="dpr-glass-text-btn" data-dpr-font-cycle aria-label="调整正文字号" title="调整正文字号">Aa</button>',
-      '  <button type="button" class="dpr-glass-icon-btn" data-dpr-theme-toggle aria-label="切换深浅色主题"><span class="dpr-theme-glyph" aria-hidden="true">🌙</span></button>',
+      '  <button type="button" class="dpr-glass-text-btn" data-folio="settings" aria-label="阅读设置" title="阅读设置">Aa</button>',
       '</div>',
     ].join('');
     document.body.appendChild(topbar);
 
-    // 2. 桌面端右上角极简毛玻璃胶囊工具条（主题切换 + 字号 + 桌宠开关槽位）
+    // 2. 桌面阅读工具栏
     desktopDock = document.createElement('div');
     desktopDock.className = 'dpr-desktop-dock';
     desktopDock.setAttribute('role', 'toolbar');
-    desktopDock.setAttribute('aria-label', '阅读显示设置');
+    desktopDock.setAttribute('aria-label', '阅读工具');
     desktopDock.innerHTML = [
       '<button type="button" class="folio-desk" data-folio="desk">我的书桌</button>',
       '<button type="button" class="folio-find" data-folio="find" aria-label="搜索论文库">搜索 <kbd>⌘ K</kbd></button>',
-      '<button type="button" class="dpr-dock-btn dpr-dock-font-btn" data-dpr-font-cycle aria-label="调整正文字号" title="调整正文字号">Aa</button>',
-      '<button type="button" class="dpr-dock-btn dpr-dock-theme-btn" data-dpr-theme-toggle aria-label="切换深浅色主题"><span class="dpr-theme-glyph" aria-hidden="true">🌙</span></button>',
+      '<button type="button" class="dpr-dock-btn dpr-dock-font-btn" data-folio="settings" aria-label="阅读设置" title="阅读设置">Aa</button>',
     ].join('');
     function placeDock() {
       (document.querySelector('.folio-nav') || document.body).appendChild(desktopDock);
@@ -400,7 +391,9 @@
     enhanceRenderedContent();
     bindContentScrollListener();
     if (contentObserver || typeof window.MutationObserver !== 'function') return;
-    var target = document.getElementById('main') || document.body;
+    // Only observe the reader. The toolbar and dialogs update their own text.
+    var target = document.querySelector('.content');
+    if (!target) return;
     contentObserver = new window.MutationObserver(function () {
       enhanceRenderedContent();
       bindContentScrollListener();
@@ -566,6 +559,7 @@
     current: currentTheme,
     apply: applyTheme,
     toggle: toggleTheme,
+    currentFontScale: currentFontScale,
     cycleFontScale: cycleFontScale,
     setDrawerOpen: setDrawerOpen,
   };

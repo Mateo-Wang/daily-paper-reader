@@ -57,6 +57,7 @@ function testHomepageAndSidebarCleaned() {
   assert.ok(!readme.includes('**'), 'homepage HTML brief must not leak raw markdown asterisks');
 
   const shell = fs.readFileSync('app/pure-shell.js', 'utf8');
+  assert.ok(!shell.includes("document.getElementById('main') || document.body"), 'content observer must not watch its own toolbar');
   assert.ok(shell.includes('dpr-no-fs-picker'), 'pure-shell must detect missing showDirectoryPicker on mobile/tablet browsers');
   assert.ok(shell.includes('scrollInstantTop') && shell.includes('dpr-route-rendered'), 'pure-shell must reset scroll to top on route navigation');
   assert.ok(shell.includes('bindIndependentPaneScrolling'), 'pure-shell must route wheel/touch scroll independently between sidebar and content');
