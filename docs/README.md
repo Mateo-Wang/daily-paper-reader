@@ -25,7 +25,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-19</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-20</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 14 篇</strong>
@@ -35,13 +35,13 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>14</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-meta">最近更新：2026-12-19 14:36:37 UTC · 状态：成功</p>
+  <p class="dpr-home-dashboard-meta">最近更新：2026-12-19 19:31:01 UTC · 状态：成功</p>
   <div class="dpr-home-report-subsection is-deep">
     <div class="dpr-home-report-subhead">
       <span class="dpr-home-report-subtitle">精读推荐</span>
       <strong class="dpr-home-report-subcount">14 篇</strong>
     </div>
-    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Closed-Loop Post-Training of Flow-Matching Policies for Autonomous Driving">Closed-Loop Post-Training of Flow-Matching Policies for Autonomous Driving</span></li><li><span class="dpr-home-dashboard-paper-title" title="JEPA-SIM: Render-Free Closed-Loop Driving Simulation">JEPA-SIM: Render-Free Closed-Loop Driving Simulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Counterfactual Value-Guided Adversarial Training in Self-Play for Robust Autonomous Driving">Counterfactual Value-Guided Adversarial Training in Self-Play for Robust Autonomous Driving</span></li></ul></div>
+    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Rethinking Exploration in Online RL with Diffusion-Based Robot Policies">Rethinking Exploration in Online RL with Diffusion-Based Robot Policies</span></li><li><span class="dpr-home-dashboard-paper-title" title="Agent-Centric Scene Initialization and Future-Replacement Policy Optimization for Realistic Traffic Simulation">Agent-Centric Scene Initialization and Future-Replacement Policy Optimization for Realistic Traffic Simulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="End-to-End Driving via Decoupled Camera-LiDAR World Modeling">End-to-End Driving via Decoupled Camera-LiDAR World Modeling</span></li></ul></div>
   </div>
   <div class="dpr-home-report-subsection is-skim">
     <div class="dpr-home-report-subhead">
@@ -50,7 +50,7 @@
     </div>
     <div class="dpr-home-dashboard-body"><p class="dpr-home-dashboard-empty">今日暂无速读推荐。</p></div>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>7</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>6</strong></span><span class="dpr-home-dashboard-tag">Closed-Loop Sim <strong>5</strong></span><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>5</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>4</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>4</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>8</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>6</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>6</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>5</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>4</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>4</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -61,9 +61,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日研究围绕<strong>自动驾驶闭环后训练与无渲染仿真、实时化具身世界动作模型与智能体接口，以及强化学习与世界生成的可信评测</strong>三条主线形成紧密呼应。在自动驾驶闭环能力突破上，<strong>R-CSD（AlpaGym）</strong>绕开流匹配策略难以计算动作似然的障碍，以噪声配对自蒸馏与可微伯恩斯坦轨迹修复在 512 卡闭环仿真中实现违规间隔里程 2.6 倍提升与停车标志 6 倍适配跃迁；<strong>JEPA-SIM</strong> 则从仿真器底层切入，在融合前多相机特征空间直接预测时序演化并保留宿主模型原生时空融合与记忆，在两大公开基准与 60 个实车路测闭环中做到 8–26 倍加速且误差低于主流 3DGS 渲染器；与此同时，<strong>CoVa</strong> 用单批评家反事实遮蔽价值差与探针自适应难度预算，在舒适性动力学约束下将自博弈策略对外部交通流的责碰撞率从 34.5% 压至 9.5%，<strong>PhotoDAgger</strong> 则将特征对齐反转为仅训练期生效的渲染到实拍翻译器，配以来源词元与打分式规划器解耦大幅拉升分布外闭环得分。</p>
-<p>在自动驾驶长尾安全、端侧部署与具身操控实时化上，多篇工作直面工程落地与架构精简的真问题。<strong>DangerWorld</strong> 与 <strong>NavHumans</strong> 分别走生成式三阶段危险世界模型与 3DGS 动态行人运动学验证两条互补路线，将多类驾驶策略的碰撞率大幅压低并暴露出端到端模型“看见却不制动”的感知-动作脱节；<strong>SeamPrune</strong> 则证明在解码器前用 1.8 万参数宽无关统计剪掉 70% 视觉词元即可实测提速 1.45 倍且零掉点，并点破 3D mRoPE 重建位置索引暴跌 31.1 个百分点的隐蔽陷阱。在机器人侧，<strong>SwiftWAM</strong> 以免训练条件互信息探针选定近远时域槽位，从零训练出单卡 4090 上 30 Hz 运行的滚动潜空间世界动作模型；<strong>DirectAct</strong> 跨 WAM 与 VLA 两大架构及 200 次真机实验证实单步零嵌入回归可将动作专家提速逾 9 倍，并用多路径配方划定了去噪的必要边界；<strong>Native-RUA</strong> 以 9B 开源模型统一二维网格指点、闭式多视角三角化与受保护递归强化学习刷新 OOD 操控，<strong>AMiND</strong> 让智能体直接读写世界动作模型原生 KV 缓存破除语言接口精度瓶颈，<strong>WAIM</strong> 则借高斯平滑三维动作图像证实跨本体数据从千小时扩展到七千小时的零样本迁移收益。</p>
-<p>在通用基础方法与评测科学上，<strong>APEX</strong> 为离线可验证奖励强化学习确立了零温度准确率投影目标，仅靠两行 KL 坐标伯努利损失就在数学推理与多轮搜索问答上全面击败离线基线并反超在线 GRPO，同时给出群组正负例配比的统计诊断；<strong>WorldAtlas</strong> 则以逾万资产、44 个模型与 200 人盲评统一四大世界生成范式，系统揭示了时空一致性与物理合理性负相关（ρ=-0.43）、30 秒至 60 秒长时序动作与记忆塌陷等关键盲区，为后续驾驶与具身世界模型提供了更严格的诊断标尺。</p>
+<p>今日研究聚焦<strong>具身扩散/流匹配策略后训练与世界动作模型效率突破、自动驾驶安全捷径清除与闭环交通仿真、以及在线三维感知与多模态空间评测防作弊</strong>三条清晰主线。在机器人策略后训练与世界动作模型方向，<strong>PACE-GRPO</strong> 通过实证测出链内去噪扰动在抵达执行端时衰减至不足 1% 的根因，改以输出空间持久窗口探索与末步梯度代理，横跨 Cosmos Policy 与 π0.5 在多套仿真与真机上实现全面跃升；<strong>PVD</strong> 在严格受控单因素对照中证实，对流匹配 VLA 蒸馏而言“监督教师中间求解器速度场”显著优于“监督最终动作块（DAgger）”，并诚实划定了极少步数与跨步数网格的崩溃边界。围绕世界动作模型的鲁棒性与推理开销，<strong>SLAP</strong> 提出“像素适于预训练、语义潜变量单步回归适于后训练”的范式，裁去 Wan2.2 后半层并缓存 KV 使推理提速 4 倍且在零机器人预训练下大幅拉升 OOD 表现；<strong>Sage-DexMan</strong> 将灵巧手 WAM 物理分解为视频、3D 手物点流、URDF 正运动学手部拓扑与关节动作四元链，在双臂 20 自由度真机上大幅拉开与 Cosmos 3 的差距；<strong>Cardea</strong> 以零额外主干参数的注意力对数门控自发学会按阶段动态权衡“看眼前”与“信想象”；<strong>LARO</strong> 则借同一座 4 层潜空间 Transformer 兼任前瞻起草与批推演打分，在四足真机机载 10 Hz 跑出 86.7% 零样本导航成功率；<strong>Smooth-RTC</strong> 更用雅可比特征谱揭露 RTC 存在无法调平滑的真机安全硬下界，证明极简无雅可比凸混合即可安全部署。</p>
+<p>在自动驾驶闭环仿真、安全鲁棒与显式建景上，多篇工作直击被主流过滤榜单掩盖的真实短板。<strong>ACF + FR Credit</strong> 以仅 14.7M 参数的物理空间智能体中心流在场景初始化上击败 6 亿参数潜空间模型，并借评测指标直方图可加性给出零重仿真闭式反事实信用分配，登顶 2025 Waymo Sim Agents 总榜第一与 Waymo 场景生成闭环第一；<strong>ClearDrive</strong> 揭露仅调暗前车刹车灯（占画面 0.24% 像素）即可令主流相机-激光雷达规划器碰撞暴增 5.8 倍的 2D 捷径，通过 4 帧纯雷达隔离静态分支与训练期可剪除动态占据头守住安全底线；<strong>TD-SRFT</strong> 将专家接管监督与伪仿真 GRPO 融进单阶段并引入能力感知双重控流，以更少算力反超序贯 SFT→RL 刷新 Bench2Drive VLA 榜单；<strong>DriveMirror</strong> 则推出首个面向动态驾驶场景的可执行 Blender 代码构建基准，系统揭示前沿多模态编码智能体“前视逼真但鸟瞰三维度量严重失真”的共性瓶颈。</p>
+<p>在三维基础感知与具身评测科学上，三篇高含金量诊断工作共同抬高了领域的实证标尺。<strong>WASO</strong> 经 Oracle 误差拆解锁定每帧深度尺度漂移是因果在线 3D 点追踪的核心代价，以训练无关的世界锚定 PnP 尺度优化让单帧深度基础模型在双向模式下反超离线 3D 追踪 SOTA 并外溢赋能视频深度与位姿估计；<strong>COOK-E</strong> 将自适应人类伙伴、精细双臂操作、自然语言通信与真实墙钟延迟融进仿真与真机厨房协作，证明在 80 组前沿 Agent 与 VLA 配置中有 79 组因高延迟阻塞与失误而拖累人类单干；<strong>EgoShift</strong> 用相机视场几何解析钉死第一人称空间更新的纯动作捷径上限，揭穿全部前沿 VLM 在 90°/180° 旋转中几乎不看图、仅靠“正前方先验”作答且加长推理预算反而倒退的深层缺陷。</p>
   </div>
 </section>
 </div>
