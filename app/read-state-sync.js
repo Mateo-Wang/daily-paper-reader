@@ -13,7 +13,6 @@
   var _username = '';
   var _cache = {}; // { paper_id: status }
   var _initialized = false;
-  var _syncing = false;
 
   function getRestUrl() {
     return _supabaseUrl.replace(/\/$/, '') + '/rest/v1/' + TABLE;

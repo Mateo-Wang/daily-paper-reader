@@ -5,7 +5,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -194,12 +193,6 @@ def _resolve_papercropper() -> Tuple[str, str, str]:
     if not script_path or not model_path or not python_path:
         return "", "", ""
     return python_path, script_path, model_path
-
-
-def _load_image_size(path: str) -> tuple[int, int]:
-    with Image.open(path) as img:
-        img.load()
-        return img.size
 
 
 def _save_webp_from_path(src_path: str, dst_path: str) -> tuple[int, int]:

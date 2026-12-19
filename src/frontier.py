@@ -27,14 +27,11 @@ import html
 import json
 import os
 import re
-import sys
-import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Sequence
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import urlparse
 
 import requests
 
@@ -761,7 +758,7 @@ def detail_markdown(entry: Dict[str, Any]) -> str:
         [
             f"# {title}",
             "",
-            f"**Tags**: `frontier`",
+            "**Tags**: `frontier`",
             "",
             f"**本周前沿**: {clean(entry.get('week'))}",
             "",

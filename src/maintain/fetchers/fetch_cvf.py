@@ -28,7 +28,7 @@ import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
 
 import requests
 from bs4 import BeautifulSoup
@@ -53,9 +53,6 @@ USER_AGENT = (
 # ---------------------------------------------------------------------------
 CVF_BASE = "https://openaccess.thecvf.com"
 ECVA_BASE = "https://www.ecva.net"
-
-# ECCV is biennial – valid years are even numbers starting from 2018
-ECCV_FIRST_YEAR = 2018
 
 # Rough opening dates (month-day) used as the ``published`` timestamp when the
 # exact date is unknown.  We fall back to June 1 for CVPR and October 1 for

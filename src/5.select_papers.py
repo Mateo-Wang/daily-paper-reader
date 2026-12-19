@@ -5,7 +5,7 @@ import argparse
 import json
 import os
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Tuple
 
 from subscription_plan import count_subscription_tags

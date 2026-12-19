@@ -418,7 +418,6 @@ def hydrate_query_embeddings_from_config(
     payload = prepared_payloads.get(cache_hash) or {}
     q["query_embedding"] = prepared_vectors[cache_hash]
     q[EMBEDDING_CACHE_FIELD] = dict(payload) if isinstance(payload, dict) else None
-    current_entry = q.get(EMBEDDING_CACHE_FIELD) if isinstance(q.get(EMBEDDING_CACHE_FIELD), dict) else {}
     target = _ensure_query_cache_target(config, q.get("cache_ref") or {}, q)
     if target is None:
       continue

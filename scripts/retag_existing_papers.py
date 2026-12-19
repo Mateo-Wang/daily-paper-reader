@@ -11,7 +11,6 @@ daily state, sidebar, and archived recommendation payloads stay in sync.
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import re
 from collections import Counter

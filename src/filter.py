@@ -5,16 +5,13 @@ from __future__ import annotations
 
 import os
 import numpy as np
-from typing import Any, Dict, List, TYPE_CHECKING
+from typing import Any, Dict, List
 import time
 from datetime import datetime, timezone
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
 
 from model_loader import is_remote_embedding_enabled, load_sentence_transformer
-
-if TYPE_CHECKING:
-  from sentence_transformers import SentenceTransformer
 
 # E5 系列推荐使用 query/passsage 前缀来区分检索侧与文档侧
 E5_QUERY_PREFIX = "query: "

@@ -915,27 +915,6 @@ def _read_module_markdown(path: str) -> str:
         return ""
 
 
-def _format_entry_tags(tags: List[Tuple[str, str]]) -> str:
-    labels: List[str] = []
-    for kind, label in tags or []:
-        k = (kind or "").strip()
-        v = (label or "").strip()
-        if k == "score":
-            try:
-                score_num = float(v)
-                labels.append(f"评分：{score_num:.1f}/10")
-            except Exception:
-                labels.append(f"评分：{v}")
-            continue
-        if not v:
-            continue
-        if k in ("keyword", "query", "paper"):
-            labels.append(f"{k}:{v}")
-        else:
-            labels.append(v)
-    return "、".join(labels) if labels else "无标签"
-
-
 def _entry_score_text(tags: List[Tuple[str, str]]) -> str:
     for kind, label in tags or []:
         if (kind or "").strip() == "score":

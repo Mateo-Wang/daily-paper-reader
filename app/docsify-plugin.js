@@ -58,34 +58,6 @@ window.$docsify = {
       let latestPaperMeta = null;
       let favoriteEventsBound = false;
 
-      const extractSectionByTitle = (rawContent, matchFn) => {
-        if (!rawContent || typeof rawContent !== 'string') return '';
-        const contentWithoutFrontMatter = rawContent
-          .replace(/^---[\s\S]*?---\s*/, '')
-          .replace(/\r\n/g, '\n');
-        const lines = contentWithoutFrontMatter.split('\n');
-        let headingIndex = -1;
-        for (let i = 0; i < lines.length; i += 1) {
-          const m = lines[i].match(/^#{1,6}\s+(.*)$/);
-          if (!m) continue;
-          if (matchFn(m[1])) {
-            headingIndex = i;
-            break;
-          }
-        }
-        if (headingIndex < 0) return '';
-
-        const chunk = [];
-        for (
-          let i = headingIndex + 1;
-          i < lines.length && !/^#{1,6}\s+/.test(lines[i]);
-          i += 1
-        ) {
-          chunk.push(lines[i]);
-        }
-        return chunk.join('\n').trim();
-      };
-
       const escapeRegExp = (value) =>
         String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -1158,15 +1130,7 @@ window.$docsify = {
         renderMathInEl,
       };
 
-      // 3. 小屏下：点击侧边栏条目后自动收起侧边栏（全屏列表 → 正文）
-      const setupMobileSidebarAutoCloseOnItemClick = () => {};
-
-      // 4. 侧边栏按“日期”折叠的辅助函数
-      const setupCollapsibleSidebarByDay = () => {};
-
-      const setupCollapsibleConferenceSidebar = () => {};
-
-      // 4. 论文“已阅读”状态管理（存储在 localStorage）
+      // 3. 论文“已阅读”状态管理（存储在 localStorage）
       const READ_STORAGE_KEY = 'dpr_read_papers_v1';
 
       const loadReadState = () => {
@@ -1234,75 +1198,6 @@ window.$docsify = {
         dispatchReadStateChanged(paperId, st);
       };
 
-      const clearPaperRead = (paperId) => {
-        if (!paperId) return;
-        const state = loadReadState();
-        delete state[paperId];
-        saveReadState(state);
-        if (window.DPRReadStateSync && window.DPRReadStateSync.isActive()) {
-          window.DPRReadStateSync.clearRead(paperId);
-        }
-        dispatchReadStateChanged(paperId, null);
-      };
-
-      // ---------- Share to GitHub Gist ----------
-      const loadGithubTokenForGist = () => {
-        try {
-          const secret = window.decoded_secret_private || {};
-          if (secret.github && secret.github.token) {
-            const t = String(secret.github.token || '').trim();
-            if (t) return t;
-          }
-        } catch {
-          // ignore
-        }
-        try {
-          if (!window.localStorage) return null;
-          const raw = window.localStorage.getItem('github_token_data');
-          if (!raw) return null;
-          const obj = JSON.parse(raw) || {};
-          const t = String(obj.token || '').trim();
-          return t || null;
-        } catch {
-          return null;
-        }
-      };
-
-      const joinUrlPath = (a, b) => {
-        const aa = String(a || '');
-        const bb = String(b || '');
-        if (!aa) return bb.replace(/^\/+/, '');
-        if (!bb) return aa;
-        const left = aa.endsWith('/') ? aa : `${aa}/`;
-        const right = bb.replace(/^\/+/, '');
-        return `${left}${right}`;
-      };
-
-      const getDocsifyBasePath = () => {
-        const bp =
-          window.$docsify && typeof window.$docsify.basePath === 'string'
-            ? window.$docsify.basePath
-            : 'docs/';
-        return String(bp || 'docs/');
-      };
-
-      const buildDocsUrl = (rel) => {
-        try {
-          const baseHref = window.location.href.split('#')[0];
-          return new URL(rel, baseHref).toString();
-        } catch {
-          return rel;
-        }
-      };
-
-      const fetchPaperMarkdownById = async (paperId) => {
-        const rel = joinUrlPath(getDocsifyBasePath(), `${paperId}.md`);
-        const url = buildDocsUrl(rel);
-        const res = await fetch(url, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`无法读取文章 Markdown（HTTP ${res.status}）`);
-        return await res.text();
-      };
-
       const loadChatHistoryForPaper = async (paperId) => {
         if (!paperId) return [];
         // IndexedDB 优先：dpr_chat_db_v1 / paper_chats
@@ -1351,222 +1246,6 @@ window.$docsify = {
           return [];
         }
       };
-
-      const buildShareMarkdown = (paperId, pageMd, chatMessages) => {
-        const builder =
-          window.DPRGistShareUtils &&
-          typeof window.DPRGistShareUtils.buildShareMarkdown === 'function'
-            ? window.DPRGistShareUtils.buildShareMarkdown
-            : null;
-        if (builder) {
-          return builder({
-            paperId,
-            pageMd,
-            chatMessages,
-            origin: String(window.location.origin || ''),
-            generatedAt: new Date().toISOString(),
-          });
-        }
-
-        const parsed = parseFrontMatter(String(pageMd || ''));
-        const safeMeta = parsed && parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : {};
-        const body = parsed && typeof parsed.body === 'string'
-          ? parsed.body
-          : String(pageMd || '').replace(/^---\n[\s\S]*?\n---\n?/, '').trim();
-        const heading = String(safeMeta.title_zh || safeMeta.title || paperId || 'Paper Share').trim();
-        const subtitle = safeMeta.title_zh && safeMeta.title ? String(safeMeta.title).trim() : '';
-        const tags = Array.isArray(safeMeta.tags) ? safeMeta.tags : [];
-        const pageUrl = `${String(window.location.origin || '').replace(/\/+$/, '')}/#/${paperId}`;
-        const parts = [];
-
-        parts.push('<!-- Shared by Daily Paper Reader -->');
-        parts.push('');
-        parts.push(`# ${heading}`);
-        if (subtitle) {
-          parts.push('');
-          parts.push(`_${subtitle}_`);
-        }
-        parts.push('');
-        if (safeMeta.authors) parts.push(`- **Authors**: ${String(safeMeta.authors).trim()}`);
-        const shareAffiliations = Array.isArray(safeMeta.affiliations)
-          ? safeMeta.affiliations.map((item) => String(item || '').trim()).filter(Boolean).join(' · ')
-          : String(safeMeta.affiliations || '').trim();
-        if (shareAffiliations) parts.push(`- **Affiliations**: ${shareAffiliations}`);
-        if (safeMeta.source) parts.push(`- **Source**: ${String(safeMeta.source).trim()}`);
-        if (safeMeta.date) parts.push(`- **Date**: ${String(safeMeta.date).trim()}`);
-        if (safeMeta.pdf) parts.push(`- **PDF**: ${String(safeMeta.pdf).trim()}`);
-        if (tags.length) parts.push(`- **Tags**: ${tags.join(', ')}`);
-        if (safeMeta.evidence) parts.push(`- **推荐理由**: ${String(safeMeta.evidence).trim()}`);
-        if (safeMeta.tldr) parts.push(`- **概述**: ${String(safeMeta.tldr).trim()}`);
-        parts.push(`- **原始页面**: ${pageUrl}`);
-        parts.push(`- **生成时间**: ${new Date().toISOString()}`);
-        parts.push('');
-        parts.push('---');
-        parts.push('');
-        parts.push(body || String(pageMd || '').trim());
-        parts.push('');
-        parts.push('---');
-        parts.push('');
-        parts.push('## 💬 Chat History（本机记录）');
-        parts.push('');
-        if (!chatMessages || !chatMessages.length) {
-          parts.push('暂无对话。');
-          return parts.join('\n');
-        }
-        chatMessages.forEach((m) => {
-          const role = m && m.role ? String(m.role) : 'unknown';
-          const time = m && m.time ? String(m.time) : '';
-          const content = m && m.content ? String(m.content) : '';
-          if (role === 'thinking') {
-            parts.push('<details>');
-            parts.push(`<summary>🧠 思考过程 ${time ? `(${time})` : ''}</summary>`);
-            parts.push('');
-            parts.push('```');
-            parts.push(content);
-            parts.push('```');
-            parts.push('</details>');
-            parts.push('');
-            return;
-          }
-          const label = role === 'ai' ? '🤖 AI' : role === 'user' ? '👤 你' : role;
-          parts.push(`### ${label}${time ? ` (${time})` : ''}`);
-          parts.push(content);
-          parts.push('');
-        });
-        return parts.join('\n');
-      };
-
-      const ensureShareModal = () => {
-        let overlay = document.getElementById('dpr-gist-share-overlay');
-        if (overlay) return overlay;
-        overlay = document.createElement('div');
-        overlay.id = 'dpr-gist-share-overlay';
-        overlay.innerHTML = `
-          <div class="dpr-gist-share-modal" role="dialog" aria-modal="true">
-            <div class="dpr-gist-share-title">分享链接</div>
-            <div class="dpr-gist-share-row">
-              <input class="dpr-gist-share-input" type="text" readonly />
-              <button class="dpr-gist-share-copy" type="button">复制</button>
-            </div>
-            <div class="dpr-gist-share-hint"></div>
-          </div>
-        `;
-        overlay.addEventListener('pointerdown', (e) => {
-          // 点空白处关闭
-          if (e && e.target === overlay) {
-            overlay.classList.remove('show');
-          }
-        });
-        document.addEventListener('keydown', (e) => {
-          if (e && e.key === 'Escape') overlay.classList.remove('show');
-        });
-        document.body.appendChild(overlay);
-
-        const copyBtn = overlay.querySelector('.dpr-gist-share-copy');
-        if (copyBtn) {
-          copyBtn.addEventListener('click', async () => {
-            const input = overlay.querySelector('.dpr-gist-share-input');
-            const v = input ? String(input.value || '') : '';
-            if (!v) return;
-            try {
-              if (navigator.clipboard && navigator.clipboard.writeText) {
-                await navigator.clipboard.writeText(v);
-              } else {
-                input.focus();
-                input.select();
-                document.execCommand('copy');
-              }
-              const hint = overlay.querySelector('.dpr-gist-share-hint');
-              if (hint) hint.textContent = '已复制';
-            } catch {
-              const hint = overlay.querySelector('.dpr-gist-share-hint');
-              if (hint) hint.textContent = '复制失败，请手动复制';
-            }
-          });
-        }
-        return overlay;
-      };
-
-      const showShareModal = (url, hintText) => {
-        const overlay = ensureShareModal();
-        const input = overlay.querySelector('.dpr-gist-share-input');
-        const hint = overlay.querySelector('.dpr-gist-share-hint');
-        if (input) input.value = url || '';
-        if (hint) hint.textContent = hintText || '';
-        overlay.classList.add('show');
-      };
-
-      const createGist = async (token, filename, content) => {
-        const res = await fetch('https://api.github.com/gists', {
-          method: 'POST',
-          headers: {
-            Authorization: `token ${token}`,
-            Accept: 'application/vnd.github.v3+json',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            description: '论文分享（Daily Paper Reader）',
-            public: false,
-            files: {
-              [filename]: { content },
-            },
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = data && data.message ? String(data.message) : '';
-          // GitHub 对不支持/无权限的 token（尤其是 fine-grained PAT 不支持 Gist）经常返回 404 Not Found
-          if (res.status === 404) {
-            throw new Error(
-              'Not Found（常见原因：你用的是 Fine-grained PAT，GitHub Gist API 不支持；请改用 Classic PAT 并勾选 gist 权限）',
-            );
-          }
-          if (res.status === 401) {
-            throw new Error('未授权（Token 无效或已过期）');
-          }
-          if (res.status === 403) {
-            throw new Error(
-              `权限不足（需要 Classic PAT 勾选 gist 权限）。${msg ? `详情：${msg}` : ''}`.trim(),
-            );
-          }
-          throw new Error(msg || `HTTP ${res.status}`);
-        }
-        return data;
-      };
-
-      const sharePaperToGist = async (paperId) => {
-        const token = loadGithubTokenForGist();
-        if (!token) {
-          showShareModal('', '未检测到 GitHub Token，请先在首页配置 GitHub Token。');
-          return;
-        }
-        const pageMd = await fetchPaperMarkdownById(paperId);
-        const chat = await loadChatHistoryForPaper(paperId);
-        const content = buildShareMarkdown(paperId, pageMd, chat);
-
-        // 文件名：paperId 最后一段 + .md
-        const slug = String(paperId || 'paper').split('/').slice(-1)[0] || 'paper';
-        const filename = `${slug}.md`;
-        const data = await createGist(token, filename, content);
-        const url = data && data.html_url ? String(data.html_url) : '';
-        const preview = data && data.id ? `https://gist.io/${data.id}` : '';
-        showShareModal(url, preview ? `精美预览：${preview}` : '');
-      };
-
-      // --- Sidebar 未读 badge 更新 ---
-      const updateSidebarUnreadBadges = () => {};
-
-      const markSidebarReadState = () => {};
-
-      const scoreToStarRating = () => null;
-
-      const buildSidebarStarsHtml = () => {};
-
-      const hydrateStructuredSidebarItems = () => {};
-
-      const neutralizeSidebarNoactiveLinks = () => {};
-
-      const bindSidebarVirtualHashLinks = () => {};
 
       // 侧边栏/正文的论文页标题条：英文右侧，中文左侧，中间竖线
       const isPaperRouteFile = (file) => {
@@ -1720,55 +1399,10 @@ window.$docsify = {
         currentHref: '',
         currentReportHref: '',
         lastNavTs: 0,
-        lastNavSource: '', // 'click' | 'key' | 'wheel' | 'swipe' | ''
       };
 
-      const DPR_SIDEBAR_CENTER_STATE = {
-        lastHref: '',
-        lastTs: 0,
-      };
-
-      const DPR_SIDEBAR_ACTIVE_INDICATOR = {
-        el: null,
-        parent: null,
-        justMoved: false,
-      };
-
-      const getSidebarScrollEl = () => {
-        const nav = document.querySelector('.sidebar-nav');
-        if (!nav) return null;
-        const candidates = [
-          nav,
-          nav.closest('.sidebar'),
-          nav.parentElement,
-          document.querySelector('.sidebar'),
-        ].filter(Boolean);
-        for (const el of candidates) {
-          try {
-            if (el.scrollHeight > el.clientHeight + 4) return el;
-          } catch {
-            // ignore
-          }
-        }
-        return nav;
-      };
-
-      const ensureSidebarActiveIndicator = () => {};
-
-      const hideSidebarActiveIndicator = () => {};
-
-      const showSidebarActiveIndicator = () => {};
-
-      const isSidebarItemVisible = () => {};
-
-      const moveSidebarActiveIndicatorToEl = () => {};
-
-      const moveSidebarActiveIndicatorToHref = () => {};
-
-      const syncSidebarActiveIndicator = () => {};
-
-      // 暴露到全局，供 sidebar resize 时调用
-      window.syncSidebarActiveIndicator = syncSidebarActiveIndicator;
+      // 兼容旧版侧栏的全局回调，当前高亮由 DPRSidebar.syncActive 处理。
+      window.syncSidebarActiveIndicator = () => {};
 
       const DPR_TRANSITION = {
         // 'enter-from-left' | 'enter-from-right' | ''
@@ -1816,14 +1450,6 @@ window.$docsify = {
           /^#\/(?:\d{6}\/\d{2}|\d{8}-\d{8})\/(?!README$).+/i.test(h) ||
           /^#\/conference\/[^/]+\/(?!README$).+/i.test(h)
         );
-      };
-
-      const isReportHref = (href) => {
-        const h = normalizeHref(href);
-        // 匹配日报页：
-        // - 传统路径：#/YYYYMM/DD/README
-        // - 区间路径：#/YYYYMMDD-YYYYMMDD/README
-        return /^#\/(?:\d{6}\/\d{2}|\d{8}-\d{8})\/README$/i.test(h);
       };
 
       const isPaperHrefFallback = (href) => {
@@ -1942,10 +1568,6 @@ window.$docsify = {
         }
       };
 
-      const centerSidebarOnHref = () => {};
-
-      const centerSidebarOnCurrent = () => {};
-
       const shouldIgnoreKeyNav = (event) => {
         if (!event) return true;
         if (event.defaultPrevented) return true;
@@ -2001,7 +1623,7 @@ window.$docsify = {
         }
       };
 
-      // 统一“sidebar 居中滚动”和“页面切换”的动画时长，确保观感一致
+      // 页面切换动画时长
       const DPR_TRANSITION_MS = 320;
       try {
         document.documentElement.style.setProperty(
@@ -2012,65 +1634,9 @@ window.$docsify = {
         // ignore
       }
 
-      const DPR_SIDEBAR_SCROLL_ANIM = {
-        rafId: 0,
-      };
-
-      const easeInOutCubic = (t) => {
-        return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-      };
-
-      const animateScrollTop = (el, targetTop, durationMs) => {
-        if (!el) return;
-
-        try {
-          if (DPR_SIDEBAR_SCROLL_ANIM.rafId) {
-            cancelAnimationFrame(DPR_SIDEBAR_SCROLL_ANIM.rafId);
-            DPR_SIDEBAR_SCROLL_ANIM.rafId = 0;
-          }
-        } catch {
-          // ignore
-        }
-
-        const to = Math.max(
-          0,
-          Math.min(targetTop, el.scrollHeight - el.clientHeight),
-        );
-        const from = el.scrollTop;
-        const delta = to - from;
-        if (Math.abs(delta) < 1 || !durationMs) {
-          el.scrollTop = to;
-          return;
-        }
-
-        const start =
-          (window.performance && performance.now && performance.now()) ||
-          Date.now();
-        const step = (now) => {
-          const t = Math.min(1, (now - start) / durationMs);
-          const p = easeInOutCubic(t);
-          el.scrollTop = from + delta * p;
-          if (t < 1) {
-            DPR_SIDEBAR_SCROLL_ANIM.rafId = requestAnimationFrame(step);
-          } else {
-            DPR_SIDEBAR_SCROLL_ANIM.rafId = 0;
-          }
-        };
-        DPR_SIDEBAR_SCROLL_ANIM.rafId = requestAnimationFrame(step);
-      };
-
       const triggerPageNav = (href, direction) => {
         const target = normalizeHref(href);
         if (!target) return;
-
-        // 先把 sidebar 的“选中高亮层”滑动到目标条目，和页面切换同步
-        moveSidebarActiveIndicatorToHref(target, { animate: true });
-        DPR_SIDEBAR_ACTIVE_INDICATOR.justMoved = true;
-
-        // 通过左右键/滑动切换时：提前把 sidebar 滚到目标项附近，提升“跟手”观感
-        if (DPR_NAV_STATE.lastNavSource !== 'click') {
-          centerSidebarOnHref(target);
-        }
 
         // 决定入场方向：forward => 新页从右进；backward => 新页从左进
         DPR_TRANSITION.pendingEnter =
@@ -2197,10 +1763,6 @@ window.$docsify = {
           } else {
             markPaperRead(paperId, 'good');
           }
-          // 同步选中高亮层颜色（good <-> read 切换时避免残留绿色底）
-          requestAnimationFrame(() => {
-            syncSidebarActiveIndicator({ animate: false });
-          });
         };
 
         // 通用书签切换函数：数字键 1234 对应 绿蓝紫红
@@ -2219,9 +1781,6 @@ window.$docsify = {
           } else {
             markPaperRead(paperId, bookmarkType);
           }
-          requestAnimationFrame(() => {
-            syncSidebarActiveIndicator({ animate: false });
-          });
           // 移除所有按钮焦点，避免数字键触发按钮
           if (document.activeElement && document.activeElement.blur) {
             document.activeElement.blur();
@@ -2264,7 +1823,6 @@ window.$docsify = {
           if (key !== 'ArrowLeft' && key !== 'ArrowRight') return;
           // 只在当前页面聚焦时工作：浏览器已聚焦窗口即可
           e.preventDefault();
-          DPR_NAV_STATE.lastNavSource = 'key';
           navigateByDelta(key === 'ArrowRight' ? +1 : -1);
         });
 
@@ -2289,11 +1847,7 @@ window.$docsify = {
             if (!target || !isPaperHref(target) && !isPaperHrefFallback(target)) {
               return;
             }
-            if (!target) return;
             if (target === (DPR_NAV_STATE.currentHref || '')) return;
-
-            // 鼠标点击 sidebar：不触发“居中”逻辑
-            DPR_NAV_STATE.lastNavSource = 'click';
 
             // 推断方向：按侧边栏顺序判断“前进/后退”
             let direction = 'forward';
@@ -2329,7 +1883,6 @@ window.$docsify = {
             e.preventDefault();
             // dx < 0：向左滑 => 下一篇
             // dx > 0：向右滑 => 上一篇
-            DPR_NAV_STATE.lastNavSource = 'wheel';
             navigateByDelta(dx < 0 ? +1 : -1);
           },
           { passive: false },
@@ -2380,7 +1933,6 @@ window.$docsify = {
           if (Math.abs(dx) < Math.abs(dy) * 1.2) return;
           // dx < 0：向左滑 => 下一篇（相当于 ArrowRight）
           // dx > 0：向右滑 => 上一篇（相当于 ArrowLeft）
-          DPR_NAV_STATE.lastNavSource = 'swipe';
           navigateByDelta(dx < 0 ? +1 : -1);
         };
 
@@ -2441,191 +1993,6 @@ window.$docsify = {
           }
         }
         return { meta, body };
-      };
-
-      const escapePaperHtml = (s) => {
-        if (!s) return '';
-        return String(s)
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;');
-      };
-
-      const parseMediaMeta = (meta, key) => {
-        const raw = meta && typeof meta[key] === 'string' ? meta[key].trim() : '';
-        if (!raw) return [];
-        try {
-          const parsed = JSON.parse(raw);
-          if (!Array.isArray(parsed)) return [];
-          return parsed
-            .filter((item) => item && typeof item === 'object')
-            .map((item, index) => ({
-              url: String(item.url || '').trim(),
-              caption: String(item.caption || '').trim(),
-              page: Number(item.page || 0),
-              index: Number(item.index || index + 1),
-              width: Number(item.width || 0),
-              height: Number(item.height || 0),
-            }))
-            .filter((item) => item.url);
-        } catch (_err) {
-          return [];
-        }
-      };
-
-      const parseFiguresMeta = (meta) => parseMediaMeta(meta, 'figures_json');
-      const parseTablesMeta = (meta) => parseMediaMeta(meta, 'tables_json');
-
-      const resolveDocsAssetUrl = (value) => {
-        const url = String(value || '').trim();
-        if (!url) return '';
-        if (/^(https?:)?\/\//i.test(url) || url.startsWith('data:')) return url;
-        const basePath = (window.$docsify && window.$docsify.basePath) || 'docs/';
-        const safeBase = /\/$/.test(basePath) ? basePath : `${basePath}/`;
-        if (url.startsWith('docs/')) return url;
-        return `${safeBase}${url.replace(/^\/+/, '')}`;
-      };
-
-      const renderMediaCarousel = (items, options = {}) => {
-        if (!items || !items.length) return '';
-        const kind = options.kind || 'figure';
-        const title = options.title || 'Figures';
-        const label = options.label || 'Figure';
-        const labelCn = options.labelCn || '插图';
-        const slides = items.map((item, index) => {
-          const pageText = item.page ? `PDF 第 ${item.page} 页` : '';
-          const caption = item.caption ? `<div class="paper-figure-caption">${escapePaperHtml(item.caption)}</div>` : '';
-          return [
-            `<div class="paper-figure-slide${index === 0 ? ' is-active' : ''}" data-figure-slide="${index}">`,
-            '<div class="paper-figure-frame">',
-            `<img class="paper-figure-image" src="${escapePaperHtml(resolveDocsAssetUrl(item.url))}" alt="Paper ${label} ${index + 1}" loading="lazy">`,
-            '</div>',
-            '<div class="paper-figure-meta">',
-            `<div class="paper-figure-badge">${label} ${index + 1}${pageText ? ` · ${escapePaperHtml(pageText)}` : ''}</div>`,
-            caption,
-            '</div>',
-            '</div>',
-          ].join('');
-        }).join('');
-
-        const thumbs = items.map((item, index) => {
-          const thumbPageText = item.page ? ` · PDF 第 ${item.page} 页` : '';
-          return [
-            `<button class="paper-figure-thumb${index === 0 ? ' is-active' : ''}" type="button" data-figure-thumb="${index}" aria-label="切换到第 ${index + 1} 张${labelCn}">`,
-            `<img class="paper-figure-thumb-image" src="${escapePaperHtml(resolveDocsAssetUrl(item.url))}" alt="${label} Thumbnail ${index + 1}" loading="lazy">`,
-            `<span class="paper-figure-thumb-label">${label} ${index + 1}${thumbPageText ? escapePaperHtml(thumbPageText) : ''}</span>`,
-            '</button>',
-          ].join('');
-        }).join('');
-
-        return [
-          `<div class="paper-figure-section paper-${escapePaperHtml(kind)}-section" data-paper-figure-carousel data-paper-media-kind="${escapePaperHtml(kind)}">`,
-          '<div class="paper-figure-toolbar">',
-          `<div class="paper-figure-title">${escapePaperHtml(title)}</div>`,
-          `<div class="paper-figure-counter"><span data-figure-current>1</span> / ${items.length}</div>`,
-          '</div>',
-          '<div class="paper-figure-stage">',
-          '<div class="paper-figure-main">',
-          items.length > 1 ? '<button class="paper-figure-nav paper-figure-nav-prev" type="button" data-figure-prev aria-label="上一张">‹</button>' : '',
-          `<div class="paper-figure-viewport">${slides}</div>`,
-          items.length > 1 ? '<button class="paper-figure-nav paper-figure-nav-next" type="button" data-figure-next aria-label="下一张">›</button>' : '',
-          '</div>',
-          items.length > 1 ? [
-            '<div class="paper-figure-thumbs-wrap">',
-            '<button class="paper-figure-thumb-nav paper-figure-thumb-nav-prev" type="button" data-figure-thumb-prev aria-label="上一张缩略图">‹</button>',
-            `<div class="paper-figure-thumbs">${thumbs}</div>`,
-            '<button class="paper-figure-thumb-nav paper-figure-thumb-nav-next" type="button" data-figure-thumb-next aria-label="下一张缩略图">›</button>',
-            '</div>',
-          ].join('') : '',
-          '</div>',
-          '</div>',
-          '',
-        ].join('');
-      };
-
-      const renderFigureCarousel = (figures) => renderMediaCarousel(figures, {
-        kind: 'figure',
-        title: 'Figures',
-        label: 'Figure',
-        labelCn: '插图',
-      });
-
-      const renderTableCarousel = (tables) => renderMediaCarousel(tables, {
-        kind: 'table',
-        title: 'Tables',
-        label: 'Table',
-        labelCn: '表格',
-      });
-
-      const renderPaperMediaCarousels = (figures, tables) => {
-        const hasFigures = Array.isArray(figures) && figures.length;
-        const hasTables = Array.isArray(tables) && tables.length;
-        if (!hasFigures && !hasTables) return '';
-        const defaultTab = hasFigures ? 'figures' : 'tables';
-        const figureButton = hasFigures ? [
-          `<button class="paper-media-card${defaultTab === 'figures' ? ' is-primary' : ''}" type="button" data-paper-media-open="figures">`,
-          '<span class="paper-media-card-kicker">Figures</span>',
-          `<span class="paper-media-card-title">${figures.length} 张论文插图</span>`,
-          '<span class="paper-media-card-action">打开轮播</span>',
-          '</button>',
-        ].join('') : '';
-        const tableButton = hasTables ? [
-          `<button class="paper-media-card${defaultTab === 'tables' ? ' is-primary' : ''}" type="button" data-paper-media-open="tables">`,
-          '<span class="paper-media-card-kicker">Tables</span>',
-          `<span class="paper-media-card-title">${tables.length} 张论文表格</span>`,
-          '<span class="paper-media-card-action">打开轮播</span>',
-          '</button>',
-        ].join('') : '';
-        const tabButtons = [
-          hasFigures ? `<button class="paper-media-tab${defaultTab === 'figures' ? ' is-active' : ''}" type="button" data-paper-media-tab="figures">Figures <span>${figures.length}</span></button>` : '',
-          hasTables ? `<button class="paper-media-tab${defaultTab === 'tables' ? ' is-active' : ''}" type="button" data-paper-media-tab="tables">Tables <span>${tables.length}</span></button>` : '',
-        ].join('');
-        const figurePanel = hasFigures ? [
-          `<div class="paper-media-pane${defaultTab === 'figures' ? ' is-active' : ''}" data-paper-media-pane="figures">`,
-          renderFigureCarousel(figures),
-          '</div>',
-        ].join('') : '';
-        const tablePanel = hasTables ? [
-          `<div class="paper-media-pane${defaultTab === 'tables' ? ' is-active' : ''}" data-paper-media-pane="tables">`,
-          renderTableCarousel(tables),
-          '</div>',
-        ].join('') : '';
-        return [
-          '<div class="paper-media-attachments" data-paper-media-root>',
-          '<div class="paper-media-summary">',
-          '<div>',
-          '<div class="paper-media-summary-kicker">Paper Media</div>',
-          '<div class="paper-media-summary-title">图表附件</div>',
-          '</div>',
-          '<div class="paper-media-summary-cards">',
-          figureButton,
-          tableButton,
-          '</div>',
-          '</div>',
-          '<div class="paper-media-modal" data-paper-media-modal aria-hidden="true">',
-          '<div class="paper-media-backdrop" data-paper-media-close></div>',
-          '<div class="paper-media-dialog" role="dialog" aria-modal="true" aria-label="论文图表附件" tabindex="-1">',
-          '<div class="paper-media-dialog-head">',
-          '<div>',
-          '<div class="paper-media-dialog-kicker">Paper Media</div>',
-          '<div class="paper-media-dialog-title">论文图表附件</div>',
-          '</div>',
-          '<div class="paper-media-dialog-actions">',
-          '<button class="paper-media-fullscreen" type="button" data-paper-media-fullscreen aria-pressed="false" aria-label="全屏查看">全屏</button>',
-          '<button class="paper-media-close" type="button" data-paper-media-close aria-label="关闭">×</button>',
-          '</div>',
-          '</div>',
-          `<div class="paper-media-tabs">${tabButtons}</div>`,
-          '<div class="paper-media-body">',
-          figurePanel,
-          tablePanel,
-          '</div>',
-          '</div>',
-          '</div>',
-          '</div>',
-          '',
-        ].join('');
       };
 
       const bindPaperMediaModals = () => {
@@ -3719,9 +3086,6 @@ window.$docsify = {
           if (localState && Object.keys(localState).length) {
             window.DPRReadStateSync.migrateFromLocalStorage(localState);
           }
-          // 重新渲染 sidebar 状态
-          updateSidebarUnreadBadges();
-          markSidebarReadState(null);
         } catch (e) {
           console.warn('[DPR] ReadState init error:', e);
         }
@@ -3858,67 +3222,7 @@ window.$docsify = {
         bindPaperMediaModals();
 
         // ----------------------------------------------------
-        // E. 小屏点击侧边栏条目后自动收起
-        // ----------------------------------------------------
-        setupMobileSidebarAutoCloseOnItemClick();
-
-        // ----------------------------------------------------
-        // F. 侧边栏按日期折叠
-        // ----------------------------------------------------
-        setupCollapsibleSidebarByDay();
-        setupCollapsibleConferenceSidebar();
-        hydrateStructuredSidebarItems();
-        bindSidebarVirtualHashLinks();
-        neutralizeSidebarNoactiveLinks();
-
-        // ----------------------------------------------------
-        // G. 侧边栏已阅读论文状态高亮
-        // ----------------------------------------------------
-        if (!isLandingLikePage && paperId) {
-          markSidebarReadState(paperId);
-        } else {
-          // 首页也需要应用已有的“已读高亮”，但不新增记录
-          markSidebarReadState(null);
-        }
-
-        // 让滑动高亮层跟随当前 active 项（点击、路由变化后会更新 active 类）
-        try {
-          const movedByNavAnim = !!DPR_SIDEBAR_ACTIVE_INDICATOR.justMoved;
-          if (!movedByNavAnim) {
-            // 非“点击触发的预先滑动”场景：先立即贴齐一次
-            syncSidebarActiveIndicator({ animate: false });
-          }
-          // 统一做一次延迟终态校准：
-          // - 点击切页时避免“先对齐 -> 上跳 -> 再回位”的双重抖动
-          // - 分组展开/收起有 max-height 过渡，布局稳定后再校准一次
-          setTimeout(() => {
-            try {
-              requestAnimationFrame(() => {
-                syncSidebarActiveIndicator({ animate: false });
-              });
-            } finally {
-              DPR_SIDEBAR_ACTIVE_INDICATOR.justMoved = false;
-            }
-          }, movedByNavAnim ? 220 : 280);
-        } catch {
-          // ignore
-          DPR_SIDEBAR_ACTIVE_INDICATOR.justMoved = false;
-        }
-
-        // 自动把当前论文在 sidebar 中滚动到居中位置，便于连续阅读
-        if (DPR_NAV_STATE.lastNavSource !== 'click') {
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-              centerSidebarOnCurrent();
-            });
-          });
-        }
-
-        // 本次 doneEach 的来源只用于控制“是否居中”，用完即清理
-        DPR_NAV_STATE.lastNavSource = '';
-
-        // ----------------------------------------------------
-        // H. Zotero 元数据注入逻辑 (带延时和唤醒)
+        // E. Zotero 元数据注入逻辑 (带延时和唤醒)
         // ----------------------------------------------------
         setTimeout(() => {
           updateZoteroMetaFromPage(
@@ -3929,7 +3233,7 @@ window.$docsify = {
         }, 1); // 延迟执行，等待 DOM 渲染完毕
       });
       // ----------------------------------------------------
-      // I. 响应式侧边栏：窄屏首次加载时确保收起（仅移除 close 类）
+      // F. 响应式侧边栏：窄屏首次加载时确保收起（仅移除 close 类）
       // ----------------------------------------------------
       const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1024;
 

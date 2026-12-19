@@ -5,13 +5,10 @@ from __future__ import annotations
 from contextlib import contextmanager
 import os
 import time
-from typing import Any, Callable, Optional, TYPE_CHECKING
+from typing import Callable, Optional
 
 import numpy as np
 import requests
-
-if TYPE_CHECKING:
-  from sentence_transformers import SentenceTransformer
 
 
 HUGGINGFACE_ENDPOINT = "https://huggingface.co"

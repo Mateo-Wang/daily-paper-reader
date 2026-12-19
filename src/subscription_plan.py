@@ -148,14 +148,6 @@ def _profile_matches_runtime_filter(tag: str, filters: List[str]) -> bool:
   return False
 
 
-def _normalize_text_item(item: Any) -> str:
-  if isinstance(item, str):
-    return _norm_text(item)
-  if not isinstance(item, dict):
-    return ''
-  return _norm_text(item.get('text') or item.get('keyword') or item.get('expr') or '')
-
-
 def _normalize_query_item(item: Any) -> str:
   if isinstance(item, str):
     return _norm_text(item)

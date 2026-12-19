@@ -11,7 +11,6 @@ import shlex
 import subprocess
 import sys
 import threading
-import time
 import uuid
 from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
