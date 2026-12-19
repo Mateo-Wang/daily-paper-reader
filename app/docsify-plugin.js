@@ -299,7 +299,9 @@ window.$docsify = {
           !!(
             node &&
             node.classList &&
-            (node.classList.contains('paper-title-row') ||
+            (node.classList.contains('paper-hero') ||
+              node.classList.contains('folio-strip') ||
+              node.classList.contains('paper-title-row') ||
               node.classList.contains('paper-meta-row') ||
               node.classList.contains('paper-glance-section') ||
               node.classList.contains('paper-title-cn') ||
@@ -660,14 +662,6 @@ window.$docsify = {
               return lines.join('\n');
             };
 
-            const splitBlockText = (text) => {
-              const normalized = normalizeTextForMeta(text || '');
-              if (!normalized) return [];
-              return normalized
-                .split('\n')
-                .map((item) => item.trim())
-                .filter(Boolean);
-            };
             const getNodeText = (el) =>
               normalizeTextForMeta(el && (el.innerText || el.textContent || ''));
             const titleZhText = getNodeText(
@@ -676,12 +670,13 @@ window.$docsify = {
             const titleEnText = getNodeText(
               document.querySelector('.paper-title-row .paper-title-en'),
             ) || getNodeText(document.querySelector('.dpr-title-en'));
-            const metaLeftRows = Array.from(
-              document.querySelectorAll('.paper-meta-left p'),
-            ).flatMap((el) => splitBlockText(getNodeText(el)));
-            const metaRightRows = Array.from(
-              document.querySelectorAll('.paper-meta-right p'),
-            ).flatMap((el) => splitBlockText(getNodeText(el)));
+            const metaRows = Array.from(document.querySelectorAll('.folio-facts dt'), (term) => {
+              const value = term.nextElementSibling;
+              const text = value?.classList.contains('folio-topics')
+                ? Array.from(value.children, getNodeText).join(' / ')
+                : getNodeText(value);
+              return `${getNodeText(term)}: ${text}`;
+            });
             const glanceRows = Array.from(
               document.querySelectorAll('.paper-glance-col'),
             ).map((col) => {
@@ -701,7 +696,7 @@ window.$docsify = {
               `- **中英文标题**: ${titleZhText || frontmatterPaperMeta.title_zh || '-'} / ${titleEnText || frontmatterPaperMeta.title || '-'}`,
             ].filter(Boolean);
 
-            const metaPairs = collectLabeledPairs([...metaLeftRows, ...metaRightRows]);
+            const metaPairs = collectLabeledPairs(metaRows);
             const fallbackMetaPairs = collectLabeledPairs([
               ...fallbackArray(frontmatterPaperMeta.evidence, 'Evidence'),
               ...fallbackArray(frontmatterPaperMeta.tldr, 'TLDR'),
@@ -748,7 +743,7 @@ window.$docsify = {
               `- **dpr-title-bar**: ${titleBarEl ? '已挂载' : '未检测到'}`,
               `- **dpr-page-content**: ${pageContentEl ? '已挂载' : '未检测到'}`,
               `- **paper-title-row**: ${document.querySelector('.paper-title-row') ? '已挂载' : '未检测到'}`,
-              `- **paper-meta-row**: ${document.querySelector('.paper-meta-row') ? '已挂载' : '未检测到'}`,
+              `- **paper-meta-row**: ${document.querySelector('.folio-facts') ? '已挂载' : '未检测到'}`,
               `- **#paper-chat-container**: ${chatContainerEl ? '已挂载' : '未检测到'}`,
               `- **#chat-history**: ${chatHistoryEl ? '已挂载' : '未检测到'}`,
             ];
@@ -2561,15 +2556,8 @@ window.$docsify = {
       const setObsidianControlsBusy = (root, busy) => {
         if (!root || !root.querySelectorAll) return;
         root.querySelectorAll('[data-obsidian-connect], [data-obsidian-import]').forEach((button) => {
-          if (busy) {
-            button.dataset.dprDisabledBefore = button.disabled ? '1' : '0';
-            button.disabled = true;
-            button.setAttribute('aria-busy', 'true');
-            return;
-          }
-          button.disabled = button.dataset.dprDisabledBefore === '1';
-          delete button.dataset.dprDisabledBefore;
-          button.setAttribute('aria-busy', 'false');
+          button.disabled = busy || (button.hasAttribute('data-obsidian-import') && !obsidianRootHandle);
+          button.setAttribute('aria-busy', String(busy));
         });
       };
 
@@ -2609,7 +2597,7 @@ window.$docsify = {
         if (!root.isConnected) return;
         if (!handle) {
           if (importButton) importButton.disabled = true;
-          setObsidianStatus(root, '先选择 Obsidian 的 Paper 根目录。', 'neutral');
+          setObsidianStatus(root, '', 'neutral');
           return;
         }
         const granted = await getObsidianWritePermission(handle, false);
@@ -2653,8 +2641,7 @@ window.$docsify = {
                     : `已连接：${handle.name}（本次浏览有效）`,
                   granted ? 'success' : 'neutral',
                 );
-                if (connectButton) connectButton.textContent = '更换文件夹';
-                if (importButton) importButton.disabled = false;
+                connectButton.textContent = '更换文件夹';
               } catch (error) {
                 if (error && error.name === 'AbortError') {
                   setObsidianStatus(root, '未选择文件夹。', 'neutral');
@@ -2862,19 +2849,10 @@ window.$docsify = {
               legacyLabels.includes('robotics') ? 'Embodied Robotics' : 'General / Foundation'
           );
           const themes = [...new Set(all.filter(tag => publicThemeTags.has(tag)))].slice(0, 2);
-          return [track, ...themes].map(tag => `paper:${tag}`);
+          return [track, ...themes];
         };
         const displayTags = normalizeDisplayTags(meta.display_tags, meta.tags);
 
-        // 解析标签，生成带颜色的 HTML
-        const renderTags = (tags) => {
-          if (!tags || !tags.length) return '';
-          return tags.map(tag => {
-            const [kind, label] = tag.includes(':') ? tag.split(':', 2) : ['other', tag];
-            const css = { keyword: 'tag-green', query: 'tag-blue', paper: 'tag-pink' }[kind] || 'tag-pink';
-            return `<span class="tag-label ${css}">${escapeHtml(label)}</span>`;
-          }).join(' ');
-        };
         const renderSourceChips = (source) => {
           const text = String(source || '').trim();
           if (!text) return '';
@@ -2924,29 +2902,19 @@ window.$docsify = {
           lines.push(`<p class="paper-title-zh paper-title-subtitle">${escapeHtml(titleZh)}</p>`);
         }
         lines.push('</div>');
+        lines.push('<div class="folio-paper-tools">');
         lines.push('<div class="paper-hero-actions">');
-        lines.push('<div class="paper-hero-favorite-wrap">');
         lines.push('<button type="button" class="paper-favorite-toggle" data-paper-favorite-toggle aria-pressed="false" title="收藏论文"><span class="paper-favorite-icon" data-paper-favorite-icon aria-hidden="true">☆</span><span data-paper-favorite-label>收藏</span></button>');
-        lines.push('<span class="paper-favorite-status" data-paper-favorite-status aria-live="polite"></span>');
-        lines.push('</div>');
         const primaryPaperUrl = resolvedLinks.pdfUrl || resolvedLinks.sourceUrl;
         if (primaryPaperUrl) {
           const safePrimaryUrl = escapeHtml(primaryPaperUrl);
           const primaryLabel = resolvedLinks.pdfUrl ? '打开 PDF' : '打开原文';
-          lines.push('<div class="paper-hero-pdf-actions">');
-          lines.push(`<a class="dpr-pdf-download-link" data-paper-pdf-link href="${safePrimaryUrl}" target="_blank" rel="noopener noreferrer">${primaryLabel}</a>`);
-          lines.push('</div>');
+          lines.push(`<a class="dpr-pdf-download-link" data-paper-pdf-link href="${safePrimaryUrl}" target="_blank" rel="noopener noreferrer">${primaryLabel}<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l8-8M4 4h8v8"/></svg></a>`);
         }
         lines.push('</div>');
-        lines.push('</header>');
-        lines.push('');
-
-        // 论文补充信息与导出
-        lines.push('<div class="paper-meta-row">');
-
-        // 左侧：作者与机构
-        lines.push('<div class="paper-meta-left">');
-        lines.push(`<p><strong>作者</strong>: ${escapeHtml(meta.authors || 'Unknown')}</p>`);
+        lines.push('<details class="folio-info" open><summary>论文信息</summary>');
+        lines.push('<dl class="folio-facts">');
+        lines.push(`<dt>作者</dt><dd>${escapeHtml(meta.authors || '未注明')}</dd>`);
         const affiliationList = Array.isArray(meta.affiliations)
           ? meta.affiliations.map((item) => String(item || '').trim()).filter(Boolean)
           : String(meta.affiliations || meta.institution || meta.institutions || '')
@@ -2954,13 +2922,11 @@ window.$docsify = {
             .map((item) => item.trim())
             .filter(Boolean);
         if (affiliationList.length) {
-          lines.push(`<p><strong>机构</strong>: ${escapeHtml(affiliationList.join(' · '))}</p>`);
+          lines.push(`<dt>机构</dt><dd>${escapeHtml(affiliationList.join(' · '))}</dd>`);
         }
-        lines.push('</div>');
-
-        lines.push('<div class="paper-meta-right">');
         if (displayTags.length) {
-          lines.push(`<span class="paper-hero-tags">${renderTags(displayTags)}</span>`);
+          const tags = displayTags.map(label => `<span>${escapeHtml(label)}</span>`).join('');
+          lines.push(`<dt>方向</dt><dd class="folio-topics">${tags}</dd>`);
         }
         const codeStatus = String(meta.code_status || '论文未说明').trim();
         const codeUrl = String(meta.code_url || '').trim();
@@ -2974,22 +2940,19 @@ window.$docsify = {
           }
         }
         const statusLabel = codeLink ? codeStatus.replace('（' + codeUrl + '）', '').trim() || codeStatus : codeStatus;
-        lines.push(`<p><strong>代码开源</strong>: ${escapeHtml(statusLabel)}${codeLink ? ` · <a href="${escapeHtml(codeLink)}" target="_blank" rel="noopener noreferrer">项目链接</a>` : ''}</p>`);
+        lines.push(`<dt>代码</dt><dd>${escapeHtml(statusLabel)}${codeLink ? ` <a class="folio-code" href="${escapeHtml(codeLink)}" target="_blank" rel="noopener noreferrer">项目链接 ↗</a>` : ''}</dd>`);
+        lines.push('</dl>');
         lines.push(
-          '<p class="paper-meta-link-row paper-meta-obsidian-row" data-obsidian-export-row>' +
-          '<span class="paper-meta-link-label"><strong>Obsidian</strong>:</span> ' +
-          '<button type="button" class="dpr-obsidian-action dpr-obsidian-connect" data-obsidian-connect>选择 Paper 文件夹</button>' +
-          '<button type="button" class="dpr-obsidian-action dpr-obsidian-import" data-obsidian-import disabled>导入笔记</button>' +
-          '<span class="dpr-obsidian-status" data-obsidian-status aria-live="polite"></span></p>',
+          '<div class="folio-export paper-meta-obsidian-row" data-obsidian-export-row>' +
+          '<span>Obsidian</span>' +
+          '<button type="button" data-obsidian-connect title="选择 Obsidian 的 Paper 根目录">选择 Paper 文件夹</button>' +
+          '<button type="button" data-obsidian-import disabled>导入笔记</button>' +
+          '<span class="dpr-obsidian-status" data-obsidian-status aria-live="polite"></span></div>',
         );
-        lines.push('</div>');
-
-        lines.push('</div>');
-        lines.push('');
-
-        // 保留空行，确保后续 Markdown 标题正常解析。
-        lines.push('');
-        lines.push('');
+        lines.push('</details></div>');
+        lines.push('<div class="paper-favorite-status" data-paper-favorite-status aria-live="polite"></div>');
+        lines.push('</header>');
+        lines.push('', '');
 
         return lines.join('\n');
       };

@@ -59,12 +59,11 @@ function home(revision) {
   assert.match(first.querySelector('.folio-list').innerHTML, /JEPA-SIM/);
   first.remove();
 
-  const info = element();
-  root = element({ '.paper-hero': element(), '.paper-meta-row': info });
+  const hero = element();
+  root = element({ '.paper-hero': hero });
   navigate({ isPaperPage: true, paperId: route });
-  assert.equal(info.parentElement.open, true);
-  assert.doesNotMatch(info.parentElement.next.innerHTML, /笔记|摘录/);
-  assert.match(info.parentElement.next.innerHTML, /移出稍后读/);
+  assert.doesNotMatch(hero.next.innerHTML, /笔记|摘录/);
+  assert.match(hero.next.innerHTML, /移出稍后读/);
   assert.equal(JSON.parse(stored)[route].note, 'legacy text');
 
   const back = home('morning');

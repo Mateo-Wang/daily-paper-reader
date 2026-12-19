@@ -31,7 +31,8 @@ function testThemeCssStructureAndResponsiveTiers() {
   assert.match(desktopPane, /align-items:\s*flex-start/, 'article must grow beyond the scroll pane so its padding follows the last paragraph');
   const folio = fs.readFileSync('app/folio.css', 'utf8');
   assert.match(folio, /\.dpr-paper-page article\.markdown-section\s*\{[^}]*padding-bottom:[^;]*dvh[^;]*safe-area-inset-bottom/, 'paper needs reading room below the last line on desktop and mobile');
-  assert.ok(css.includes('grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important'), 'mobile paper hero actions must use 2-column grid');
+  assert.match(folio, /\.folio-paper-tools\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) auto/, 'reserve room for the action group');
+  assert.match(folio, /\.folio-facts\s*\{[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\)/, 'let long metadata values wrap beside their labels');
 }
 
 function testPureShellSyntaxAndIndexIntegrity() {

@@ -165,6 +165,8 @@
   function buildChrome() {
     if (document.querySelector('.dpr-glass-topbar')) return;
 
+    var searchIcon = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
+
     // 1. 移动端与平板竖屏顶部毛玻璃导航栏
     topbar = document.createElement('header');
     topbar.className = 'dpr-glass-topbar';
@@ -180,7 +182,7 @@
       '<div class="dpr-glass-topbar-right">',
       '  <button type="button" class="dpr-glass-icon-btn" data-folio="desk" aria-label="我的书桌">☷</button>',
       '  <button type="button" class="dpr-glass-icon-btn" data-folio="find" aria-label="搜索论文" title="搜索论文">',
-      '    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+      searchIcon,
       '  </button>',
       '  <button type="button" class="dpr-glass-text-btn" data-folio="settings" aria-label="阅读设置" title="阅读设置">Aa</button>',
       '</div>',
@@ -194,7 +196,7 @@
     desktopDock.setAttribute('aria-label', '阅读工具');
     desktopDock.innerHTML = [
       '<button type="button" class="folio-desk" data-folio="desk">我的书桌</button>',
-      '<button type="button" class="folio-find" data-folio="find" aria-label="搜索论文库">搜索 <kbd>⌘ K</kbd></button>',
+      '<button type="button" class="folio-find" data-folio="find" aria-label="搜索论文库">搜索' + searchIcon + '</button>',
       '<button type="button" class="dpr-dock-btn dpr-dock-font-btn" data-folio="settings" aria-label="阅读设置" title="阅读设置">Aa</button>',
     ].join('');
     function placeDock() {

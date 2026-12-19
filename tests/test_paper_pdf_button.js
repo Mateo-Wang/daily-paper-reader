@@ -55,14 +55,29 @@ const r5 = resolvePaperLinks({
 assert.equal(r5.pdfUrl, '');
 assert.equal(r5.sourceUrl, '');
 
-// 6. Verify single hero Open PDF button & removal of preview / right-column duplicate rows
-const heroSection = plugin.slice(
-  plugin.indexOf("lines.push('<div class=\"paper-hero-actions\">');"),
-  plugin.indexOf("lines.push('</header>');"),
-);
-assert.ok(heroSection.includes('class="dpr-pdf-download-link"'), 'hero should keep the single Open PDF button');
-assert.ok(heroSection.includes('打开 PDF'), 'hero button should be labeled 打开 PDF');
-assert.ok(!heroSection.includes('data-pdf-preview-toggle'), 'hero should not render the redundant PDF preview button');
+// 6. The full-width details start open, with primary actions available even when closed.
+const renderer = plugin.slice(plugin.indexOf('const renderPaperFromMeta ='), plugin.indexOf('// --- Docsify beforeEach'));
+const render = vm.runInNewContext(renderer + '\nrenderPaperFromMeta', {
+  ...ctx, resolvePaperLinks, escapeHtml: text => String(text).replaceAll('&', '&amp;'),
+});
+const paper = render({
+  paper_id: '2612.11222', authors: 'A, B', affiliations: ['Lab A', 'Lab B'],
+  tags: ['query:driving', 'keyword:generative_dynamics'], code_url: 'https://example.org/project',
+});
+const [actions, details] = paper.split('<details class="folio-info" open>');
+assert.match(actions, /data-paper-favorite-toggle/);
+assert.match(actions, /data-paper-pdf-link[^>]*>打开 PDF/);
+assert.equal(paper.match(/data-paper-pdf-link/g).length, 1);
+assert.doesNotMatch(paper, /data-pdf-preview-toggle/);
+assert.match(details, /<summary>论文信息<\/summary>/);
+assert.match(details, /<dt>作者<\/dt><dd>A, B<\/dd>/);
+assert.match(details, /<dt>机构<\/dt><dd>Lab A · Lab B<\/dd>/);
+assert.match(details, /Autonomous Driving.*World Models &amp; WAM/);
+assert.match(details, /href="https:\/\/example.org\/project"/);
+assert.match(details, /data-obsidian-connect.*data-obsidian-import disabled/);
+const minimal = render({ source_url: 'https://example.org/post' });
+assert.match(minimal, /打开原文/);
+assert.doesNotMatch(minimal, /<dt>(机构|方向)<\/dt>/);
 assert.ok(!plugin.includes('data-paper-pdf-row'), 'right metadata column should not render duplicate PDF/arXiv row');
 assert.ok(themeCss.includes('body.dpr-paper-page .markdown-section .paper-hero a.dpr-pdf-download-link'), 'theme.css should enforce white text on primary accent hero Open PDF button');
 

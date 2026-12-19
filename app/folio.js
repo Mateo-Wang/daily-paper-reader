@@ -335,29 +335,20 @@
     const saved = desk()[paperId];
     update(current, { seen: Date.now() });
     sections = [...root.querySelectorAll('.dpr-page-content > h2')];
-    const info = root.querySelector('.paper-meta-row');
-    if (info) {
-      const details = document.createElement('details');
-      details.className = 'folio-info';
-      details.open = true;
-      details.innerHTML = '<summary>论文信息与导出</summary>';
-      info.before(details);
-      details.append(info);
-    }
     const takeaway = typeof meta?.tldr === 'string' ? meta.tldr : '';
     if (takeaway) {
       const takeawayEl = document.createElement('p');
       takeawayEl.className = 'folio-takeaway';
       takeawayEl.textContent = takeaway;
-      hero.querySelector('.paper-hero-actions')?.before(takeawayEl);
+      hero.querySelector('.folio-paper-tools')?.before(takeawayEl);
     }
     const strip = document.createElement('div');
     strip.className = 'folio-strip';
     strip.innerHTML = `${sections.length ? action('sections', '目录', 'list') : ''}
-      ${pin(current)}
       ${action('focus', '专注', 'focus', 'aria-pressed="false"')}
+      ${pin(current)}
       ${sections[saved?.section] && saved.section > 0 ? action('resume', '接着读', 'arrow') : ''}`;
-    (info?.parentElement || hero).after(strip);
+    hero.after(strip);
     if ('IntersectionObserver' in window && sections.length) {
       markerObserver = new IntersectionObserver(entries => {
         for (const entry of entries) {

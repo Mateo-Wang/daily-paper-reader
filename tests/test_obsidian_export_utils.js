@@ -175,12 +175,41 @@ async function testWriterAppendsOnlyNewDetailedSections() {
   assert.equal(directory.files.get('Detailed Paper.md'), afterFirstUpdate);
 }
 
+async function testImportButtonAfterFolderSelection() {
+  const plugin = require('node:fs').readFileSync('app/docsify-plugin.js', 'utf8');
+  const controls = plugin.slice(plugin.indexOf('const setObsidianStatus ='), plugin.indexOf('const favoriteSnapshotForCurrentPaper ='));
+  const button = action => ({
+    disabled: action === 'import', setAttribute() {},
+    hasAttribute: key => key === `data-obsidian-${action}`,
+    addEventListener(event, handler) { this[event] = handler; },
+  });
+  const connect = button('connect');
+  const save = button('import');
+  const root = {
+    isConnected: true, dataset: {}, querySelectorAll: () => [connect, save],
+    querySelector: key => ({ '[data-obsidian-connect]': connect, '[data-obsidian-import]': save })[key],
+  };
+  const window = { showDirectoryPicker: async () => { throw { name: 'AbortError' }; } };
+  require('node:vm').runInNewContext(controls + '\nbindObsidianExport()', {
+    document: { querySelectorAll: () => [root] }, window, obsidianRootHandle: null,
+    supportsObsidianDirectoryExport: () => true, loadSavedObsidianRoot: async () => null,
+    saveObsidianRoot: async () => true, getObsidianWritePermission: async () => true,
+  });
+  await connect.click();
+  assert.equal(save.disabled, true);
+  window.showDirectoryPicker = async () => ({ name: 'Paper' });
+  await connect.click();
+  assert.equal(save.disabled, false);
+  assert.equal(connect.disabled, false);
+}
+
 testFilenameIsCrossPlatformSafe();
 testMatchedTagAndDrivingFallbackChooseExpectedFolder();
 testNoteContainsMetadataAndAllPaperSections();
 testCollisionFileKeepsTitleAndAddsStablePaperId();
 testWriterNeverOverwritesAndUsesStableCollisionName()
   .then(testWriterAppendsOnlyNewDetailedSections)
+  .then(testImportButtonAfterFolderSelection)
   .then(() => console.log('obsidian export utility tests passed'))
   .catch((error) => {
     console.error(error);
