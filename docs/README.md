@@ -25,23 +25,23 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-20</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-21</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 14 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 15 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>14</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-meta">最近更新：2026-12-19 19:31:01 UTC · 状态：成功</p>
+  <p class="dpr-home-dashboard-meta">最近更新：2026-12-20 18:58:00 UTC · 状态：成功</p>
   <div class="dpr-home-report-subsection is-deep">
     <div class="dpr-home-report-subhead">
       <span class="dpr-home-report-subtitle">精读推荐</span>
-      <strong class="dpr-home-report-subcount">14 篇</strong>
+      <strong class="dpr-home-report-subcount">15 篇</strong>
     </div>
-    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Rethinking Exploration in Online RL with Diffusion-Based Robot Policies">Rethinking Exploration in Online RL with Diffusion-Based Robot Policies</span></li><li><span class="dpr-home-dashboard-paper-title" title="Agent-Centric Scene Initialization and Future-Replacement Policy Optimization for Realistic Traffic Simulation">Agent-Centric Scene Initialization and Future-Replacement Policy Optimization for Realistic Traffic Simulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="End-to-End Driving via Decoupled Camera-LiDAR World Modeling">End-to-End Driving via Decoupled Camera-LiDAR World Modeling</span></li></ul></div>
+    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="GaLaDrive: An Efficient World-Action Model in Semantic Gaussian Latent Space">GaLaDrive: An Efficient World-Action Model in Semantic Gaussian Latent Space</span></li><li><span class="dpr-home-dashboard-paper-title" title="WorldMemory: Unifying Recall and Prediction in World Action Models">WorldMemory: Unifying Recall and Prediction in World Action Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Distributional Safety for Autonomous Driving via Neural Control Barrier Functions">Distributional Safety for Autonomous Driving via Neural Control Barrier Functions</span></li></ul></div>
   </div>
   <div class="dpr-home-report-subsection is-skim">
     <div class="dpr-home-report-subhead">
@@ -50,7 +50,7 @@
     </div>
     <div class="dpr-home-dashboard-body"><p class="dpr-home-dashboard-empty">今日暂无速读推荐。</p></div>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>8</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>6</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>6</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>5</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>4</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>4</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>7</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>6</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>6</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>6</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>4</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>3</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -61,9 +61,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日研究聚焦<strong>具身扩散/流匹配策略后训练与世界动作模型效率突破、自动驾驶安全捷径清除与闭环交通仿真、以及在线三维感知与多模态空间评测防作弊</strong>三条清晰主线。在机器人策略后训练与世界动作模型方向，<strong>PACE-GRPO</strong> 通过实证测出链内去噪扰动在抵达执行端时衰减至不足 1% 的根因，改以输出空间持久窗口探索与末步梯度代理，横跨 Cosmos Policy 与 π0.5 在多套仿真与真机上实现全面跃升；<strong>PVD</strong> 在严格受控单因素对照中证实，对流匹配 VLA 蒸馏而言“监督教师中间求解器速度场”显著优于“监督最终动作块（DAgger）”，并诚实划定了极少步数与跨步数网格的崩溃边界。围绕世界动作模型的鲁棒性与推理开销，<strong>SLAP</strong> 提出“像素适于预训练、语义潜变量单步回归适于后训练”的范式，裁去 Wan2.2 后半层并缓存 KV 使推理提速 4 倍且在零机器人预训练下大幅拉升 OOD 表现；<strong>Sage-DexMan</strong> 将灵巧手 WAM 物理分解为视频、3D 手物点流、URDF 正运动学手部拓扑与关节动作四元链，在双臂 20 自由度真机上大幅拉开与 Cosmos 3 的差距；<strong>Cardea</strong> 以零额外主干参数的注意力对数门控自发学会按阶段动态权衡“看眼前”与“信想象”；<strong>LARO</strong> 则借同一座 4 层潜空间 Transformer 兼任前瞻起草与批推演打分，在四足真机机载 10 Hz 跑出 86.7% 零样本导航成功率；<strong>Smooth-RTC</strong> 更用雅可比特征谱揭露 RTC 存在无法调平滑的真机安全硬下界，证明极简无雅可比凸混合即可安全部署。</p>
-<p>在自动驾驶闭环仿真、安全鲁棒与显式建景上，多篇工作直击被主流过滤榜单掩盖的真实短板。<strong>ACF + FR Credit</strong> 以仅 14.7M 参数的物理空间智能体中心流在场景初始化上击败 6 亿参数潜空间模型，并借评测指标直方图可加性给出零重仿真闭式反事实信用分配，登顶 2025 Waymo Sim Agents 总榜第一与 Waymo 场景生成闭环第一；<strong>ClearDrive</strong> 揭露仅调暗前车刹车灯（占画面 0.24% 像素）即可令主流相机-激光雷达规划器碰撞暴增 5.8 倍的 2D 捷径，通过 4 帧纯雷达隔离静态分支与训练期可剪除动态占据头守住安全底线；<strong>TD-SRFT</strong> 将专家接管监督与伪仿真 GRPO 融进单阶段并引入能力感知双重控流，以更少算力反超序贯 SFT→RL 刷新 Bench2Drive VLA 榜单；<strong>DriveMirror</strong> 则推出首个面向动态驾驶场景的可执行 Blender 代码构建基准，系统揭示前沿多模态编码智能体“前视逼真但鸟瞰三维度量严重失真”的共性瓶颈。</p>
-<p>在三维基础感知与具身评测科学上，三篇高含金量诊断工作共同抬高了领域的实证标尺。<strong>WASO</strong> 经 Oracle 误差拆解锁定每帧深度尺度漂移是因果在线 3D 点追踪的核心代价，以训练无关的世界锚定 PnP 尺度优化让单帧深度基础模型在双向模式下反超离线 3D 追踪 SOTA 并外溢赋能视频深度与位姿估计；<strong>COOK-E</strong> 将自适应人类伙伴、精细双臂操作、自然语言通信与真实墙钟延迟融进仿真与真机厨房协作，证明在 80 组前沿 Agent 与 VLA 配置中有 79 组因高延迟阻塞与失误而拖累人类单干；<strong>EgoShift</strong> 用相机视场几何解析钉死第一人称空间更新的纯动作捷径上限，揭穿全部前沿 VLM 在 90°/180° 旋转中几乎不看图、仅靠“正前方先验”作答且加长推理预算反而倒退的深层缺陷。</p>
+<p>今日研究聚焦<strong>自动驾驶高能效世界动作模型与安全控制、具身长程原生记忆与流匹配单步加速、以及双系统接口与传感器底层的实证审计</strong>三条清晰主线。在自动驾驶决策、安全与基础标定方向，<strong>GaLaDrive</strong> 摆脱了传统视频型世界动作模型对像素纹理与外观的沉重负担，在压缩三维语义高斯潜空间中以单向世界到动作混合 Transformer 仅凭 421M 参数与 140 ms 延迟拿下 NAVSIM v2 Navtest 90.0 与 Navhard 36.7；<strong>Distributional Neural CBF</strong> 精准揭示随机交通下期望障碍函数漏检 1% 尾部碰撞的盲区，通过分布预测消除自举悲观偏置，在 WOSAC 上仅以 0.78% 干预率将车车碰撞压降 98.5% 并零样本迁移至 CAT-K；<strong>Agent-Guided Ensemble Planning</strong> 证出多模型差异化集成适合同模态平均、带工具编码智能体适合在几何分叉处跨模态裁决，夺得 nuReasoning 2026 三项第一；<strong>Sampling-Based Motion Replanning</strong> 与 <strong>KKT-Inspired Learning</strong> 则分别从 2 ms 并行控制空间 MPPI 零曲率违规精修和 KKT 边界敏感安全梯度两路提升端到端规划质量；而 <strong>The Bend Is in the Data</strong> 仅凭录制数据自带的加速度计重力方向，无需真值即揪出六大公开激光雷达数据集 0.075°–0.24° 的系统光束俯仰角误差，修正后垂直漂移直接腰斩。</p>
+<p>在具身世界动作模型、长程记忆与流匹配实时控制方向，多篇工作直面“如何记住过去”与“如何又快又稳地动起来”两大瓶颈。<strong>WorldMemory</strong> 让同一座 World DiT 在训练期以 128 个固定门控记忆 token 同时承担历史视频片段回忆与未来预测，在 O(1) 恒定推理开销下把 16 步间隔回忆准确率从 3.3% 拉升至 100%，并在四项双臂真机长程任务上领先 π0.6-Mem 30 个百分点；<strong>GoWAM</strong> 将子目标完成态预测与阶段记忆自蒸馏进无记忆学生，在 20 子任务柔性装包上大幅超越 π0.5；<strong>σ-Shift</strong> 在理论上揭露流匹配满噪端点 σ=1 存在有效监督归零与源信息抹除的终端奇点，提出免训练内部噪声起跳与动作结构化先验，在单步推理下击败 Δ-Flow；<strong>DynaFlow+</strong> 把可微物理动力学嵌入流匹配终点重建，以流时间单阶段统一全身动作追踪与稀疏遥操生成并零样本落地 Unitree G1；<strong>RoboPRM</strong> 则通过仿真中间态反事实分叉补齐测试时引导的局部选向能力，同时诚实暴露现有 WAM 想象推演在细粒度接触保真度上的短板。</p>
+<p>在三维基础先验与具身评测科学上，三篇高密度受控研究为下一代架构划定了明确标尺。<strong>GenMap</strong> 在严格同数据同监督的缩放对比中证实，1.3B–14B 视频扩散主干在前馈三维重建上拥有远陡峭于 DINO 自蒸馏与 V-JEPA 2.1 的几何缩放斜率，以直接几何解码将点图误差较 MapAnything (Apache) 大降逾 30% 并超越 VGGT-Ω 与 Depth Anything 3；<strong>Context Conditioning in VLAs</strong> 横评六大 VLA 家族与三套基准，确立“只传策略看不见的最小信息、严防冗余文本锁死格式依赖、用规划器真实输出对齐闭环训练”四条双系统文本接口铁律；<strong>LIBERO-Belt</strong> 将传送带运动、无计数重复与实测推理延迟计费引入桌面操控，证明延迟足以直接翻转 VLA 榜单排名并以极简双帧差分通道 πΔ 领跑仿真与真机；<strong>Control-Aware Tokenization</strong> 则通过通道 ZCA 白化与等预算解码对照证明静态像素重建精度与世界模型推演可预测性相互解耦，为世界模型分词器适配立下无混淆评测标杆。</p>
   </div>
 </section>
 </div>
