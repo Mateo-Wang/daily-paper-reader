@@ -297,8 +297,10 @@ def _render_inline_markup(
     text: str,
     admitted_map: dict[str, dict[str, Any]],
     candidate_map: dict[str, dict[str, Any]],
+    *,
+    strict_citations: bool = True,
 ) -> str:
-    """Escape text safely, resolve [[Label|id]] or [[id]] citations, and convert **bold** / `code`."""
+    """Escape text safely, resolve [[Label|id]] or [[id]] citations to .paper-link, and convert **bold** / `code`."""
     tokens: list[str] = []
 
     def stash(raw_html: str) -> str:
@@ -317,22 +319,25 @@ def _render_inline_markup(
         if pid in admitted_map:
             p = admitted_map[pid]
             display = label if "|" in inner else (p.get("title") or pid)
-            tip = f"{p['title']} · 评分 {p['score']:.2f}（点击跳转站内精读）"
+            score_val = p.get("score")
+            score_txt = f"{score_val:g}" if isinstance(score_val, (int, float)) else str(score_val or "")
+            tip = f"{p['title']}（评分 {score_txt} · 点击查看站内精读）"
             return stash(
-                f'<a class="paper-cite is-admitted" href="{html.escape(p["site_href"], quote=True)}" '
-                f'target="_blank" rel="noopener" data-paper-id="{html.escape(pid, quote=True)}" '
-                f'title="{html.escape(tip, quote=True)}">{html.escape(display)}'
-                f'<span class="cite-score">{p["score"]:.1f}</span></a>'
+                f'<a class="paper-link" href="{html.escape(p["site_href"], quote=True)}" '
+                f'target="_blank" rel="noopener noreferrer" data-paper-id="{html.escape(pid, quote=True)}" '
+                f'title="{html.escape(tip, quote=True)}">{html.escape(display)}</a>'
             )
         if pid in candidate_map:
             c = candidate_map[pid]
             display = label if "|" in inner else (c.get("title") or pid)
             tip = f"{c['title']}（高质量候选 · 点击查看原文）"
             return stash(
-                f'<a class="paper-cite is-candidate" href="{html.escape(c["url"], quote=True)}" '
-                f'target="_blank" rel="noopener" data-paper-id="{html.escape(pid, quote=True)}" '
+                f'<a class="paper-link" href="{html.escape(c["url"], quote=True)}" '
+                f'target="_blank" rel="noopener noreferrer" data-paper-id="{html.escape(pid, quote=True)}" '
                 f'title="{html.escape(tip, quote=True)}">{html.escape(display)}</a>'
             )
+        if strict_citations:
+            raise ValueError(f"Unknown paper_id in citation: {raw_id}")
         return html.escape(label)
 
     working = INLINE_CITE_RE.sub(replace_cite, str(text or ""))
@@ -347,6 +352,73 @@ def _render_inline_markup(
 def _slug_id(raw: str, fallback: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(raw or "").strip()).strip("-").lower()
     return cleaned or fallback
+
+
+def _short_theme_label(theme: dict[str, Any], idx: int) -> str:
+    explicit = str(theme.get("short_title") or "").strip()
+    if explicit:
+        return explicit
+    title = re.sub(r"^\d+\.\s*", "", str(theme.get("title") or f"专题 {idx}").strip())
+    short = re.split(r"[：:]", title, maxsplit=1)[0].strip()
+    return short or f"专题 {idx}"
+
+
+def _render_table(
+    table_obj: Any,
+    admitted_map: dict[str, dict[str, Any]],
+    candidate_map: dict[str, dict[str, Any]],
+) -> str:
+    if not isinstance(table_obj, dict):
+        return ""
+    headers = table_obj.get("headers") or []
+    rows = table_obj.get("rows") or []
+    if not headers or not rows:
+        return ""
+    ths = "".join(f"<th>{html.escape(str(h))}</th>" for h in headers)
+    trs = "".join(
+        "<tr>"
+        + "".join(f"<td>{_render_inline_markup(str(cell), admitted_map, candidate_map)}</td>" for cell in row)
+        + "</tr>"
+        for row in rows
+    )
+    return f'<div class="table-wrap"><table class="data-table"><thead><tr>{ths}</tr></thead><tbody>{trs}</tbody></table></div>'
+
+
+def _render_theme_body(
+    theme: dict[str, Any],
+    admitted_map: dict[str, dict[str, Any]],
+    candidate_map: dict[str, dict[str, Any]],
+) -> str:
+    parts: list[str] = []
+    subsections = theme.get("subsections") or []
+    if subsections:
+        for sub in subsections:
+            if not isinstance(sub, dict):
+                continue
+            heading = str(sub.get("heading") or sub.get("title") or "").strip()
+            if heading:
+                parts.append(f'<h3 class="md-h3">{html.escape(heading)}</h3>')
+            for par in sub.get("paragraphs") or []:
+                text = str(par).strip()
+                if text:
+                    parts.append(f"<p>{_render_inline_markup(text, admitted_map, candidate_map)}</p>")
+            bullets = [str(x).strip() for x in (sub.get("bullets") or []) if str(x).strip()]
+            if bullets:
+                items = "".join(f"<li>{_render_inline_markup(x, admitted_map, candidate_map)}</li>" for x in bullets)
+                parts.append(f'<ul class="md-list">{items}</ul>')
+            ordered = [str(x).strip() for x in (sub.get("ordered_list") or []) if str(x).strip()]
+            if ordered:
+                items = "".join(f"<li>{_render_inline_markup(x, admitted_map, candidate_map)}</li>" for x in ordered)
+                parts.append(f'<ol class="md-list">{items}</ol>')
+    for par in theme.get("prose_paragraphs") or []:
+        text = str(par).strip()
+        if not text:
+            continue
+        if text.startswith("### "):
+            parts.append(f'<h3 class="md-h3">{html.escape(text[4:].strip())}</h3>')
+        else:
+            parts.append(f"<p>{_render_inline_markup(text, admitted_map, candidate_map)}</p>")
+    return "\n".join(parts)
 
 
 def render_weekly_html(bundle: dict[str, Any], content: dict[str, Any], *, allow_unassigned: bool = False) -> str:
@@ -381,467 +453,653 @@ def render_weekly_html(bundle: dict[str, Any], content: dict[str, Any], *, allow
 
     win_start = bundle["window_start"]
     win_end = bundle["window_end"]
-    page_title = str(content.get("title") or f"{win_start} ~ {win_end} 周度研究全景综述").strip()
+    short_end = win_end[5:] if len(win_end) == 10 and win_end[:4] == win_start[:4] else win_end
+    window_label = f"{win_start} ~ {short_end}"
+    admitted_count = int(bundle.get("admitted_count", len(admitted)))
+    candidate_count = int(bundle.get("candidate_count", len(candidates)))
+    total_count = int(bundle.get("total_count", admitted_count + candidate_count))
+
+    page_title = str(
+        content.get("title") or f"{window_label} Physical AI 与自动驾驶周度研究综述"
+    ).strip()
     subtitle = str(
         content.get("subtitle")
-        or "聚焦自动驾驶、具身智能、世界动作模型与基础方法的周度全景脉络拆解"
+        or (
+            f"汇总本周 {admitted_count} 篇入库精读与 {candidate_count} 篇高质量候选的核心进展、"
+            "关键实验结果与适用边界。全文采用纯文字排版，约 15–18 分钟读完，文中论文名均可点击跳转站内精读页或原文。"
+        )
     ).strip()
 
-    # Build TOC & thematic sections
-    toc_links = [
-        '<a href="#overview">一、本周全局研究态势</a>',
-        '<a href="#top-picks">二、本周必读 Top 10 导览</a>',
-    ]
-    theme_blocks: list[str] = []
-    for idx, theme in enumerate(themes, 1):
-        sec_id = _slug_id(theme.get("id") or f"theme-{idx}", f"theme-{idx}")
-        t_title = str(theme.get("title") or f"专题 {idx}").strip()
-        t_kicker = str(theme.get("kicker") or f"THEME {idx:02d}").strip()
-        toc_links.append(f'<a href="#{sec_id}">{idx}. {html.escape(t_title)}</a>')
+    chapters: list[dict[str, str]] = []
 
-        prose_html = "\n".join(
-            f"<p>{_render_inline_markup(par, admitted_map, candidate_map)}</p>"
-            for par in (theme.get("prose_paragraphs") or [])
-            if str(par).strip()
-        )
-
-        table_html = ""
-        comp = theme.get("comparison_table")
-        if isinstance(comp, dict) and comp.get("headers") and comp.get("rows"):
-            ths = "".join(f"<th>{html.escape(str(h))}</th>" for h in comp["headers"])
-            trs = []
-            for row in comp["rows"]:
-                tds = "".join(
-                    f"<td>{_render_inline_markup(str(cell), admitted_map, candidate_map)}</td>"
-                    for cell in row
-                )
-                trs.append(f"<tr>{tds}</tr>")
-            table_html = (
-                '<div class="table-wrap"><table class="comp-table">'
-                f"<thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table></div>"
-            )
-
-        t_admitted = [
-            admitted_map[normalize_paper_id(pid) or str(pid).strip()]
-            for pid in theme.get("admitted_ids", [])
-            if (normalize_paper_id(pid) or str(pid).strip()) in admitted_map
-        ]
-        admitted_pills = "".join(
-            f'<a class="paper-pill" href="{html.escape(p["site_href"], quote=True)}" target="_blank" rel="noopener" '
-            f'data-paper-id="{html.escape(p["id"], quote=True)}">'
-            f'<span class="pill-score">{p["score"]:.1f}</span>'
-            f'<span class="pill-title">{html.escape(p["title"])}</span>'
-            f'<span class="pill-arrow">精读 →</span></a>'
-            for p in t_admitted
-        )
-        admitted_strip = (
-            f'<div class="theme-admitted"><h4>本专题入库精读直达（{len(t_admitted)} 篇）</h4>'
-            f'<div class="pill-grid">{admitted_pills}</div></div>'
-            if t_admitted else ""
-        )
-
-        t_cands = [
-            candidate_map[normalize_paper_id(cid) or str(cid).strip()]
-            for cid in theme.get("candidate_ids", [])
-            if (normalize_paper_id(cid) or str(cid).strip()) in candidate_map
-        ]
-        cand_items = "".join(
-            f'<li data-paper-id="{html.escape(c["id"], quote=True)}">'
-            f'<div class="cand-row-top">'
-            f'<a class="cand-link" href="{html.escape(c["url"], quote=True)}" target="_blank" rel="noopener">'
-            f'{html.escape(c["title"])}</a>'
-            f'<span class="cand-meta">{html.escape(c["id"])} · {html.escape(c["date"])} · {html.escape(c["tag"])}</span>'
-            f'</div>'
-            f'<p class="cand-summary">{html.escape(c["summary"])}</p></li>'
-            for c in t_cands
-        )
-        cand_radar = (
-            f'<details class="cand-radar"><summary>本专题延伸候选雷达（{len(t_cands)} 篇，点击展开）</summary>'
-            f'<div class="cand-radar-head"><span>以下为未进入每日精读配额但值得了解的高质量候选</span>'
-            f'<a href="../../#/candidates/README" target="_blank" rel="noopener">打开站内高质量候选库 →</a></div>'
-            f'<ul class="cand-list">{cand_items}</ul></details>'
-            if t_cands else ""
-        )
-
-        theme_blocks.append(
-            f'<section class="survey-section" id="{sec_id}">'
-            f'<p class="section-kicker">{html.escape(t_kicker)}</p>'
-            f'<h2>{idx}. {html.escape(t_title)}</h2>'
-            f'{prose_html}{table_html}{admitted_strip}{cand_radar}</section>'
-        )
-
-    toc_links.append('<a href="#takeaways">四、跨篇方法启发与下周观察点</a>')
-    toc_links.append('<a href="#all-papers">五、本周全量论文可检索总表</a>')
-
-    overview_html = "\n".join(
+    # Chapter 1: Overview (with at most 1 summary table)
+    overview_parts = [
         f"<p>{_render_inline_markup(par, admitted_map, candidate_map)}</p>"
         for par in (content.get("overview_paragraphs") or [])
         if str(par).strip()
-    )
+    ]
+    overview_table_html = _render_table(content.get("overview_table"), admitted_map, candidate_map)
+    if overview_table_html:
+        overview_parts.append(overview_table_html)
+    chapters.append({
+        "id": "ch1",
+        "nav": str(content.get("overview_nav") or "第 1 章 · 本周概览").strip(),
+        "title": str(content.get("overview_title") or "1. 本周研究概览").strip(),
+        "sub": str(
+            content.get("overview_subtitle")
+            or f"{win_start} 至 {short_end} · {admitted_count} 篇入库精读与 {candidate_count} 篇候选的核心进展"
+        ).strip(),
+        "body": "\n".join(overview_parts),
+    })
 
-    top_cards: list[str] = []
-    for rank, pick in enumerate(content.get("top_picks") or [], 1):
-        pid = normalize_paper_id(pick.get("id")) or str(pick.get("id") or "").strip()
-        p = admitted_map.get(pid)
-        if not p:
-            continue
-        tags_html = "".join(f'<span class="tag-chip">{html.escape(t)}</span>' for t in p.get("display_tags", []))
-        headline = _render_inline_markup(str(pick.get("headline") or p.get("sidebar_summary") or ""), admitted_map, candidate_map)
-        why = _render_inline_markup(str(pick.get("why_read") or ""), admitted_map, candidate_map)
-        top_cards.append(
-            f'<article class="top-card" data-paper-id="{html.escape(pid, quote=True)}">'
-            f'<div class="top-card-head"><span class="top-rank">#{rank:02d}</span>'
-            f'<span class="top-score">{p["score"]:.2f}</span>'
-            f'<span class="top-date">{html.escape(p["date"])}</span></div>'
-            f'<h3><a href="{html.escape(p["site_href"], quote=True)}" target="_blank" rel="noopener">{html.escape(p["title"])}</a></h3>'
-            f'<p class="top-headline">{headline}</p>'
-            f'<p class="top-why">{why}</p>'
-            f'<div class="top-card-foot"><div class="tag-row">{tags_html}</div>'
-            f'<div class="btn-row">'
-            f'<a class="btn-primary" href="{html.escape(p["site_href"], quote=True)}" target="_blank" rel="noopener">站内精读 →</a>'
-            f'<a class="btn-ghost" href="{html.escape(p["pdf_url"], quote=True)}" target="_blank" rel="noopener">原文 PDF</a>'
-            f'</div></div></article>'
+    # Chapters 2..N+1: Pure-prose thematic sections (no card grids, pills, or redundant tables)
+    for idx, theme in enumerate(themes, 1):
+        ch_num = idx + 1
+        ch_id = f"ch{ch_num}"
+        raw_title = re.sub(r"^\d+\.\s*", "", str(theme.get("title") or f"专题 {idx}").strip())
+        short_label = _short_theme_label(theme, idx)
+        nav_label = str(theme.get("nav") or f"第 {ch_num} 章 · {short_label}").strip()
+        sub_text = str(theme.get("subtitle") or theme.get("sub") or "").strip()
+        chapters.append({
+            "id": ch_id,
+            "nav": nav_label,
+            "title": f"{ch_num}. {raw_title}",
+            "sub": sub_text,
+            "body": _render_theme_body(theme, admitted_map, candidate_map),
+        })
+
+    # Final Chapter: Top picks + Engineering takeaways (clean lists, no card grids)
+    top_picks = content.get("top_picks") or []
+    takeaways = [str(item).strip() for item in (content.get("takeaways") or []) if str(item).strip()]
+    if top_picks or takeaways:
+        last_num = len(chapters) + 1
+        closing_parts: list[str] = []
+        top_items: list[str] = []
+        for pick in top_picks:
+            if isinstance(pick, str):
+                text = pick.strip()
+                if text:
+                    top_items.append(f"<li>{_render_inline_markup(text, admitted_map, candidate_map)}</li>")
+            elif isinstance(pick, dict):
+                pid = normalize_paper_id(pick.get("id")) or str(pick.get("id") or "").strip()
+                p = admitted_map.get(pid)
+                if not p:
+                    continue
+                label = str(pick.get("label") or p.get("title") or pid).strip()
+                headline = str(pick.get("headline") or p.get("sidebar_summary") or "").strip()
+                why = str(pick.get("why_read") or "").strip()
+                detail = headline
+                if why and why not in headline:
+                    detail = f"{headline} {why}".strip() if headline.endswith(("。", ".", "！", "!", "？", "?")) else f"{headline}；{why}".strip("；")
+                item_markup = f"**[[{label}|{pid}]]**：{detail}" if detail else f"**[[{label}|{pid}]]**"
+                top_items.append(f"<li>{_render_inline_markup(item_markup, admitted_map, candidate_map)}</li>")
+        sub_idx = 1
+        if top_items:
+            closing_parts.append(f'<h3 class="md-h3">{last_num}.{sub_idx} 本周必读 Top {len(top_items)}</h3>')
+            closing_parts.append(f'<ol class="md-list">{"".join(top_items)}</ol>')
+            sub_idx += 1
+        if takeaways:
+            closing_parts.append(f'<h3 class="md-h3">{last_num}.{sub_idx} 工程建议</h3>')
+            ul_items = "".join(f"<li>{_render_inline_markup(item, admitted_map, candidate_map)}</li>" for item in takeaways)
+            closing_parts.append(f'<ul class="md-list">{ul_items}</ul>')
+        chapters.append({
+            "id": f"ch{last_num}",
+            "nav": str(content.get("closing_nav") or f"第 {last_num} 章 · 必读清单与建议").strip(),
+            "title": str(content.get("closing_title") or f"{last_num}. 本周必读 Top {len(top_items) or 10} 与工程建议").strip(),
+            "sub": str(
+                content.get("closing_subtitle")
+                or f"时间有限时优先阅读以下 {len(top_items)} 篇，并汇总可直接落地的实践结论"
+            ).strip(),
+            "body": "\n".join(closing_parts),
+        })
+
+    # Single collapsed appendix table covering 100% of admitted + candidate papers
+    app_rows: list[str] = []
+    theme_labels_ordered: list[str] = []
+    seen_admitted_in_appendix: set[str] = set()
+    seen_candidates_in_appendix: set[str] = set()
+
+    def _append_admitted_row(p: dict[str, Any], tlabel: str) -> None:
+        pid = p["id"]
+        if pid in seen_admitted_in_appendix:
+            return
+        seen_admitted_in_appendix.add(pid)
+        t_en = html.escape(p["title"])
+        sub = html.escape(p.get("title_zh") or p.get("sidebar_summary") or p.get("tldr") or "")
+        href = html.escape(p["site_href"], quote=True)
+        pdf = html.escape(p.get("pdf_url") or p.get("source_url") or "", quote=True)
+        score = f"{p['score']:.2f}" if isinstance(p.get("score"), (int, float)) else str(p.get("score") or "")
+        search_txt = html.escape(
+            f"{pid} {p['title']} {p.get('title_zh', '')} {tlabel} {p.get('tldr', '')} {p.get('sidebar_summary', '')}".lower(),
+            quote=True,
+        )
+        app_rows.append(
+            f'<tr data-kind="admitted" data-theme="{html.escape(tlabel, quote=True)}" '
+            f'data-paper-id="{html.escape(pid, quote=True)}" data-q="{search_txt}">'
+            f'<td><strong>精读</strong> · {score}</td>'
+            f'<td>{html.escape(tlabel)}</td>'
+            f'<td><a class="paper-link" href="{href}" target="_blank" rel="noopener noreferrer" '
+            f'data-paper-id="{html.escape(pid, quote=True)}">{t_en}</a>'
+            f'<div class="row-sub">{sub}</div></td>'
+            f'<td><a href="{href}" target="_blank" rel="noopener noreferrer">精读</a>'
+            + (f' · <a href="{pdf}" target="_blank" rel="noopener noreferrer">PDF</a>' if pdf else "")
+            + "</td></tr>"
         )
 
-    takeaways_html = "".join(
-        f"<li>{_render_inline_markup(str(item), admitted_map, candidate_map)}</li>"
-        for item in (content.get("takeaways") or [])
-        if str(item).strip()
-    )
+    def _append_candidate_row(c: dict[str, Any], tlabel: str) -> None:
+        cid = c["id"]
+        if cid in seen_candidates_in_appendix:
+            return
+        seen_candidates_in_appendix.add(cid)
+        t_en = html.escape(c["title"])
+        summ = html.escape(c.get("summary") or "")
+        href = html.escape(c["url"], quote=True)
+        search_txt = html.escape(f"{cid} {c['title']} {c.get('summary', '')} {tlabel}".lower(), quote=True)
+        app_rows.append(
+            f'<tr data-kind="candidate" data-theme="{html.escape(tlabel, quote=True)}" '
+            f'data-paper-id="{html.escape(cid, quote=True)}" data-q="{search_txt}">'
+            f'<td>候选</td>'
+            f'<td>{html.escape(tlabel)}</td>'
+            f'<td><a class="paper-link" href="{href}" target="_blank" rel="noopener noreferrer" '
+            f'data-paper-id="{html.escape(cid, quote=True)}">{t_en}</a>'
+            f'<div class="row-sub">{summ}</div></td>'
+            f'<td><a href="{href}" target="_blank" rel="noopener noreferrer">原文</a></td></tr>'
+        )
 
-    # Full searchable paper table rows (all admitted + all candidates)
-    all_rows: list[str] = []
-    all_tracks: set[str] = set()
+    for idx, theme in enumerate(themes, 1):
+        tlabel = _short_theme_label(theme, idx)
+        if tlabel not in theme_labels_ordered:
+            theme_labels_ordered.append(tlabel)
+        for raw_pid in theme.get("admitted_ids", []):
+            pid = normalize_paper_id(raw_pid) or str(raw_pid).strip()
+            if pid in admitted_map:
+                _append_admitted_row(admitted_map[pid], tlabel)
+        for raw_cid in theme.get("candidate_ids", []):
+            cid = normalize_paper_id(raw_cid) or str(raw_cid).strip()
+            if cid in candidate_map:
+                _append_candidate_row(candidate_map[cid], tlabel)
+
+    # Guarantee 100% inclusion in appendix even when allow_unassigned=True
     for p in admitted:
-        track = p["display_tags"][0] if p.get("display_tags") else "General / Foundation"
-        all_tracks.add(track)
-        tier_label = "优先精读" if p.get("intake_tier") == "priority_reading" else "入库精读"
-        all_rows.append(
-            f'<tr data-kind="admitted" data-track="{html.escape(track, quote=True)}" data-paper-id="{html.escape(p["id"], quote=True)}">'
-            f'<td><span class="badge is-admitted">{tier_label}</span></td>'
-            f'<td class="mono">{html.escape(p["id"])}</td>'
-            f'<td><a class="row-title" href="{html.escape(p["site_href"], quote=True)}" target="_blank" rel="noopener">{html.escape(p["title"])}</a>'
-            f'<div class="row-sub">{html.escape(p.get("sidebar_summary") or p.get("tldr") or "")}</div></td>'
-            f'<td>{html.escape(track)}</td>'
-            f'<td class="mono">{p["score"]:.2f}</td>'
-            f'<td class="mono">{html.escape(p["date"])}</td>'
-            f'<td class="row-actions"><a href="{html.escape(p["site_href"], quote=True)}" target="_blank" rel="noopener">站内精读</a> · '
-            f'<a href="{html.escape(p["pdf_url"], quote=True)}" target="_blank" rel="noopener">PDF</a></td></tr>'
-        )
+        if p["id"] not in seen_admitted_in_appendix:
+            fallback_label = (p.get("display_tags") or ["其他方向"])[0]
+            if fallback_label not in theme_labels_ordered:
+                theme_labels_ordered.append(fallback_label)
+            _append_admitted_row(p, fallback_label)
     for c in candidates:
-        track = c.get("tag") or "General / Foundation"
-        all_tracks.add(track)
-        all_rows.append(
-            f'<tr data-kind="candidate" data-track="{html.escape(track, quote=True)}" data-paper-id="{html.escape(c["id"], quote=True)}">'
-            f'<td><span class="badge is-candidate">高质量候选</span></td>'
-            f'<td class="mono">{html.escape(c["id"])}</td>'
-            f'<td><a class="row-title" href="{html.escape(c["url"], quote=True)}" target="_blank" rel="noopener">{html.escape(c["title"])}</a>'
-            f'<div class="row-sub">{html.escape(c["summary"])}</div></td>'
-            f'<td>{html.escape(track)}</td>'
-            f'<td class="mono">—</td>'
-            f'<td class="mono">{html.escape(c["date"])}</td>'
-            f'<td class="row-actions"><a href="{html.escape(c["url"], quote=True)}" target="_blank" rel="noopener">原文链接</a></td></tr>'
-        )
+        if c["id"] not in seen_candidates_in_appendix:
+            fallback_label = c.get("tag") or "其他方向"
+            if fallback_label not in theme_labels_ordered:
+                theme_labels_ordered.append(fallback_label)
+            _append_candidate_row(c, fallback_label)
 
-    track_options = "".join(
-        f'<option value="{html.escape(t, quote=True)}">{html.escape(t)}</option>'
-        for t in sorted(all_tracks)
+    theme_options = "".join(
+        f'<option value="{html.escape(tlabel, quote=True)}">{html.escape(tlabel)}</option>'
+        for tlabel in theme_labels_ordered
     )
 
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN">
+    appendix_html = (
+        '<section class="chapter-section" id="appA">\n'
+        '  <div class="chapter-header">\n'
+        '    <div class="chapter-header-text">\n'
+        f'      <h2 class="chapter-title">附录 · 本周全量文献索引（{admitted_count} 篇精读 + {candidate_count} 篇候选）</h2>\n'
+        '      <p class="chapter-sub">默认折叠保持正文清爽；需要查阅某篇具体论文时展开检索即可直达站内精读或原文</p>\n'
+        '    </div>\n'
+        '  </div>\n'
+        '  <details class="deep-dive">\n'
+        '    <summary class="deep-dive-summary">\n'
+        '      <span class="dd-badge">全量索引</span>\n'
+        f'      <span class="dd-title">展开本周全部 {total_count} 篇论文可检索总表（支持关键词、精读/候选与专题筛选）</span>\n'
+        '      <span class="dd-chevron">&#9662;</span>\n'
+        '    </summary>\n'
+        '    <div class="deep-dive-body">\n'
+        '      <div class="explorer-controls">\n'
+        '        <input class="explorer-input" id="paperSearch" type="search" placeholder="搜索论文标题、编号或关键词..." />\n'
+        '        <select class="explorer-select" id="kindFilter">\n'
+        f'          <option value="all">全部（{total_count}）</option>\n'
+        f'          <option value="admitted">仅入库精读（{admitted_count}）</option>\n'
+        f'          <option value="candidate">仅高质量候选（{candidate_count}）</option>\n'
+        '        </select>\n'
+        '        <select class="explorer-select" id="themeFilter">\n'
+        '          <option value="all">全部专题</option>\n'
+        f'          {theme_options}\n'
+        '        </select>\n'
+        f'        <span class="filter-count" id="filterCount">显示 {total_count} / {total_count} 篇</span>\n'
+        '      </div>\n'
+        '      <div class="table-wrap">\n'
+        '        <table class="data-table">\n'
+        '          <thead><tr><th>类型</th><th>专题</th><th>论文与简介</th><th>链接</th></tr></thead>\n'
+        f'          <tbody id="allPapersBody">{"".join(app_rows)}</tbody>\n'
+        '        </table>\n'
+        '      </div>\n'
+        '    </div>\n'
+        '  </details>\n'
+        '</section>'
+    )
+
+    nav_items: list[str] = []
+    chapter_sections: list[str] = []
+    chapter_ids: list[str] = []
+    for ch in chapters:
+        cid = ch["id"]
+        chapter_ids.append(cid)
+        nav_items.append(
+            f'<a class="nav-item" href="#{cid}" data-id="{cid}" onclick="navClick(event, \'{cid}\')">'
+            f'<span class="nav-dot" id="dot-{cid}"></span>'
+            f'<span class="nav-label">{html.escape(ch["nav"])}</span></a>'
+        )
+        sub_html = f'\n      <p class="chapter-sub">{html.escape(ch["sub"])}</p>' if ch["sub"] else ""
+        chapter_sections.append(
+            f'<section class="chapter-section" id="{cid}">\n'
+            '  <div class="chapter-header">\n'
+            '    <div class="chapter-header-text">\n'
+            f'      <h2 class="chapter-title">{html.escape(ch["title"])}</h2>{sub_html}\n'
+            '    </div>\n'
+            f'    <button class="mark-read-btn" data-chapter="{cid}" onclick="toggleChapterRead(\'{cid}\')">○ 标记已读</button>\n'
+            '  </div>\n'
+            '  <div class="chapter-content">\n'
+            f'{ch["body"]}\n'
+            '  </div>\n'
+            '</section>'
+        )
+
+    nav_items.append(
+        '<a class="nav-item" href="#appA" data-id="appA" onclick="navClick(event, \'appA\')">'
+        '<span class="nav-dot" id="dot-appA"></span>'
+        f'<span class="nav-label">附录 · 全量 {total_count} 篇索引</span></a>'
+    )
+
+    sections_joined = "\n".join(chapter_sections) + "\n" + appendix_html
+    storage_key = f"dpr.weekly.read.{win_start.replace('-', '')}"
+    chapter_ids_js = json.dumps(chapter_ids, ensure_ascii=False)
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{html.escape(page_title)} · Daily Paper Reader</title>
-  <script>
-    (function(){{
-      try {{
-        var saved = localStorage.getItem('dpr.theme.v1');
-        var dark = saved === 'dark' || (!saved && matchMedia('(prefers-color-scheme: dark)').matches);
-        if (dark) document.documentElement.classList.add('dark');
-      }} catch(_) {{}}
-    }})();
-  </script>
-  <style>
-    :root {{
-      --bg: #fcfbf8; --surface: #ffffff; --surface-2: #f4f2ec; --border: #e6e2d8;
-      --text: #1c1b18; --muted: #66625a; --accent: #1d4ed8; --accent-soft: #eff6ff;
-      --green: #15803d; --green-soft: #f0fdf4; --amber: #b45309; --amber-soft: #fffbeb;
-      --shadow: 0 2px 12px rgba(0,0,0,.04);
-    }}
-    html.dark {{
-      --bg: #161618; --surface: #1f1f23; --surface-2: #28282d; --border: #34343b;
-      --text: #f2f1ed; --muted: #a1a09a; --accent: #60a5fa; --accent-soft: rgba(96,165,250,.14);
-      --green: #4ade80; --green-soft: rgba(74,222,128,.12); --amber: #fbbf24; --amber-soft: rgba(251,191,36,.12);
-      --shadow: 0 2px 14px rgba(0,0,0,.28);
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0; background: var(--bg); color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
-      line-height: 1.75; font-size: 15.5px;
-    }}
-    a {{ color: var(--accent); text-decoration: none; }}
-    a:hover {{ text-decoration: underline; }}
-    .topbar {{
-      position: sticky; top: 0; z-index: 40; backdrop-filter: blur(12px);
-      background: color-mix(in srgb, var(--bg) 88%, transparent);
-      border-bottom: 1px solid var(--border); padding: 10px 24px;
-      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-    }}
-    .topbar-nav {{ display: flex; gap: 16px; align-items: center; flex-wrap: wrap; font-size: 13.5px; font-weight: 500; }}
-    .topbar-nav a {{ color: var(--muted); }}
-    .topbar-nav a:hover {{ color: var(--text); text-decoration: none; }}
-    .topbar-brand {{ font-weight: 700; color: var(--text) !important; }}
-    .theme-btn {{
-      border: 1px solid var(--border); background: var(--surface); color: var(--text);
-      border-radius: 999px; padding: 5px 12px; font-size: 12.5px; cursor: pointer;
-    }}
-    .layout {{
-      max-width: 1280px; margin: 0 auto; padding: 28px 24px 72px;
-      display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 36px; align-items: start;
-    }}
-    @media (max-width: 960px) {{
-      .layout {{ grid-template-columns: 1fr; }}
-      .toc {{ position: static !important; max-height: none !important; }}
-    }}
-    .toc {{
-      position: sticky; top: 68px; max-height: calc(100vh - 92px); overflow-y: auto;
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
-      box-shadow: var(--shadow);
-    }}
-    .toc-title {{ font-size: 12px; font-weight: 700; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; text-transform: uppercase; }}
-    .toc a {{ display: block; padding: 5px 8px; border-radius: 8px; font-size: 13px; color: var(--muted); line-height: 1.4; }}
-    .toc a:hover {{ background: var(--surface-2); color: var(--text); text-decoration: none; }}
-    .hero {{
-      background: var(--surface); border: 1px solid var(--border); border-radius: 18px;
-      padding: 28px 30px; margin-bottom: 28px; box-shadow: var(--shadow);
-    }}
-    .hero-eyebrow {{ font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 8px; }}
-    .hero h1 {{ margin: 0 0 10px; font-size: 28px; line-height: 1.28; letter-spacing: -.02em; }}
-    .hero-sub {{ margin: 0 0 18px; color: var(--muted); font-size: 15px; }}
-    .stats-bar {{ display: flex; gap: 12px; flex-wrap: wrap; }}
-    .stat-pill {{
-      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
-      padding: 8px 14px; font-size: 13px; color: var(--muted);
-    }}
-    .stat-pill strong {{ color: var(--text); font-size: 15px; margin-right: 4px; }}
-    .survey-section {{
-      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
-      padding: 26px 28px; margin-bottom: 24px; box-shadow: var(--shadow);
-    }}
-    .section-kicker {{ font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); font-weight: 700; margin: 0 0 4px; }}
-    .survey-section h2 {{ margin: 0 0 16px; font-size: 21px; line-height: 1.35; }}
-    .survey-section p {{ margin: 0 0 14px; }}
-    .paper-cite {{
-      display: inline-flex; align-items: baseline; gap: 4px; padding: 0 6px; border-radius: 6px;
-      font-weight: 600; text-decoration: none !important; transition: opacity .15s;
-    }}
-    .paper-cite.is-admitted {{ background: var(--accent-soft); color: var(--accent); }}
-    .paper-cite.is-candidate {{ background: var(--amber-soft); color: var(--amber); }}
-    .paper-cite:hover {{ opacity: .82; }}
-    .cite-score {{ font-size: 11px; opacity: .8; font-weight: 700; }}
-    .top-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }}
-    .top-card {{
-      border: 1px solid var(--border); background: var(--surface-2); border-radius: 12px;
-      padding: 16px; display: flex; flex-direction: column; gap: 8px;
-    }}
-    .top-card-head {{ display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }}
-    .top-rank {{ font-weight: 800; color: var(--accent); }}
-    .top-score {{ background: var(--green-soft); color: var(--green); padding: 1px 7px; border-radius: 999px; font-weight: 700; }}
-    .top-card h3 {{ margin: 0; font-size: 15px; line-height: 1.4; }}
-    .top-card h3 a {{ color: var(--text); }}
-    .top-headline {{ margin: 0 !important; font-size: 13.8px; font-weight: 500; }}
-    .top-why {{ margin: 0 !important; font-size: 13px; color: var(--muted); flex: 1; }}
-    .top-card-foot {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }}
-    .tag-row {{ display: flex; gap: 6px; flex-wrap: wrap; }}
-    .tag-chip {{ font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); }}
-    .btn-row {{ display: flex; gap: 8px; }}
-    .btn-primary, .btn-ghost {{ font-size: 12px; padding: 4px 10px; border-radius: 7px; font-weight: 600; text-decoration: none !important; }}
-    .btn-primary {{ background: var(--accent); color: #fff; }}
-    .btn-ghost {{ background: var(--surface); border: 1px solid var(--border); color: var(--text); }}
-    .table-wrap {{ overflow-x: auto; margin: 16px 0; }}
-    .comp-table, .all-table {{ width: 100%; border-collapse: collapse; font-size: 13.5px; }}
-    .comp-table th, .comp-table td, .all-table th, .all-table td {{
-      border-bottom: 1px solid var(--border); padding: 10px 10px; text-align: left; vertical-align: top;
-    }}
-    .comp-table th, .all-table th {{ background: var(--surface-2); font-size: 12.5px; color: var(--muted); font-weight: 700; }}
-    .theme-admitted {{ margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border); }}
-    .theme-admitted h4 {{ margin: 0 0 10px; font-size: 13.5px; color: var(--muted); }}
-    .pill-grid {{ display: flex; flex-direction: column; gap: 8px; }}
-    .paper-pill {{
-      display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center;
-      padding: 8px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border);
-      color: var(--text); font-size: 13.5px; text-decoration: none !important;
-    }}
-    .paper-pill:hover {{ border-color: var(--accent); }}
-    .pill-score {{ font-weight: 700; color: var(--green); text-align: center; background: var(--green-soft); border-radius: 6px; padding: 2px 0; font-size: 12px; }}
-    .pill-title {{ font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
-    .pill-arrow {{ font-size: 12px; color: var(--accent); font-weight: 600; }}
-    .cand-radar {{ margin-top: 14px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; background: var(--surface-2); }}
-    .cand-radar summary {{ cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--text); }}
-    .cand-radar-head {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0; font-size: 12.5px; color: var(--muted); }}
-    .cand-list {{ list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }}
-    .cand-list li {{ padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); }}
-    .cand-row-top {{ display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: baseline; }}
-    .cand-link {{ font-weight: 600; font-size: 13.5px; }}
-    .cand-meta {{ font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, monospace; }}
-    .cand-summary {{ margin: 4px 0 0 !important; font-size: 13px; color: var(--muted); }}
-    .takeaways-list {{ padding-left: 20px; margin: 0; display: flex; flex-direction: column; gap: 10px; }}
-    .filter-bar {{ display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }}
-    .filter-bar input, .filter-bar select {{
-      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
-      border-radius: 8px; padding: 7px 11px; font-size: 13.5px;
-    }}
-    .filter-bar input {{ flex: 1; min-width: 220px; }}
-    .filter-count {{ font-size: 12.5px; color: var(--muted); }}
-    .badge {{ display: inline-block; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }}
-    .badge.is-admitted {{ background: var(--accent-soft); color: var(--accent); }}
-    .badge.is-candidate {{ background: var(--amber-soft); color: var(--amber); }}
-    .row-title {{ font-weight: 600; color: var(--text); }}
-    .row-sub {{ font-size: 12.5px; color: var(--muted); margin-top: 2px; }}
-    .row-actions {{ white-space: nowrap; font-size: 12.5px; }}
-    .mono {{ font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12.5px; white-space: nowrap; }}
-    code {{ background: var(--surface-2); padding: 1px 5px; border-radius: 5px; font-size: 13px; }}
-  </style>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>{html.escape(page_title)} · Daily Paper Reader</title>
+<script>
+(function(){{
+  try {{
+    var saved = localStorage.getItem('dpr.theme.v1');
+    var dark = saved === 'dark' || (!saved && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  }} catch(_) {{}}
+}})();
+</script>
+<style>
+:root {{
+  --bg-page: #f8f9fc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --bg-hover: #e8eef7;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --accent: #2563eb;
+  --accent-soft: rgba(37,99,235,0.10);
+  --success: #059669;
+  --success-soft: rgba(5,150,105,0.10);
+  --shadow-sm: 0 1px 3px rgba(15,23,42,0.06);
+  --shadow-md: 0 6px 20px rgba(15,23,42,0.08);
+  --sidebar-w: 264px;
+  --topbar-h: 56px;
+}}
+[data-theme="dark"] {{
+  --bg-page: #0b1120;
+  --bg-surface: #111827;
+  --bg-subtle: #1e293b;
+  --bg-hover: #273549;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --border: #1e293b;
+  --border-strong: #334155;
+  --accent: #60a5fa;
+  --accent-soft: rgba(96,165,250,0.14);
+  --success: #34d399;
+  --success-soft: rgba(52,211,153,0.13);
+  --shadow-sm: 0 1px 4px rgba(0,0,0,0.3);
+  --shadow-md: 0 8px 24px rgba(0,0,0,0.45);
+}}
+* {{ box-sizing: border-box; }}
+html {{ scroll-behavior: smooth; font-size: 15.5px; }}
+body {{
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  line-height: 1.8;
+  -webkit-font-smoothing: antialiased;
+}}
+.topbar {{
+  position: fixed; top: 0; left: 0; right: 0; height: var(--topbar-h);
+  background: var(--bg-surface); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 20px; z-index: 100; box-shadow: var(--shadow-sm); gap: 12px;
+}}
+.topbar-left {{ display: flex; align-items: center; gap: 12px; min-width: 0; }}
+.brand {{ font-weight: 800; font-size: 0.98rem; color: var(--text-primary); white-space: nowrap; display: flex; align-items: center; gap: 8px; }}
+.brand-pill {{ font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }}
+.topbar-links {{ display: flex; align-items: center; gap: 14px; font-size: 0.84rem; }}
+.topbar-links a {{ color: var(--text-muted); text-decoration: none; }}
+.topbar-links a:hover {{ color: var(--text-primary); }}
+.topbar-actions {{ display: flex; align-items: center; gap: 8px; }}
+.btn {{
+  border: 1px solid var(--border-strong); background: var(--bg-surface);
+  color: var(--text-primary); border-radius: 8px; padding: 5px 11px;
+  font-size: 0.8rem; font-weight: 600; cursor: pointer; white-space: nowrap;
+}}
+.btn:hover {{ background: var(--bg-hover); border-color: var(--accent); }}
+.menu-toggle {{ display: none; }}
+.sidebar {{
+  position: fixed; top: var(--topbar-h); left: 0; bottom: 0; width: var(--sidebar-w);
+  background: var(--bg-surface); border-right: 1px solid var(--border);
+  overflow-y: auto; padding: 16px 14px 40px; z-index: 90; transition: transform 0.22s ease;
+}}
+.progress-card {{
+  background: var(--bg-subtle); border: 1px solid var(--border);
+  border-radius: 10px; padding: 12px; margin-bottom: 14px;
+}}
+.progress-top {{ display: flex; justify-content: space-between; font-size: 0.78rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 6px; }}
+.progress-bar-bg {{ height: 6px; background: var(--border-strong); border-radius: 99px; overflow: hidden; }}
+.progress-bar-fill {{ height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--success)); border-radius: 99px; transition: width 0.3s ease; }}
+.nav-group-title {{ font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin: 14px 8px 6px; }}
+.nav-item {{
+  display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+  border-radius: 8px; color: var(--text-secondary); text-decoration: none;
+  font-size: 0.85rem; font-weight: 500; transition: all 0.14s; margin-bottom: 2px;
+}}
+.nav-item:hover {{ background: var(--bg-subtle); color: var(--text-primary); }}
+.nav-item.active {{ background: var(--accent-soft); color: var(--accent); font-weight: 700; }}
+.nav-dot {{ width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; border: 2px solid var(--border-strong); }}
+.nav-dot.done {{ background: var(--success); border-color: var(--success); }}
+.main {{
+  margin-left: var(--sidebar-w);
+  padding: calc(var(--topbar-h) + 26px) 38px 90px;
+  max-width: 1020px;
+}}
+.hero {{
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: 14px;
+  padding: 26px 30px; margin-bottom: 24px; box-shadow: var(--shadow-sm);
+}}
+.hero h1 {{ margin: 0 0 10px; font-size: 1.65rem; line-height: 1.32; letter-spacing: -0.02em; }}
+.hero-desc {{ color: var(--text-secondary); margin: 0 0 12px; font-size: 0.95rem; }}
+.hero-meta {{ font-size: 0.84rem; color: var(--text-muted); margin: 0; }}
+.chapter-section {{
+  background: var(--bg-surface); border: 1px solid var(--border);
+  border-radius: 14px; padding: 26px 30px; margin-bottom: 24px;
+  box-shadow: var(--shadow-sm); scroll-margin-top: calc(var(--topbar-h) + 16px);
+}}
+.chapter-header {{
+  display: flex; justify-content: space-between; align-items: flex-start;
+  gap: 14px; padding-bottom: 14px; margin-bottom: 18px;
+  border-bottom: 2px solid var(--border);
+}}
+.chapter-title {{ margin: 0 0 4px; font-size: 1.34rem; color: var(--text-primary); }}
+.chapter-sub {{ margin: 0; font-size: 0.86rem; color: var(--text-muted); }}
+.mark-read-btn {{
+  flex-shrink: 0; border: 1px solid var(--border-strong); background: var(--bg-subtle);
+  color: var(--text-secondary); border-radius: 99px; padding: 5px 13px;
+  font-size: 0.78rem; font-weight: 700; cursor: pointer;
+}}
+.mark-read-btn.done {{ background: var(--success-soft); color: var(--success); border-color: var(--success); }}
+.md-h3 {{ font-size: 1.12rem; margin: 22px 0 10px; color: var(--text-primary); border-left: 4px solid var(--accent); padding-left: 10px; }}
+.md-h3:first-child {{ margin-top: 4px; }}
+p {{ margin: 0 0 13px; color: var(--text-secondary); }}
+strong {{ color: var(--text-primary); }}
+code {{ background: var(--bg-subtle); padding: 1px 5px; border-radius: 5px; font-size: 0.86em; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }}
+a {{ color: var(--accent); text-decoration: none; }}
+a:hover {{ text-decoration: underline; }}
+.paper-link {{
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1.5px dotted var(--accent);
+  border-radius: 2px;
+  padding: 0 1px;
+  transition: color 0.14s, background 0.14s, border-color 0.14s;
+}}
+.paper-link:hover {{
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-bottom: 1.5px solid var(--accent);
+  text-decoration: none;
+}}
+.paper-link::after {{
+  content: "↗";
+  font-size: 0.72em;
+  vertical-align: super;
+  margin-left: 1.5px;
+  color: var(--accent);
+  opacity: 0.65;
+  font-weight: 700;
+}}
+.paper-link:hover::after {{ opacity: 1; }}
+.md-list {{ margin: 8px 0 14px; padding-left: 22px; color: var(--text-secondary); }}
+.md-list li {{ margin-bottom: 8px; }}
+.table-wrap {{ overflow-x: auto; margin: 16px 0 6px; border-radius: 10px; border: 1px solid var(--border); }}
+.data-table {{ width: 100%; border-collapse: collapse; font-size: 0.87rem; }}
+.data-table th {{
+  background: var(--bg-subtle); color: var(--text-primary);
+  text-align: left; padding: 10px 12px; font-weight: 700;
+  border-bottom: 2px solid var(--border-strong); white-space: nowrap;
+}}
+.data-table td {{
+  padding: 9px 12px; border-bottom: 1px solid var(--border);
+  color: var(--text-secondary); vertical-align: top;
+}}
+.data-table tr:last-child td {{ border-bottom: none; }}
+.data-table tbody tr:hover {{ background: var(--bg-subtle); }}
+.row-sub {{ font-size: 0.8rem; color: var(--text-muted); margin-top: 2px; }}
+.deep-dive {{
+  border: 1px solid var(--border-strong); border-left: 4px solid var(--accent);
+  border-radius: 10px; margin: 10px 0 0; background: var(--bg-page); overflow: hidden;
+}}
+.deep-dive-summary {{
+  list-style: none; cursor: pointer; padding: 12px 16px;
+  display: flex; align-items: center; gap: 10px;
+  background: var(--bg-subtle); font-weight: 700; color: var(--text-primary);
+}}
+.deep-dive-summary::-webkit-details-marker {{ display: none; }}
+.dd-badge {{ font-size: 0.7rem; font-weight: 700; padding: 2px 8px; border-radius: 6px; background: var(--accent); color: #fff; flex-shrink: 0; }}
+.dd-title {{ flex: 1; font-size: 0.9rem; }}
+.dd-chevron {{ transition: transform 0.2s; color: var(--text-muted); }}
+.deep-dive:not([open]) .dd-chevron {{ transform: rotate(-90deg); }}
+.deep-dive-body {{ padding: 16px 18px; background: var(--bg-surface); border-top: 1px solid var(--border); }}
+.explorer-controls {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; align-items: center; }}
+.explorer-input, .explorer-select {{
+  padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-strong);
+  background: var(--bg-page); color: var(--text-primary); font-size: 0.85rem;
+}}
+.explorer-input {{ flex: 1; min-width: 200px; }}
+.filter-count {{ font-size: 0.82rem; color: var(--text-muted); }}
+@media (max-width: 960px) {{
+  .menu-toggle {{ display: inline-flex; }}
+  .topbar-links {{ display: none; }}
+  .sidebar {{ transform: translateX(-100%); }}
+  .sidebar.open {{ transform: translateX(0); box-shadow: var(--shadow-md); }}
+  .main {{ margin-left: 0; padding: calc(var(--topbar-h) + 16px) 14px 70px; }}
+  .hero, .chapter-section {{ padding: 18px 16px; }}
+}}
+</style>
 </head>
 <body>
-  <header class="topbar">
-    <nav class="topbar-nav" aria-label="站内导航">
-      <a class="topbar-brand" href="../../#/">Daily Paper Reader</a>
+<header class="topbar">
+  <div class="topbar-left">
+    <button class="btn menu-toggle" onclick="toggleSidebar()">☰ 目录</button>
+    <div class="brand">
+      <span>周度研究综述</span>
+      <span class="brand-pill">{html.escape(window_label)}</span>
+    </div>
+    <nav class="topbar-links" aria-label="站内导航">
       <a href="../../#/">首页</a>
-      <a href="../../#/research/README">研究脉络地图</a>
-      <a href="../../#/candidates/README">高质量候选库</a>
-      <a href="../../#/tutorial/README">文献综述阅读区</a>
+      <a href="../../#/research/README">研究脉络</a>
+      <a href="../../#/candidates/README">候选库</a>
+      <a href="../../#/tutorial/README">综述区</a>
     </nav>
-    <button type="button" class="theme-btn" id="themeToggle">切换深浅色</button>
-  </header>
-
-  <div class="layout">
-    <aside class="toc" aria-label="目录">
-      <p class="toc-title">周度综述目录</p>
-      {''.join(toc_links)}
-    </aside>
-
-    <main>
-      <section class="hero">
-        <p class="hero-eyebrow">WEEKLY RESEARCH SYNTHESIS · {html.escape(win_start)} ~ {html.escape(win_end)}</p>
-        <h1>{html.escape(page_title)}</h1>
-        <p class="hero-sub">{html.escape(subtitle)}</p>
-        <div class="stats-bar">
-          <div class="stat-pill"><strong>{bundle['total_count']}</strong>本周覆盖总计</div>
-          <div class="stat-pill"><strong>{bundle['admitted_count']}</strong>入库精读（均可直达站内笔记）</div>
-          <div class="stat-pill"><strong>{bundle['candidate_count']}</strong>高质量候选（全量归档）</div>
-          <div class="stat-pill"><strong>{len(themes)}</strong>核心研究专题</div>
-        </div>
-      </section>
-
-      <section class="survey-section" id="overview">
-        <p class="section-kicker">GLOBAL LANDSCAPE</p>
-        <h2>一、本周全局研究态势</h2>
-        {overview_html}
-      </section>
-
-      <section class="survey-section" id="top-picks">
-        <p class="section-kicker">ESSENTIAL READING</p>
-        <h2>二、本周必读 Top 10 导览</h2>
-        <div class="top-grid">{''.join(top_cards)}</div>
-      </section>
-
-      {''.join(theme_blocks)}
-
-      <section class="survey-section" id="takeaways">
-        <p class="section-kicker">ENGINEERING INSIGHTS</p>
-        <h2>四、跨篇方法启发与下周观察点</h2>
-        <ol class="takeaways-list">{takeaways_html}</ol>
-      </section>
-
-      <section class="survey-section" id="all-papers">
-        <p class="section-kicker">COMPLETE INDEX · ZERO OMISSION</p>
-        <h2>五、本周全量论文可检索总表</h2>
-        <div class="filter-bar">
-          <input type="search" id="paperSearch" placeholder="按论文标题、arXiv ID、中文概括检索…" />
-          <select id="kindFilter">
-            <option value="all">全部类型（{bundle['total_count']}）</option>
-            <option value="admitted">仅看入库精读（{bundle['admitted_count']}）</option>
-            <option value="candidate">仅看高质量候选（{bundle['candidate_count']}）</option>
-          </select>
-          <select id="trackFilter">
-            <option value="all">全部赛道</option>
-            {track_options}
-          </select>
-          <span class="filter-count" id="filterCount">显示 {bundle['total_count']} 篇</span>
-        </div>
-        <div class="table-wrap">
-          <table class="all-table" id="allPapersTable">
-            <thead>
-              <tr><th>类型</th><th>ID</th><th>论文与核心概括</th><th>赛道</th><th>评分</th><th>日期</th><th>入口</th></tr>
-            </thead>
-            <tbody>{''.join(all_rows)}</tbody>
-          </table>
-        </div>
-      </section>
-    </main>
   </div>
-
-  <script>
-    (function(){{
-      var btn = document.getElementById('themeToggle');
-      if (btn) btn.addEventListener('click', function(){{
-        var dark = document.documentElement.classList.toggle('dark');
-        try {{ localStorage.setItem('dpr.theme.v1', dark ? 'dark' : 'light'); }} catch(_) {{}}
-      }});
-      var search = document.getElementById('paperSearch');
-      var kind = document.getElementById('kindFilter');
-      var track = document.getElementById('trackFilter');
-      var countEl = document.getElementById('filterCount');
-      var rows = Array.prototype.slice.call(document.querySelectorAll('#allPapersTable tbody tr'));
-      function applyFilter(){{
-        var q = (search.value || '').trim().toLowerCase();
-        var k = kind.value;
-        var t = track.value;
-        var visible = 0;
-        rows.forEach(function(tr){{
-          var okKind = k === 'all' || tr.getAttribute('data-kind') === k;
-          var okTrack = t === 'all' || tr.getAttribute('data-track') === t;
-          var okQ = !q || tr.textContent.toLowerCase().indexOf(q) !== -1;
-          var show = okKind && okTrack && okQ;
-          tr.style.display = show ? '' : 'none';
-          if (show) visible += 1;
-        }});
-        countEl.textContent = '显示 ' + visible + ' / ' + rows.length + ' 篇';
-      }}
-      [search, kind, track].forEach(function(el){{ el.addEventListener('input', applyFilter); el.addEventListener('change', applyFilter); }});
-    }})();
-  </script>
+  <div class="topbar-actions">
+    <button class="btn" id="themeBtn" onclick="toggleTheme()">切换深浅色</button>
+  </div>
+</header>
+<aside class="sidebar" id="sidebar">
+  <div class="progress-card">
+    <div class="progress-top">
+      <span>阅读进度</span>
+      <span id="progressText">0 / {len(chapter_ids)} 章</span>
+    </div>
+    <div class="progress-bar-bg"><div class="progress-bar-fill" id="progressFill"></div></div>
+  </div>
+  <div class="nav-group-title">本周章节</div>
+  <nav id="sideNav">
+    {"".join(nav_items)}
+  </nav>
+</aside>
+<main class="main" id="mainContent">
+<section class="hero">
+  <h1>{html.escape(page_title)}</h1>
+  <p class="hero-desc">{html.escape(subtitle)}</p>
+  <p class="hero-meta">覆盖窗口：{html.escape(win_start)} 至 {html.escape(win_end)} · {admitted_count} 篇站内精读 + {candidate_count} 篇高质量候选（完整索引见文末折叠附录）</p>
+</section>
+{sections_joined}
+</main>
+<script>
+const STORAGE_KEY = {json.dumps(storage_key)};
+const CHAPTER_IDS = {chapter_ids_js};
+let readSet = new Set();
+try {{
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+  if (Array.isArray(saved)) readSet = new Set(saved);
+}} catch(_) {{}}
+function syncProgress() {{
+  CHAPTER_IDS.forEach(id => {{
+    const dot = document.getElementById('dot-' + id);
+    const btn = document.querySelector('.mark-read-btn[data-chapter="' + id + '"]');
+    const done = readSet.has(id);
+    if (dot) dot.classList.toggle('done', done);
+    if (btn) {{
+      btn.classList.toggle('done', done);
+      btn.textContent = done ? '✓ 已读' : '○ 标记已读';
+    }}
+  }});
+  const pct = CHAPTER_IDS.length ? Math.round((readSet.size / CHAPTER_IDS.length) * 100) : 0;
+  const fill = document.getElementById('progressFill');
+  const text = document.getElementById('progressText');
+  if (fill) fill.style.width = pct + '%';
+  if (text) text.textContent = readSet.size + ' / ' + CHAPTER_IDS.length + ' 章';
+}}
+function toggleChapterRead(id) {{
+  if (readSet.has(id)) readSet.delete(id); else readSet.add(id);
+  try {{ localStorage.setItem(STORAGE_KEY, JSON.stringify([...readSet])); }} catch(_) {{}}
+  syncProgress();
+}}
+function toggleSidebar() {{
+  document.getElementById('sidebar').classList.toggle('open');
+}}
+function navClick(e, id) {{
+  e.preventDefault();
+  const el = document.getElementById(id);
+  if (el) el.scrollIntoView({{ behavior: 'smooth' }});
+  document.getElementById('sidebar').classList.remove('open');
+}}
+function toggleTheme() {{
+  const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  const next = cur === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  try {{ localStorage.setItem('dpr.theme.v1', next); }} catch(_) {{}}
+}}
+(function() {{
+  const links = Array.from(document.querySelectorAll('#sideNav .nav-item'));
+  const secs = links.map(a => document.getElementById(a.dataset.id)).filter(Boolean);
+  function onScroll() {{
+    const y = window.scrollY + 110;
+    let cur = secs[0];
+    for (let i = 0; i < secs.length; i++) {{
+      if (secs[i].offsetTop <= y) cur = secs[i];
+    }}
+    links.forEach(a => a.classList.toggle('active', cur && a.dataset.id === cur.id));
+  }}
+  window.addEventListener('scroll', onScroll, {{ passive: true }});
+  onScroll();
+}})();
+(function() {{
+  const search = document.getElementById('paperSearch');
+  const kind = document.getElementById('kindFilter');
+  const theme = document.getElementById('themeFilter');
+  const count = document.getElementById('filterCount');
+  const rows = Array.from(document.querySelectorAll('#allPapersBody tr'));
+  function apply() {{
+    const q = (search.value || '').trim().toLowerCase();
+    const k = kind.value;
+    const t = theme.value;
+    let shown = 0;
+    rows.forEach(tr => {{
+      const ok = (k === 'all' || tr.dataset.kind === k)
+        && (t === 'all' || tr.dataset.theme === t)
+        && (!q || (tr.dataset.q || '').includes(q));
+      tr.style.display = ok ? '' : 'none';
+      if (ok) shown++;
+    }});
+    count.textContent = '显示 ' + shown + ' / ' + rows.length + ' 篇';
+  }}
+  if (search) search.addEventListener('input', apply);
+  if (kind) kind.addEventListener('change', apply);
+  if (theme) theme.addEventListener('change', apply);
+}})();
+syncProgress();
+</script>
 </body>
 </html>
 """
+    return "\n".join(line.rstrip() for line in html_doc.splitlines()) + "\n"
 
 
 def verify_survey_html(html_text: str, bundle: dict[str, Any], *, docs_dir: Path = DOCS_DIR) -> dict[str, Any]:
     missing_admitted = [
         p["id"] for p in bundle.get("admitted", [])
-        if f'data-paper-id="{p["id"]}"' not in html_text
+        if f'data-paper-id="{p["id"]}"' not in html_text and f'href="{p["site_href"]}"' not in html_text
+    ]
+    missing_site_links = [
+        p["id"] for p in bundle.get("admitted", [])
+        if f'href="{p["site_href"]}"' not in html_text
     ]
     missing_candidates = [
         c["id"] for c in bundle.get("candidates", [])
-        if f'data-paper-id="{c["id"]}"' not in html_text
+        if f'data-paper-id="{c["id"]}"' not in html_text and (not c.get("url") or f'href="{c["url"]}"' not in html_text)
     ]
     routes = sorted(set(SITE_ROUTE_RE.findall(html_text)))
     broken_routes = [r for r in routes if not (docs_dir / f"{r}.md").is_file()]
-    raw_bold_matches = MD_BOLD_RE.findall(re.sub(r"<script.*?</script>|<style.*?</style>", "", html_text, flags=re.S))
+    clean_html = re.sub(r"<script.*?</script>|<style.*?</style>", "", html_text, flags=re.S)
+    raw_bold_matches = MD_BOLD_RE.findall(clean_html)
+    unrendered_cites = INLINE_CITE_RE.findall(clean_html)
+
+    main_only = html_text.split('<section class="chapter-section" id="appA">')[0]
+    main_only = re.sub(r"<style.*?</style>|<script.*?</script>|<header.*?</header>|<aside.*?</aside>", "", main_only, flags=re.S)
+    main_chars = len(re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", main_only)))
 
     return {
-        "ok": not (missing_admitted or missing_candidates or broken_routes or raw_bold_matches),
+        "ok": not (
+            missing_admitted
+            or missing_site_links
+            or missing_candidates
+            or broken_routes
+            or raw_bold_matches
+            or unrendered_cites
+        ),
         "admitted_total": len(bundle.get("admitted", [])),
         "candidates_total": len(bundle.get("candidates", [])),
         "site_links_checked": len(routes),
+        "main_prose_chars": main_chars,
+        "est_read_minutes": round(main_chars / 430.0, 1),
         "missing_admitted": missing_admitted,
+        "missing_site_links": missing_site_links,
         "missing_candidates": missing_candidates,
         "broken_routes": broken_routes,
         "raw_markdown_bold_count": len(raw_bold_matches),
+        "unrendered_cite_count": len(unrendered_cites),
     }
 
 
@@ -957,7 +1215,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(
             f"[WEEKLY_BUILD_OK] {out_html} | admitted={report['admitted_total']} "
-            f"candidates={report['candidates_total']} site_links_verified={report['site_links_checked']}"
+            f"candidates={report['candidates_total']} site_links_verified={report['site_links_checked']} "
+            f"prose_chars={report['main_prose_chars']} (~{report['est_read_minutes']} min)"
         )
         return 0
 

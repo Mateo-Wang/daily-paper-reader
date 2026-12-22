@@ -94,21 +94,29 @@ class WeeklySurveyTests(unittest.TestCase):
             self.assertEqual(bundle["admitted"][0]["sections"]["motivation"], "动机正文。")
 
             content = {
-                "title": "测试周度全景综述",
+                "title": "测试周度研究综述",
                 "overview_paragraphs": [
                     "本周重点关注 **世界动作模型**，代表作 [[WAMology|2612.29375]] 与候选 [[Flow-GRO|2612.30686]]。"
                 ],
+                "overview_table": {
+                    "headers": ["研究方向", "主要问题", "本周代表方案", "重点论文"],
+                    "rows": [["世界动作模型", "视频生成器开销大", "高空间 token + 潜特征", "[[WAMology|2612.29375]]"]],
+                },
                 "top_picks": [
                     {"id": "2612.29375", "headline": "系统拆解六大轴", "why_read": "强烈推荐精读。"}
                 ],
                 "themes": [{
                     "id": "wam",
-                    "title": "世界动作模型",
+                    "title": "世界动作模型：设计规律与加速",
+                    "subtitle": "控制变量实验澄清关键设计因素",
                     "admitted_ids": ["2612.29375"],
                     "candidate_ids": ["2612.30686"],
-                    "prose_paragraphs": ["[[WAMology|2612.29375]] 给出了系统控制变量实验。"],
+                    "subsections": [{
+                        "heading": "2.1 设计轴控制变量",
+                        "paragraphs": ["[[WAMology|2612.29375]] 给出了系统控制变量实验。"],
+                    }],
                     "comparison_table": {
-                        "headers": ["方法", "亮点"],
+                        "headers": ["不应渲染的冗余表", "亮点"],
                         "rows": [["[[WAMology|2612.29375]]", "省 15 倍算力"]],
                     },
                 }],
@@ -119,9 +127,21 @@ class WeeklySurveyTests(unittest.TestCase):
             report = weekly_survey.verify_survey_html(html_text, bundle, docs_dir=docs)
             self.assertTrue(report["ok"], report)
             self.assertEqual(report["site_links_checked"], 1)
+            self.assertGreater(report["main_prose_chars"], 0)
             self.assertIn('href="../../#/202612/22/2612.29375-wamology"', html_text)
+            self.assertIn('class="paper-link"', html_text)
+            self.assertIn('border-bottom: 1.5px dotted var(--accent);', html_text)
+            self.assertIn('content: "↗";', html_text)
+            self.assertIn('class="sidebar"', html_text)
+            self.assertIn('class="progress-card"', html_text)
+            self.assertIn('class="chapter-section"', html_text)
+            self.assertIn('<details class="deep-dive">', html_text)
+            self.assertIn('<h3 class="md-h3">2.1 设计轴控制变量</h3>', html_text)
             self.assertIn("<strong>世界动作模型</strong>", html_text)
             self.assertNotIn("**世界动作模型**", html_text)
+            self.assertNotIn("不应渲染的冗余表", html_text)
+            for removed_cls in ("top-grid", "top-card", "paper-pill", "cand-radar", "stat-pill", "paper-cite"):
+                self.assertNotIn(removed_cls, html_text)
 
             # Register into index.json and verify idempotent upsert + auto_window continuation
             weekly_survey.register_survey_in_index(
@@ -156,6 +176,29 @@ class WeeklySurveyTests(unittest.TestCase):
             }
             with self.assertRaises(ValueError):
                 weekly_survey.render_weekly_html(bundle, bad_content)
+
+    def test_unknown_citation_raises_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            docs, cand_path = self._build_fixture(tmp)
+            bundle = weekly_survey.collect_weekly_bundle(
+                docs_dir=docs,
+                candidates_index_path=cand_path,
+                start_day="2026-12-16",
+                end_day="2026-12-22",
+            )
+            bad_cite_content = {
+                "overview_paragraphs": ["引用不存在论文 [[Ghost|9999.99999]]。"],
+                "themes": [{
+                    "id": "t1",
+                    "title": "T1",
+                    "admitted_ids": ["2612.29375"],
+                    "candidate_ids": ["2612.30686"],
+                    "prose_paragraphs": ["ok"],
+                }],
+            }
+            with self.assertRaises(ValueError):
+                weekly_survey.render_weekly_html(bundle, bad_cite_content)
 
 
 if __name__ == "__main__":
