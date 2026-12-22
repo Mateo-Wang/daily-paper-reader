@@ -4,7 +4,7 @@
 1. 按时间窗分页而非固定条数截断：对 DEFAULT_CATEGORIES 中的分类按 submittedDate
    持续翻页，直到该分类最旧条目早于 `now - lookback_days`（默认 7 天），杜绝热门分类被 120 篇截断。
 2. 三通道互补召回：
-   - 通道 A：核心分类时间窗全量分页扫库；
+   - 通道 A：核心分类时间窗分页，并按 cs.RO / cs.CV 公告补齐延迟公开的论文；
    - 通道 B：跨全部分类的核心主题词定向 arXiv API 查询（默认 14 天，覆盖小众/跨学科分类）；
    - 通道 C：近 5 天 Hugging Face Daily Papers + 可选外部 ID/Awesome 清单反查补齐 arXiv 元数据。
 3. 可靠网络传输与重试：优先使用 curl（或带重试的 requests），遇到 IncompleteRead / 超时自动退避重试；
@@ -140,10 +140,22 @@ def load_seen_ids(state_path: Path = STATE_PATH, docs_dir: Path = DOCS_DIR) -> s
     return seen
 
 
+_last_api_request = 0.0
+
+
+class ArxivRateLimited(RuntimeError):
+    """Leave unfinished API work for the next scheduled run."""
+
+
 def http_get_text(url: str, *, retries: int = 3, timeout: int = 45, backoff: float = 2.0) -> str:
     """使用 curl 拉取响应并自动指数退避重试，避免 urllib 在大响应上触发 IncompleteRead。"""
+    global _last_api_request
     last_err = ""
     for attempt in range(1, retries + 1):
+        # Space API calls across query boundaries and retries, not just within pages.
+        if url.startswith("https://export.arxiv.org/api/"):
+            time.sleep(max(0, _last_api_request + 3.1 - time.monotonic()))
+            _last_api_request = time.monotonic()
         proc = subprocess.run(
             [
                 "curl",
@@ -163,6 +175,8 @@ def http_get_text(url: str, *, retries: int = 3, timeout: int = 45, backoff: flo
         if proc.returncode == 0 and stdout.strip():
             return stdout
         last_err = stderr.strip() or f"exit={proc.returncode}"
+        if url.startswith("https://export.arxiv.org/api/") and re.search(r"\b429\b", stderr):
+            raise ArxivRateLimited("arXiv HTTP 429")
         if attempt < retries:
             time.sleep(backoff * attempt)
     raise RuntimeError(f"GET failed after {retries} attempts ({url}): {last_err}")
@@ -315,9 +329,9 @@ def fetch_arxiv_by_ids(
     sleep_sec: float = 1.0,
     fetcher: Callable[[str], str] = http_get_text,
 ) -> tuple[list[dict], list[str]]:
-    normalized = {strip_version(x) for x in ids}
-    clean_ids = sorted(pid for pid in normalized if re.fullmatch(r"\d{4}\.\d{4,5}", pid))
-    invalid = sorted(normalized.difference(clean_ids))
+    normalized = dict.fromkeys(map(strip_version, ids))
+    clean_ids = [pid for pid in normalized if re.fullmatch(r"\d{4}\.\d{4,5}", pid)]
+    invalid = sorted(normalized.keys() - set(clean_ids))
     results = {}
     errors = [f"Invalid IDs: {', '.join(invalid)}"] if invalid else []
     # A successful HTTP response can still omit individual ids. Retry only those ids
@@ -336,6 +350,10 @@ def fetch_arxiv_by_ids(
                 for paper in parse_arxiv_feed(fetcher(url)):
                     if paper["id"] in chunk:
                         results[paper["id"]] = paper
+            except ArxivRateLimited as exc:
+                remaining = [pid for pid in pending if pid not in results]
+                errors.append(f"Unresolved IDs: {', '.join(remaining)}. {exc}")
+                return list(results.values()), errors
             except Exception as exc:
                 last_error = str(exc)
         pending = [pid for pid in pending if pid not in results]
@@ -517,6 +535,61 @@ def fetch_lab_rss_window(
     return posts, {"sources_ok": sources_ok, "post_count": len(posts), "arxiv_ids": extracted_ids, "errors": errors}
 
 
+def announcement_ids(html: str, day: datetime, days: int) -> dict[str, str]:
+    """Map IDs to announcement dates. Preserve the original submission dates for scoring."""
+    from bs4 import BeautifulSoup
+
+    listing = BeautifulSoup(html, "html.parser")
+    total = re.search(r"Total of ([\d,]+) entries", listing.get_text(" ", strip=True))
+    links = listing.select('dl#articles dt a[href^="/abs/"]')
+    if not total or not links or len(links) != int(total[1].replace(",", "")):
+        raise ValueError(f"incomplete pastweek listing ({len(links)} entries)")
+    result = {}
+    for heading in listing.select("dl#articles h3"):
+        date_text, _, counts = heading.get_text(strip=True).partition(" (")
+        announced = email.utils.parsedate_to_datetime(date_text + " 00:00:00 +0000").date()
+        rows = heading.find_next_siblings(["dt", "h3"])
+        ids = []
+        for row in rows:
+            if row.name == "h3":
+                break
+            ids.append(strip_version(row.select_one('a[href^="/abs/"]')["href"].split("/abs/")[1]))
+        if not counts.startswith(f"showing {len(ids)} of {len(ids)} "):
+            raise ValueError(f"incomplete announcement for {date_text}")
+        if 0 <= (day.date() - announced).days < days:
+            result.update(dict.fromkeys(ids, announced.isoformat()))
+    if not result:
+        raise ValueError("no announcements in requested window")
+    return result
+
+
+def previous_gaps(out_dir: Path, day: datetime, audit_dir: Path) -> dict:
+    """Read the last run's outstanding arXiv work, including a partial same-day retry."""
+    for offset in range(8):
+        token = (day - timedelta(days=offset)).strftime("%Y%m%d")
+        folder = out_dir if not offset else out_dir.parent / (
+            token if out_dir.name.isdigit() else f"run_{token}")
+        for path in (folder / "fetch_manifest.json", audit_dir / f"audit_{token}.json"):
+            if not path.is_file():
+                continue
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record.get("day") != token:
+                continue
+            if "pending_recheck" in record:
+                return record["pending_recheck"]
+            # Older audit files only kept text errors when the local run was removed.
+            windows, ids = {}, []
+            for gap in record.get("coverage_gaps", []):
+                match = re.match(r"(category|targeted query|updated query) ([\w.]+) ", gap)
+                if match:
+                    kind = {"category": "cat", "targeted query": "targeted", "updated query": "updated"}[match[1]]
+                    windows[f"{kind}:{match[2]}"] = token
+                if "Unresolved IDs:" in gap:
+                    ids.extend(re.findall(r"\b\d{4}\.\d{4,5}\b", gap.split("Unresolved IDs:")[1].split(". ")[0]))
+            return {"windows": windows, "ids": ids}
+    return {}
+
+
 def run_fetch(
     *,
     day_str: str,
@@ -579,64 +652,61 @@ def run_fetch(
             if channel_tag not in ch:
                 ch.append(channel_tag)
 
-    # Channel A: Exhaustive category window sweep
-    for cat in categories:
-        items, st = fetch_arxiv_window(
-            f"cat:{cat}",
-            cat_cutoff,
-            page_size=page_size,
-            max_items=max_items_per_cat,
-            sleep_sec=sleep_sec,
-            fetcher=fetcher,
-        )
-        channel_stats["categories"][cat] = st
-        for p in items:
-            merge_paper(p, f"cat:{cat}")
-        if st["errors"]:
-            coverage_gaps.append(f"category {cat} fetch errors: {st['errors']}")
-        if not st["reached_cutoff"]:
-            coverage_gaps.append(
-                f"category {cat} did not reach cutoff {cat_cutoff.date()} "
-                f"(earliest={st['earliest_seen']}, pages={st['pages']})"
-            )
+    rate_limited = False
 
-    # Channel B: Cross-category targeted domain queries
-    for name, q in DEFAULT_TARGETED_QUERIES.items():
-        items, st = fetch_arxiv_window(
-            q,
-            targeted_cutoff,
-            page_size=min(page_size, 150),
-            max_items=max_items_per_cat,
-            sleep_sec=sleep_sec,
-            fetcher=fetcher,
-        )
-        channel_stats["targeted"][name] = st
-        for p in items:
-            merge_paper(p, f"targeted:{name}")
-        if st["errors"]:
-            coverage_gaps.append(f"targeted query {name} errors: {st['errors']}")
-        elif not st["reached_cutoff"]:
-            coverage_gaps.append(f"targeted query {name} truncated before {targeted_cutoff.date()}")
+    def api_fetch(url):
+        nonlocal rate_limited
+        if rate_limited:
+            raise ArxivRateLimited("deferred after arXiv HTTP 429")
+        try:
+            return fetcher(url)
+        except ArxivRateLimited:
+            rate_limited = True
+            raise
 
-    # Channel B2: Recent major v2/v3 revisions (lastUpdatedDate) for core driving/WAM/VLA topics
-    if updated_lookback_days > 0:
-        for name, q in DEFAULT_UPDATED_QUERIES.items():
-            items, st = fetch_arxiv_window(
-                q,
-                updated_cutoff,
-                sort_by="lastUpdatedDate",
-                page_size=min(page_size, 150),
-                max_items=max_items_per_cat,
-                sleep_sec=sleep_sec,
-                fetcher=fetcher,
-            )
-            channel_stats["updated"][name] = st
-            for p in items:
-                merge_paper(p, f"updated:{name}")
-            if st["errors"]:
-                coverage_gaps.append(f"updated query {name} errors: {st['errors']}")
-            elif not st["reached_cutoff"]:
-                coverage_gaps.append(f"updated query {name} truncated before {updated_cutoff.date()}")
+    pending = previous_gaps(out_dir, day_dt, state_path.parent)
+    windows = pending.get("windows", {})
+    failed = {}
+    # Replay failed channels first and extend only their cutoff to the original run.
+    queries = {
+        **{f"cat:{cat}": (f"cat:{cat}", cat_cutoff) for cat in categories},
+        **{f"targeted:{name}": (q, targeted_cutoff) for name, q in DEFAULT_TARGETED_QUERIES.items()},
+        **{f"updated:{name}": (q, updated_cutoff) for name, q in DEFAULT_UPDATED_QUERIES.items()
+           if updated_lookback_days > 0},
+    }
+    for tag in sorted(queries, key=lambda key: key not in windows):
+        kind, name = tag.split(":")
+        query, cutoff = queries[tag]
+        since = windows.get(tag, day_str)
+        cutoff -= day_dt.date() - datetime.strptime(since, "%Y%m%d").date()
+        items, st = fetch_arxiv_window(
+            query, cutoff, sort_by="lastUpdatedDate" if kind == "updated" else "submittedDate",
+            page_size=page_size if kind == "cat" else min(page_size, 150),
+            max_items=max_items_per_cat, sleep_sec=sleep_sec, fetcher=api_fetch,
+        )
+        st["cutoff_utc"] = cutoff.isoformat()
+        channel_stats["categories" if kind == "cat" else kind][name] = st
+        for p in items:
+            merge_paper(p, tag)
+        if st["errors"] or not st["reached_cutoff"]:
+            failed[tag] = since
+            label = "category" if kind == "cat" else f"{kind} query"
+            coverage_gaps.append(f"{label} {name} incomplete before {cutoff.date()}: {st['errors']}")
+
+    # Cross-listed and delayed papers can be months older than their public announcement.
+    announcements = dict(pending.get("announcements", {}))
+    channel_stats["announcements"] = {}
+    for cat in ("cs.RO", "cs.CV"):
+        if cat not in categories:
+            continue
+        try:
+            announced = announcement_ids(fetcher(f"https://arxiv.org/list/{cat}/pastweek?show=2000"),
+                                          day_dt, lookback_days)
+            channel_stats["announcements"][cat] = {
+                "listed": len(announced), "missing": len(announced.keys() - seen - by_id.keys())}
+            announcements.update({bid: date for bid, date in announced.items() if bid not in by_id and bid not in seen})
+        except Exception as exc:
+            coverage_gaps.append(f"announcement {cat} incomplete: {exc}")
 
     # Channel C: Multi-day HF Daily + Trending
     hf_papers, hf_st = fetch_hf_daily_window(day_dt, hf_days=hf_days, fetcher=fetcher)
@@ -673,13 +743,16 @@ def run_fetch(
     awesome_ids_flat = sorted({pid for ids in awesome_by_source.values() for pid in ids})
     lab_arxiv_ids = sorted({pid for post in lab_posts for pid in post.get("arxiv_ids", [])})
     signals = {
+        "announcement": list(announcements), "retry": pending.get("ids", []),
         "x_social": x_ids, "awesome_feed": awesome_ids_flat, "lab_rss": lab_arxiv_ids,
         "hf_daily": [p["id"] for p in hf_papers], "manual": extra_ids,
     }
     external = set().union(*signals.values())
-    missing_external_ids = sorted(external - seen - by_id.keys())
+    missing = external - seen - by_id.keys()
+    priority = missing.intersection(signals["retry"]) | (missing & announcements.keys())
+    missing_external_ids = sorted(priority) + sorted(missing - priority)
     if missing_external_ids:
-        resolved, res_errs = fetch_arxiv_by_ids(missing_external_ids, sleep_sec=sleep_sec, fetcher=fetcher)
+        resolved, res_errs = fetch_arxiv_by_ids(missing_external_ids, sleep_sec=sleep_sec, fetcher=api_fetch)
         channel_stats["backfill_ids"] = {
             "requested": len(set(missing_external_ids)),
             "resolved": len(resolved),
@@ -697,6 +770,9 @@ def run_fetch(
         for bid in set(ids) & by_id.keys():
             merge_paper(by_id[bid], channel)
 
+    for bid in announcements.keys() & by_id.keys():
+        by_id[bid]["announced"] = announcements[bid]
+
     candidates = sorted(by_id.values(), key=lambda x: (x.get("published") or "", x["id"]), reverse=True)
     (out_dir / "arxiv_unseen.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=2), encoding="utf-8")
     (out_dir / "hf_daily.json").write_text(json.dumps(hf_papers, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -712,6 +788,7 @@ def run_fetch(
     elif x_ids_path is not None and x_ids_path.exists() and x_ids_path.resolve() != x_out_path.resolve():
         x_out_path.write_text(x_ids_path.read_text(encoding="utf-8"), encoding="utf-8")
 
+    unresolved = channel_stats["backfill_ids"].get("unresolved", [])
     manifest = {
         "day": day_str,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -728,6 +805,10 @@ def run_fetch(
         "earliest_candidate_published": min((c["published"] for c in candidates if c.get("published")), default=None),
         "latest_candidate_published": max((c["published"] for c in candidates if c.get("published")), default=None),
         "channels": channel_stats,
+        "pending_recheck": {
+            "windows": failed, "ids": unresolved,
+            "announcements": {bid: announcements[bid] for bid in unresolved if bid in announcements},
+        },
         "revision_leads": len(revisions),
         "source_warnings": [err for source in ("awesome_feeds", "lab_rss", "hf_daily")
                             for err in channel_stats[source].get("errors", [])],

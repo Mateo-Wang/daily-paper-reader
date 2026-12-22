@@ -35,6 +35,12 @@ def _make_feed(entries: list[tuple[str, str, str, list[str]]]) -> str:
     )
 
 
+def _listing(date, *ids):
+    rows = "".join(f'<dt><a href="/abs/{pid}">arXiv:{pid}</a></dt><dd>Title</dd>' for pid in ids)
+    return (f'<div>Total of {len(ids)} entries</div><dl id="articles">'
+            f'<h3>{date} (showing {len(ids)} of {len(ids)} entries )</h3>{rows}</dl>')
+
+
 def test_fetch_arxiv_window_paginates_until_cutoff():
     calls: list[str] = []
 
@@ -72,6 +78,8 @@ def test_run_fetch_dedups_merges_hf_and_flags_gaps(tmp_path: Path):
     docs_dir.mkdir()
 
     def fake_fetcher(url: str) -> str:
+        if "/pastweek" in url:
+            return _listing("Thu, 10 Dec 2026", "2612.14000")
         if "huggingface.co" in url:
             return json.dumps([{"paper": {"id": "2612.11222", "title": "Seoul Drive Model", "upvotes": 42}}])
         if "id_list=" in url:
@@ -146,6 +154,8 @@ def test_run_fetch_merges_and_tags_x_ids(tmp_path: Path):
     x_ids_path.write_text(json.dumps(["2612.88888v1"]), encoding="utf-8")
 
     def fake_fetcher(url: str) -> str:
+        if "/pastweek" in url:
+            return _listing("Thu, 10 Dec 2026", "2612.14000")
         if "huggingface.co" in url:
             return "[]"
         if "id_list=" in url:
@@ -197,6 +207,8 @@ def test_community_awesome_and_lab_rss_feeds_backfill_recent_papers(tmp_path: Pa
 </channel></rss>"""
 
     def fake_fetcher(url: str) -> str:
+        if "/pastweek" in url:
+            return _listing("Thu, 10 Dec 2026", "2612.14000")
         if "huggingface.co" in url:
             if "sort=trending" in url:
                 return json.dumps([{"paper": {"id": "2612.77002", "title": "Trending Paper", "upvotes": 99}}])
@@ -273,6 +285,8 @@ def test_versions_are_audited_without_duplicate_admission(tmp_path):
     state = tmp_path / "state.json"
     state.write_text('{"seen": ["2612.10001v1"]}')
     def fetch(url):
+        if "/pastweek" in url:
+            return _listing("Wed, 02 Dec 2026", "2612.10001")
         if "huggingface.co" in url:
             return "[]"
         return _make_feed([("2612.10001", "A revision", "2026-12-01T00:00:00Z", [])]).replace(
@@ -284,3 +298,104 @@ def test_versions_are_audited_without_duplicate_admission(tmp_path):
     assert manifest["complete"] and manifest["unseen_candidates"] == 0
     assert manifest["revision_leads"] == 1
     assert json.loads((tmp_path / "revisions.json").read_text())[0]["versioned_id"] == "2612.10001v2"
+
+
+def test_delayed_announcements_are_deduplicated_and_retried(tmp_path):
+    calls = []
+
+    def fetch(url):
+        if "/pastweek" in url:
+            return _listing("Fri, 18 Dec 2026", "2612.11111", "2612.22222", "2612.33333")
+        if "huggingface.co" in url:
+            return "[]"
+        if "id_list" in url:
+            calls.append(url)
+            if len(calls) == 1:
+                raise daily_fetch.ArxivRateLimited("429")
+            return _make_feed([("2612.33333", "JEPA planning", "2026-10-28T01:00:00Z", ["cs.RO"])])
+        return _make_feed([("2612.22222", "Robot", "2026-12-17T00:00:00Z", ["cs.RO"])])
+
+    def run(day):
+        folder = tmp_path / f"run_{day}"
+        return daily_fetch.run_fetch(day_str=day, out_dir=folder, state_path=tmp_path / "state.json",
+                                     docs_dir=tmp_path, categories=("cs.RO", "cs.CV"),
+                                     fetcher=fetch, sleep_sec=0, enable_community_feeds=False)
+
+    (tmp_path / "state.json").write_text('{"seen":["2612.11111v1"]}')
+    first = run("20261220")
+    assert not first["complete"] and first["pending_recheck"]["ids"] == ["2612.33333"]
+    assert first["channels"]["backfill_ids"]["requested"] == 1 and len(calls) == 1
+    second = run("20261221")
+    assert second["complete"] and not second["pending_recheck"]["ids"]
+    rows = json.loads((tmp_path / "run_20261221/arxiv_unseen.json").read_text())
+    assert len(rows) == 2
+    delayed = next(row for row in rows if row["id"] == "2612.33333")
+    assert delayed["published"].startswith("2026-10-28") and delayed["announced"] == "2026-12-18"
+    assert {"announcement", "retry"} <= set(delayed["fetch_channels"])
+
+
+def test_retry_failed_query_keeps_original_cutoff_and_clears_on_success(tmp_path):
+    def run(day, blocked):
+        def fetch(url):
+            if "huggingface.co" in url:
+                return "[]"
+            if "sortBy=lastUpdatedDate" in url and blocked:
+                raise daily_fetch.ArxivRateLimited("HTTP 429")
+            return _make_feed([])
+
+        return daily_fetch.run_fetch(day_str=day, out_dir=tmp_path / f"run_{day}",
+                                     state_path=tmp_path / "state.json", docs_dir=tmp_path,
+                                     categories=(), enable_community_feeds=False, fetcher=fetch, sleep_sec=0)
+
+    first = run("20261220", True)
+    assert set(first["pending_recheck"]["windows"]) == {"updated:driving_updated", "updated:wam_vla_updated"}
+    second = run("20261221", True)
+    # The retry was rate-limited again, so subsequent channels were deferred one day.
+    assert second["pending_recheck"]["windows"]["updated:driving_updated"] == "20261220"
+    assert second["pending_recheck"]["windows"]["targeted:driving_core"] == "20261221"
+    recovered = run("20261222", False)
+    assert recovered["channels"]["updated"]["driving_updated"]["cutoff_utc"].startswith("2026-12-17")
+    assert recovered["channels"]["targeted"]["driving_core"]["cutoff_utc"].startswith("2026-12-07")
+    assert recovered["complete"] and not recovered["pending_recheck"]["windows"]
+
+
+def test_audit_without_local_manifest_restores_unresolved_ids(tmp_path):
+    (tmp_path / "audit_20261221.json").write_text(json.dumps({
+        "day": "20261221", "coverage_gaps": ["targeted query driving_core errors: 429",
+            "external id_list backfill errors: ['Unresolved IDs: 2612.12345. 429']"]}))
+    result = daily_fetch.previous_gaps(tmp_path / "run_20261222", datetime(2026, 12, 22), tmp_path)
+    assert result == {"windows": {"targeted:driving_core": "20261221"}, "ids": ["2612.12345"]}
+
+
+def test_api_rate_limit_defers_remaining_requests_but_keeps_public_feeds(tmp_path, monkeypatch):
+    api_calls = []
+
+    def curl(command, **kwargs):
+        url = command[-1]
+        if "huggingface.co" in url:
+            return daily_fetch.subprocess.CompletedProcess(command, 0, b"[]", b"")
+        api_calls.append(url)
+        return daily_fetch.subprocess.CompletedProcess(command, 22, b"", b"curl: (22) returned error: 429")
+
+    monkeypatch.setattr(daily_fetch.subprocess, "run", curl)
+    monkeypatch.setattr(daily_fetch, "_last_api_request", 0)
+    result = daily_fetch.run_fetch(day_str="20261221", out_dir=tmp_path, categories=("cs.AI",),
+                                   state_path=tmp_path / "state.json", docs_dir=tmp_path,
+                                   enable_community_feeds=False, sleep_sec=0)
+    assert len(api_calls) == 1
+    assert not result["complete"] and len(result["channels"]["hf_daily"]["dates_ok"]) == 5
+    assert "cat:cs.AI" in result["pending_recheck"]["windows"]
+    assert "updated:wam_vla_updated" in result["pending_recheck"]["windows"]
+
+
+def test_announcement_with_missing_rows_is_not_reported_as_complete(tmp_path):
+    def fetch(url):
+        if "/pastweek" in url:
+            return _listing("Fri, 18 Dec 2026", "2612.12345").replace("Total of 1", "Total of 2")
+        return "[]" if "huggingface.co" in url else _make_feed([])
+
+    result = daily_fetch.run_fetch(day_str="20261220", out_dir=tmp_path, categories=("cs.RO",),
+                                   state_path=tmp_path / "state.json", docs_dir=tmp_path,
+                                   enable_community_feeds=False, sleep_sec=0, fetcher=fetch)
+    assert not result["complete"]
+    assert "announcement cs.RO incomplete" in result["coverage_gaps"][0]

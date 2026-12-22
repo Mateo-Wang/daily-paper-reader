@@ -21,6 +21,7 @@ import json
 import unicodedata
 from collections import Counter
 from functools import lru_cache
+from itertools import zip_longest
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -245,6 +246,31 @@ def _axis_order(pool: list[dict], axis: str) -> list[dict]:
     return sorted(rows, key=strength, reverse=True)
 
 
+def _focus_topic(title: str, abstract: str, hits: dict) -> str:
+    """Find specialist papers without adding keyword bonuses to the base ranking."""
+    name = re.sub(r"[‐‑–—−-]", " ", title.lower())
+    if re.search(r"\bworld action model(?:s|ing|ling)?\b", name):
+        return "wam"
+    if "vision language action" in name:
+        return "vla"
+    # Bare acronyms (e.g. the Very Large Array) and generic latency are ambiguous.
+    if not re.search(r"\b(?:robot\w*|manipulation|visuomotor|driving|action chunks?|embodied)\b",
+                     f"{name} {abstract}", re.I):
+        return ""
+    if re.search(r"\bwams?\b", name):
+        return "wam"
+    if re.search(r"\bvlas?\b", name):
+        return "vla"
+    if not {"robotics", "driving"}.intersection(hits):
+        return ""
+    control = r"\b(?:control\w*|policy|policies|execution|robot\w*|actions?|planning|manipulation|locomotion)\b"
+    timing = (r"\b(?:real time|low latency|action chunk\w*|execution horizons?|"
+              r"asynchronous (?:control|execution|inference)|speculative inference)\b")
+    if re.search(control, name) and re.search(timing, name):
+        return "realtime"
+    return ""
+
+
 def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: datetime | None = None,
                     hf_ids: set[str] | None = None, awesome_ids: set[str] | None = None,
                     hf_meta: dict[str, dict] | None = None, x_ids: set[str] | None = None) -> dict:
@@ -278,6 +304,7 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
     max_title_axes = int(policy.get("max_title_bonus_axes", 2))
 
     leads = []
+    focus = {}
     scored: list[dict] = []
     dropped: list[dict] = []
     hf_watchlist: list[dict] = []
@@ -288,9 +315,12 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
         bid = base_id(paper.get("id"))
         hits = axis_hits(f"{title}\n{abstract}")
         channels = set(paper["fetch_channels"])
+        topic = _focus_topic(title, abstract, hits)
+        if topic:
+            focus[paper["id"]] = topic
         watch_matches = sorted(set(watch.findall(title.lower()))) if watch else []
         if not hits:
-            if (watch_matches or channels.intersection({"manual", "lab_rss"}) or
+            if (topic or watch_matches or channels.intersection({"manual", "lab_rss"}) or
                     (bid in x_ids_norm and (bid in hf_ids or bid in awesome_ids))):
                 leads.append({"id": paper["id"], "title": title, "watch_matches": watch_matches,
                               "channels": sorted(channels), "reason": "verify_topic_before_scoring"})
@@ -313,7 +343,7 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
         score = relevance_score(hits, policy)
         if title_hits and title_bonus > 0:
             score += title_bonus * min(len(title_hits), max_title_axes)
-        signals = sorted(channels.intersection({"manual", "lab_rss"}))
+        signals = sorted(channels.intersection({"manual", "lab_rss", "announcement"}))
         if watch_matches:
             signals.append("tracked_title")
         if title_hits:
@@ -416,6 +446,16 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
                                 r["triage_score"], r["published"] or ""), reverse=True)
     for row in flagged[:max(0, int(policy.get("signal_review_limit", 0)))]:
         rescue(row, "tracked_or_external")
+    # Use the existing per-axis depth for extra abstract reviews only. Prefer new
+    # titles over repeated high keyword counts, and keep every original selection.
+    focus_groups = []
+    for topic in ("wam", "vla", "realtime"):
+        rows = [row for row in fresh if focus.get(row["id"]) == topic and row["id"] not in selected_ids]
+        rows.sort(key=lambda row: row["published"], reverse=True)
+        focus_groups.append(rows[:depth])
+    focused = [row for group in zip_longest(*focus_groups) for row in group if row]
+    for row in focused:
+        rescue(row, "focus:" + focus[row["id"]])
     shortlist.extend(additions)
     for rank, row in enumerate(shortlist, 1):
         row["triage_rank"] = rank
@@ -435,8 +475,10 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
     review_order = {}
     for i, row in enumerate(primary):
         review_order[row["id"]] = None
-        if i % 3 == 2 and i // 3 < len(specialist):
-            review_order[specialist[i // 3]["id"]] = None
+        if i % 3 == 2:
+            for group in (specialist, focused):
+                if i // 3 < len(group):
+                    review_order[group[i // 3]["id"]] = None
 
     # HF Daily 高赞但排名靠后（>50）或落榜的条目写入审计表，防止创意标题的大厂重磅被关键词漏掉
     shortlisted = {row["id"] for row in shortlist}
@@ -461,6 +503,10 @@ def rank_candidates(papers: list[dict], profile: dict | None = None, *, now: dat
             })
     for row in scored:
         if row["id"] not in shortlisted:
+            if row["backfill"] and "announcement" in row["discovery_signals"]:
+                # Recent public announcement, old submission. Leave the old-work cap intact.
+                leads.append({"id": row["id"], "title": row["title"], "reason": "delayed_announcement",
+                              "watch_matches": row["watch_matches"], "channels": ["announcement"]})
             reason = "backfill_cap" if row["backfill"] and row not in backfill else "below_shortlist_cut"
             dropped.append({"id": row["id"], "title": row["title"], "reason": reason,
                             "triage_score": row["triage_score"]})
@@ -609,6 +655,7 @@ def main(argv: list[str] | None = None) -> int:
         f"抓取缺口 {len(report.get('coverage_gaps', []))}，驾驶 {report['driving_in_shortlist']}，旧作 {report['backfill_in_shortlist']}，"
         f"HF 复核 {len(report['hf_watchlist'])}，X 线索 {len(report['x_watchlist'])}）"
     )
+    print("请按 review_order 查看摘要，逐项核对 additional_review_ids、unmatched_leads 和 revisions.json。")
     return 0
 
 

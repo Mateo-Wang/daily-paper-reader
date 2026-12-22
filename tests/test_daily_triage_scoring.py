@@ -278,3 +278,25 @@ def test_historical_replay_reports_gains_and_losses_and_refuses_mixed_pools():
     new["dropped"] = [{"id": "c"}]
     with pytest.raises(ValueError, match="候选 ID"):
         compare_shortlists(old, new, state)
+
+
+def test_focus_reviews_are_bounded_and_keep_base_selection():
+    papers = [cand("base", "Autonomous driving world model NAVSIM closed-loop benchmark"),
+              cand("wam", "What Matters in World Action Modeling", "World action models for robots"),
+              cand("vla", "Fast Vision-Language-Action Policies for Robots"),
+              cand("control", "Real-Time Robot Control"),
+              cand("other", "Real-Time Instance Segmentation", "Applications in autonomous driving"),
+              cand("radio", "VLA Astronomy")]
+    profile = {"selection_policy": {"triage": {"shortlist_size": 1, "axis_review_depth": 1}}}
+    report = rank_candidates(papers, profile, now=NOW)
+    assert report["shortlist"][0]["id"] == "base"
+    assert set(report["additional_review_ids"]) == {"wam", "vla", "control"}
+    assert len(set(report["review_order"])) == len(report["shortlist"])
+
+
+def test_delayed_paper_gets_review_without_bypassing_backfill_cap():
+    paper = dict(cand("old", "JEPA Planning", published="2026-09-01T00:00:00Z"),
+                 fetch_channels=["announcement"], announced="2026-12-03")
+    report = rank_candidates([paper], {"selection_policy": {"triage": {"max_backfill_share": 0}}}, now=NOW)
+    assert report["shortlist"] == []
+    assert report["unmatched_leads"][0]["reason"] == "delayed_announcement"
