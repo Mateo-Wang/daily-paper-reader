@@ -70,6 +70,11 @@
           title: clean(p.title),
           summary: clean(p.summary),
           mechanism: clean(p.mechanism),
+          mechanism_source: clean(p.mechanism_source),
+          authors: clean(p.authors),
+          affiliations: clean(p.affiliations),
+          title_zh: clean(p.title_zh),
+          external_only: !!p.external_only,
           score: typeof p.score === 'number' ? p.score : (p.score ? Number(p.score) : null),
           tags: Array.isArray(p.tags) ? p.tags : [],
           axes: Array.isArray(p.axes) ? p.axes : [],
@@ -89,6 +94,7 @@
       if (axisId && axisId !== 'all' && p.axes.indexOf(axisId) === -1) return false;
       if (highOnly && !(typeof p.score === 'number' && p.score >= 8.5)) return false;
       if (!query) return true;
+      if (win.FolioReading) return win.FolioReading.matches(p, query);
       var hay = (
         p.title + ' ' + p.summary + ' ' + p.mechanism + ' ' + p.id + ' ' + p.tags.join(' ')
       ).toLowerCase();
@@ -110,7 +116,7 @@
   }
 
   function renderMapHtml(data, opts) {
-    var safe = normalizePayload(data);
+    var safe = data === state.data && data ? data : normalizePayload(data);
     var activeAxis = clean((opts && opts.activeAxis) || (safe.axes[0] && safe.axes[0].id) || 'driving');
     var axisObj = safe.axes.find(function (a) { return a.id === activeAxis; }) || safe.axes[0] || null;
     if (axisObj) activeAxis = axisObj.id;
@@ -150,16 +156,19 @@
           var pdfHtml = p.pdf_url
             ? '<a class="dpr-rmap-pdf-btn" href="' + escapeHtml(p.pdf_url) + '" target="_blank" rel="noopener noreferrer">PDF <span aria-hidden="true">↗</span></a>'
             : '';
+          var links = win.FolioReading ? win.FolioReading.relatedHtml(p, safe.papers) : '';
+          var label = p.mechanism_source === 'tldr' ? '方法摘要' : '查看可复用核心机制';
           var mechHtml = p.mechanism
-            ? '<details class="dpr-rmap-mech"><summary>查看可复用核心机制</summary><p>' + escapeHtml(p.mechanism) + '</p></details>'
-            : '';
+            ? '<details class="dpr-rmap-mech"><summary>' + label + '</summary><p>' + escapeHtml(p.mechanism) + '</p>' + links + '</details>'
+            : links;
           var tagsHtml = (p.tags || []).slice(0, 3).map(function (t) {
             return '<span class="dpr-rmap-tag">' + escapeHtml(t) + '</span>';
           }).join('');
           return [
             '<li class="dpr-rmap-paper">',
             '  <div class="dpr-rmap-paper-head">',
-            '    <a class="dpr-rmap-paper-title" href="' + escapeHtml(p.href) + '">' + escapeHtml(p.title) + '</a>',
+            p.external_only ? '<span class="dpr-rmap-paper-title">' + escapeHtml(p.title) + '</span>'
+              : '<a class="dpr-rmap-paper-title" href="' + escapeHtml(p.href) + '">' + escapeHtml(p.title) + '</a>',
             '    <div class="dpr-rmap-paper-actions">',
             scoreHtml,
             pdfHtml,
@@ -196,7 +205,7 @@
       '  </div>',
       '  <div class="dpr-rmap-toolbar">',
       '    <div class="dpr-cand-search-wrap dpr-rmap-search-box">',
-      '      <input type="search" class="dpr-cand-search" data-rmap-search value="' + escapeHtml(query) + '" placeholder="搜索当前方向的标题、摘要或方法" aria-label="搜索当前研究轴论文">',
+      '      <input type="search" class="dpr-cand-search" data-rmap-search value="' + escapeHtml(query) + '" placeholder="搜索当前方向的主题、作者或机构" aria-label="搜索当前研究轴论文">',
       query ? '      <button type="button" class="dpr-cand-search-clear" data-rmap-clear aria-label="清空搜索">×</button>' : '',
       '    </div>',
       '    <div class="dpr-rmap-toolbar-pills">',
@@ -216,12 +225,12 @@
     if (state.loading) return state.loading;
     if (!win || typeof win.fetch !== 'function') return Promise.resolve(normalizePayload(null));
     state.error = '';
-    state.loading = win
+    state.loading = (win.FolioReading && !force ? win.FolioReading.researchMap() : win
       .fetch(DATA_PATH + '?dpr=' + Date.now(), { cache: 'no-store' })
       .then(function (res) {
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
-      })
+      }))
       .then(function (json) {
         state.data = normalizePayload(json);
         state.loaded = true;

@@ -301,6 +301,7 @@ window.$docsify = {
             node.classList &&
             (node.classList.contains('paper-hero') ||
               node.classList.contains('folio-strip') ||
+              node.classList.contains('folio-related') ||
               node.classList.contains('paper-title-row') ||
               node.classList.contains('paper-meta-row') ||
               node.classList.contains('paper-glance-section') ||

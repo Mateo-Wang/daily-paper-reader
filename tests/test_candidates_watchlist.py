@@ -90,3 +90,9 @@ def test_save_watchlist_and_collect_admitted_ids(tmp_path: Path):
     loaded = json.loads(json_path.read_text(encoding="utf-8"))
     assert loaded["total_count"] == 1
     assert loaded["days"][0]["items"][0]["id"] == "2612.07204"
+
+
+def test_optional_search_fields_survive_watchlist_normalization():
+    from src.candidates_watchlist import _normalize_item
+    item = _normalize_item(dict(title="Study", id="2612.00001", authors=["Alice", "Bob"], affiliations="Tongji"))
+    assert item["authors"] == "Alice, Bob" and item["affiliations"] == "Tongji"

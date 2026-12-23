@@ -212,6 +212,14 @@ def _resolve_axes(
     return axes
 
 
+def _metadata_text(value: Any) -> str:
+    if isinstance(value, list):
+        return ", ".join(filter(None, (_metadata_text(v) for v in value)))
+    if isinstance(value, dict):
+        return _metadata_text(value.get("name"))
+    return " ".join(str(value or "").split())
+
+
 def build_research_map_data(root: Path) -> dict[str, Any]:
     docs_dir = root / "docs"
     sidebar_path = docs_dir / "_sidebar.md"
@@ -248,7 +256,10 @@ def build_research_map_data(root: Path) -> dict[str, Any]:
             rm_work = rm_works.get(route) or rm_works.get(pid)
             meta_item = meta_by_route.get(route) or {}
             md_path = docs_dir / f"{route}.md"
-            fm_meta = _parse_frontmatter(md_path)
+            # A seed paper may still be listed after the site removed its local copy.
+            # Its template supplies searchable metadata, never a presumed live route.
+            metadata_path = md_path if md_path.is_file() else root / "docs_init" / f"{route}.md"
+            fm_meta = _parse_frontmatter(metadata_path)
 
             score = (
                 _parse_score(obj.get("score"))
@@ -264,12 +275,17 @@ def build_research_map_data(root: Path) -> dict[str, Any]:
             ).strip()
             mechanism = " ".join(
                 str(
-                    meta_item.get("transferable_mechanism")
+                    fm_meta.get("transferable_mechanism")
+                    or meta_item.get("transferable_mechanism")
                     or (rm_work or {}).get("transferable_mechanism")
                     or (rm_work or {}).get("mechanism")
                     or ""
                 ).split()
             )
+            # A paper's own method summary is preferable to internal ranking evidence.
+            source = "curated" if mechanism else "tldr"
+            if not mechanism:
+                mechanism = _metadata_text(fm_meta.get("method") or fm_meta.get("tldr"))
             axes = _resolve_axes(display_tags, rm_work, fm_meta)
 
             papers.append(
@@ -281,6 +297,11 @@ def build_research_map_data(root: Path) -> dict[str, Any]:
                     "title": title,
                     "summary": summary,
                     "mechanism": mechanism,
+                    "mechanism_source": source if mechanism else "",
+                    "title_zh": _metadata_text(fm_meta.get("title_zh")),
+                    "authors": _metadata_text(fm_meta.get("authors") or meta_item.get("authors")),
+                    "affiliations": _metadata_text(fm_meta.get("affiliations") or meta_item.get("affiliations")),
+                    **({"external_only": True} if not md_path.is_file() else {}),
                     "score": score,
                     "tags": display_tags,
                     "axes": axes,

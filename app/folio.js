@@ -6,10 +6,140 @@
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const localRoute = value => typeof value === 'string' && /^(?:\d{6}\/\d{2}|\d{8}-\d{8}|conference\/[^/?#]+)\/[^/?#]+$/.test(value)
     && !value.includes('..');
-  const matches = (p, query) => {
-    const text = [p.title, p.id, p.date, p.summary, p.mechanism, p.route, ...(p.tags || [])].join(' ').toLowerCase();
-    return query.toLowerCase().trim().split(/\s+/).every(term => text.includes(term));
-  };
+  // The first term is also the label shown for a shared research topic.
+  const concepts = [
+    ['流匹配', 'flow matching'], ['扩散策略', 'diffusion policy', 'diffusion policies'],
+    ['强化学习', 'reinforcement learning', 'rl'], ['模仿学习', 'imitation learning'],
+    ['离线强化学习', 'offline rl', 'offline reinforcement learning'],
+    ['闭环', 'closed loop'], ['开环', 'open loop'], ['自博弈', 'self play', '自对弈'],
+    ['世界动作模型', 'world action model', 'world action models', 'wam', 'wams'],
+    ['世界模型', 'world model', 'world models'], ['视觉语言动作', 'vision language action', 'vla', 'vlas'],
+    ['视觉语言模型', 'vision language model', 'vision language models', 'vlm', 'vlms'],
+    ['轨迹预测', 'trajectory prediction', 'motion forecasting'], ['路径规划', 'path planning'],
+    ['视频生成', 'video generation'], ['视频预测', 'video prediction'], ['动作分块', 'action chunking'],
+    ['三维重建', '3d reconstruction', '3d 重建', '3d重建'], ['高斯溅射', 'gaussian splatting', '3dgs'],
+    ['灵巧操作', 'dexterous manipulation'], ['双臂', 'bimanual'], ['人形机器人', 'humanoid', 'humanoids'],
+    ['不确定性', 'uncertainty'], ['反事实', 'counterfactual'], ['长时域', 'long horizon', '长程'],
+    ['激光雷达', 'lidar'], ['占用预测', 'occupancy prediction'], ['遮挡', 'occlusion'],
+    ['物体中心', 'object centric', '对象中心', '对象槽', '物体槽'], ['槽注意力', 'slot attention'],
+    ['深度估计', 'depth estimation'], ['轨迹优化', 'trajectory optimization'],
+    ['测试时训练', 'test time training', 'ttt'], ['测试时适应', 'test time adaptation'],
+    ['触觉', 'tactile'], ['力反馈', 'force feedback'], ['数据蒸馏', 'data distillation'],
+    ['多智能体', 'multi agent'], ['视觉导航', 'visual navigation'], ['策略蒸馏', 'policy distillation'],
+    ['思维链', 'chain of thought', 'cot'], ['安全余量', 'safety margin'], ['风险预测', 'risk prediction'],
+    ['nuPlan'], ['NAVSIM'], ['CARLA'], ['JEPA'], ['BEV'], ['Sim2Real', 'sim to real'],
+  ];
+  const aliases = [...concepts, ['自动驾驶', 'autonomous driving', 'self driving'],
+    ['机器人', 'robot', 'robots', 'robotics', 'robotic'], ['具身智能', 'embodied intelligence', 'embodied ai'],
+    ['仿真', 'simulation', 'simulator'], ['端到端', 'end to end', 'e2e'], ['轨迹', 'trajectory', 'trajectories'],
+    ['扩散', 'diffusion'], ['规划', 'planning'], ['清华大学', '清华', 'tsinghua'],
+    ['北京大学', '北大', 'peking university'], ['英伟达', 'nvidia'], ['斯坦福', 'stanford']];
+  const normalize = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[-‐‑–—_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const synonyms = new Map();
+  for (const group of aliases) {
+    const words = group.map(normalize);
+    for (const word of words) synonyms.set(word, words);
+  }
+  const wordPatterns = new Map([...synonyms.keys()].filter(t => /^[a-z0-9 ]+$/.test(t))
+    .map(t => [t, new RegExp('(?:^|[^a-z0-9])' + t + '(?![a-z0-9])')]));
+  const contains = (text, term) => wordPatterns.get(term)?.test(text) ?? text.includes(term);
+  const index = new WeakMap();
+  function fields(p) {
+    if (!index.has(p)) index.set(p, [
+      normalize([p.title, p.title_zh, p.id].join(' ')),
+      normalize([p.authors, p.affiliations].join(' ')),
+      normalize([p.summary, p.mechanism, p.date, p.route, ...(p.tags || []).filter(tag => tag !== 'World Models & WAM')].join(' ')),
+      normalize((p.tags || []).join(' ')),
+    ]);
+    return index.get(p);
+  }
+  function resultDescription(p, query) {
+    const q = normalize(query);
+    if (q) {
+      for (const term of synonyms.has(q) ? [q] : q.split(' ')) {
+        const words = synonyms.get(term) || [term];
+        for (const value of [p.authors, p.affiliations]) {
+          const match = String(value || '').split(/[,;；]/).find(part => words.some(w => contains(normalize(part), w)));
+          if (match) return match.trim() + ' · ' + (p.summary || p.date || '');
+        }
+      }
+    }
+    return p.summary || p.date || p.route?.slice(0, 9);
+  }
+  function searchScore(p, query) {
+    const q = normalize(query);
+    if (!q) return 0;
+    let score = 0;
+    for (const term of synonyms.has(q) ? [q] : q.split(' ')) {
+      const words = synonyms.get(term);
+      const hit = fields(p).findIndex((text, i) => {
+        // A combined category contains both names even when a paper covers only one.
+        if (i === 3 && words && (words.includes('wam') || words.includes('world model'))) return false;
+        return words ? words.some(w => contains(text, w)) : text.includes(term);
+      });
+      if (hit < 0) return -1;
+      score += 4 - hit;
+    }
+    return score;
+  }
+  const matches = (p, query) => searchScore(p, query) >= 0;
+
+  // Match method names in the paper itself. Broad category labels alone never create links.
+  const topicCache = new WeakMap();
+  function topics(p) {
+    if (!topicCache.has(p)) {
+      const text = normalize([p.title, p.title_zh, p.mechanism, p.summary].join(' '));
+      topicCache.set(p, concepts.filter(group => synonyms.get(normalize(group[0])).some(w => contains(text, w))));
+    }
+    return topicCache.get(p);
+  }
+  function related(p, papers) {
+    const own = topics(p);
+    if (!own.length) return [];
+    const links = [];
+    for (const other of papers) {
+      if (other.id === p.id || other.external_only || !localRoute(other.route)) continue;
+      const sameAxis = p.axes?.some(axis => other.axes?.includes(axis));
+      const sameDomain = ['driving', 'robotics'].some(axis => p.axes?.includes(axis) && other.axes?.includes(axis));
+      const differentDomain = !sameDomain && [p, other].every(x => x.axes?.some(a => a === 'driving' || a === 'robotics'));
+      const shared = topics(other).filter(group => own.includes(group));
+      if (!shared.length || (!sameAxis && shared.length < 2)) continue;
+      const titleHits = shared.filter(group => [p, other].every(item =>
+        synonyms.get(normalize(group[0])).some(word => contains(fields(item)[0], word))));
+      if (shared.length === 1 && (!titleHits.length || !sameAxis)) continue;
+      if (differentDomain && (shared.length < 3 || !titleHits.length)) continue;
+      const labels = [...new Set([...titleHits, ...shared])].slice(0, 2).map(group => group[0]);
+      links.push({ paper: other, reason: labels.join(' · '), weight: shared.length + titleHits.length * 2 + Number(sameAxis) + 2 * Number(sameDomain) });
+    }
+    return links.sort((a, b) => b.weight - a.weight || b.paper.score - a.paper.score).slice(0, 3);
+  }
+  function relatedHtml(p, papers) {
+    const links = related(p, papers);
+    return links.length ? `<aside class="folio-related" aria-label="延伸阅读"><strong>延伸阅读</strong>${links.map(({ paper, reason }) =>
+      `<a href="#/${escape(paper.route)}">${escape(paper.title)}<small>共同主题 · ${escape(reason)}</small></a>`).join('')}</aside>` : '';
+  }
+
+  // Only allow a neighbouring pair of comparable papers to trade places.
+  function personalized(rows, papers, records, favorites) {
+    const weights = new Map();
+    for (const p of papers) {
+      const record = records[p.route];
+      const weight = (favorites.has(p.route) || favorites.has('arxiv:' + p.id) ? 3 : 0) + (record?.saved ? 2 : 0) + (record?.visits > 1 ? 1 : 0);
+      if (weight) for (const tag of p.tags || []) weights.set(tag, (weights.get(tag) || 0) + weight);
+    }
+    if (!weights.size) return rows;
+    const affinity = p => p.tags.reduce((n, tag) => n + (weights.get(tag) || 0), 0) / Math.max(1, p.tags.length);
+    const result = rows.slice();
+    for (let i = 1; i < result.length; i++) {
+      const a = result[i - 1], b = result[i];
+      if (a.priority === b.priority && Math.abs(a.score - b.score) <= .25 && affinity(b) > affinity(a)) {
+        result[i - 1] = b;
+        result[i++] = a;
+      }
+    }
+    return result;
+  }
+
   const dailyRows = day => (day.papers || []).filter(p => localRoute(p.route)).map(p => ({
     route: p.route, title: p.title, summary: p.evidence, tags: (p.tags || []).map(t => t.label),
     priority: p.intake_tier === 'priority_reading', rank: Number(p.priority_rank) || Infinity,
@@ -17,13 +147,15 @@
   })).sort((a, b) => Number(b.priority) - Number(a.priority) || a.rank - b.rank || b.score - a.score);
 
   function searchRows(map, candidates) {
-    const papers = (map?.papers || []).filter(p => localRoute(p.route));
+    const papers = (map?.papers || []).filter(p => localRoute(p.route) &&
+      (!p.external_only || /^https:\/\/arxiv\.org\/pdf\//.test(p.pdf_url)))
+      .map(p => p.external_only ? { ...p, route: '', url: p.pdf_url } : p);
     const seen = new Set(papers.map(p => p.id));
     for (const day of candidates?.days || []) {
       for (const p of day.items || []) {
         if (!p.id || seen.has(p.id) || !/^https?:\/\/[^\s]+$/i.test(p.url)) continue;
         papers.push({ id: p.id, url: p.url, title: p.title, summary: p.summary,
-          date: day.date, tags: [p.tag, '候选'] });
+          authors: p.authors, affiliations: p.affiliations, date: day.date, tags: [p.tag, '候选'] });
         seen.add(p.id);
       }
     }
@@ -31,14 +163,25 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { dailyRows, matches, localRoute, searchRows };
+    module.exports = { dailyRows, matches, localRoute, searchRows, related, personalized, searchScore };
     return;
   }
+
 
   const $ = selector => document.querySelector(selector);
   const key = 'folio.desk.v1';
   let current = null;
   let library;
+  let mapPromise;
+  const researchMap = () => mapPromise ||= loadJson('docs/research/map.json').catch(error => {
+    mapPromise = null;
+    throw error;
+  });
+  window.FolioReading = { matches, relatedHtml, researchMap };
+  const preferenceKey = 'folio.preference';
+  function preferenceEnabled() {
+    try { return localStorage.getItem(preferenceKey) !== 'off'; } catch { return false; }
+  }
   let refreshHome;
   let lastEdition;
   let dialog;
@@ -180,13 +323,26 @@
     const revision = grid.querySelector('.dpr-home-dashboard-meta')?.textContent.trim();
     let rows = lastEdition?.date === date && lastEdition.revision === revision ? lastEdition.rows : [];
     let mode;
+    let preferencePapers;
+    function ordered(saved) {
+      if (!preferenceEnabled()) return rows;
+      const favorites = new Set((window.DPRFavorites?.getEntries?.() || [])
+        .flatMap(p => [p.href?.replace(/^#\//, ''), p.paper_id]).filter(Boolean));
+      if (!favorites.size && !Object.values(saved).some(p => p.saved || p.visits > 1)) return rows;
+      if (!preferencePapers) {
+        preferencePapers = [];
+        researchMap().then(map => { preferencePapers = map.papers || []; refresh(); }).catch(() => {});
+      }
+      return personalized(rows, preferencePapers, saved, favorites);
+    }
     function refresh() {
       if (!issue.isConnected) return;
       if (!rows.length) return;
       const reads = window.DPRSidebar?.getReadState() || {};
       const saved = desk();
-      const unread = rows.filter(p => !reads[p.route]);
-      const groups = { priority: rows.filter(p => p.priority), all: rows, unread };
+      const all = ordered(saved);
+      const unread = all.filter(p => !reads[p.route]);
+      const groups = { priority: all.filter(p => p.priority), all, unread };
       mode ||= groups.priority.length ? 'priority' : 'all';
       filter.hidden = false;
       list.removeAttribute('aria-busy');
@@ -259,6 +415,7 @@
   function readingSettings() {
     const dark = document.body.classList.contains('dpr-dark');
     openDialog('阅读设置', `<div class="folio-settings">
+      <label>按本机阅读偏好微调排序<button type="button" data-folio="preference" aria-pressed="${preferenceEnabled()}">${preferenceEnabled() ? '开' : '关'}</button></label>
       <label>正文字号<button type="button" data-dpr-font-cycle title="点击切换字号">${window.DPRTheme.currentFontScale()}%</button></label>
       <label>深色模式<button type="button" data-dpr-theme-toggle aria-pressed="${dark}"><span class="dpr-theme-glyph" aria-hidden="true"></span></button></label>
     </div>`);
@@ -271,7 +428,7 @@
     const controls = searching ? '' : `<div class="folio-tabs">${Object.entries(tabs).map(([key, label]) =>
       action(key, label, '', `aria-pressed="${kind === key}"`)).join('')}</div>`;
     const el = openDialog(searching ? '搜索论文' : '我的书桌', `${controls}
-      <input class="folio-search" type="search" placeholder="${searching ? '搜索标题、标签或研究方法' : '搜索当前列表'}" aria-label="${searching ? '搜索论文' : '搜索书桌'}">
+      <input class="folio-search" type="search" placeholder="${searching ? '搜索中英文主题、作者、机构或论文编号' : '搜索当前列表'}" aria-label="${searching ? '搜索论文' : '搜索书桌'}">
       <div class="folio-results" aria-live="polite"></div>`);
     const input = el.querySelector('input');
     const results = el.querySelector('.folio-results');
@@ -286,13 +443,14 @@
     let warning = '';
     function show() {
       const saved = desk();
-      const filtered = items.filter(p => matches(p, input.value));
+      const filtered = items.map(p => ({ p, score: searchScore(p, input.value) }))
+        .filter(hit => hit.score >= 0).sort((a, b) => b.score - a.score).map(hit => hit.p);
       results.innerHTML = filtered.slice(0, limit).map(p => !p.route ?
         `<div class="folio-result"><a href="${escape(p.url)}" target="_blank" rel="noopener noreferrer">
-          <strong>${escape(p.title)}</strong><small>候选 · 原文 ↗　${escape(p.summary)}</small>
+          <strong>${escape(p.title)}</strong><small>${p.external_only ? '' : '候选 · '}原文 ↗　${escape(resultDescription(p, input.value))}</small>
         </a></div>` :
         `<div class="folio-result"><button data-folio="open" data-route="${escape(p.route)}">
-          <strong>${escape(p.title)}</strong><small>${escape(p.summary || p.date || p.route.slice(0, 9))}</small>
+          <strong>${escape(p.title)}</strong><small>${escape(resultDescription(p, input.value))}</small>
         </button>${pin(p, saved)}</div>`).join('') || `<p class="folio-empty">${input.value ? '没有匹配的论文' :
           ({ desk: '点击论文旁的书签图标，添加到稍后读。', history: '最近打开的论文会出现在这里。', find: '暂无可检索论文。' })[kind]}</p>`;
       if (warning) results.insertAdjacentHTML('afterbegin', '<p role="status">' + warning + '</p>');
@@ -313,7 +471,7 @@
     input.focus();
     if (!searching) return show();
     results.textContent = '正在读取研究地图和候选库…';
-    library ||= Promise.allSettled([loadJson('docs/research/map.json'), loadJson('docs/candidates/index.json')]);
+    library ||= Promise.allSettled([researchMap(), loadJson('docs/candidates/index.json')]);
     library.then(([map, candidates]) => {
       if (!results.isConnected) return;
       if (!map.value || !candidates.value) {
@@ -328,12 +486,55 @@
     });
   }
 
+  function linkPages(content, pdf) {
+    // Link page references in the analysis only. Leave equations, existing links and code intact.
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (/\bp{1,2}\.\s*\d/i.test(node.data) && !node.parentElement.closest('a, code, pre, .katex, math, button')) nodes.push(node);
+    }
+    for (const node of nodes) {
+      const fragment = document.createDocumentFragment();
+      let start = 0;
+      for (const hit of node.data.matchAll(/\bp{1,2}\.\s*(\d{1,3})(?:\s*[–—-]\s*\d+)?\b/gi)) {
+        if (!Number(hit[1])) continue;
+        const link = document.createElement('a');
+        link.href = pdf + '#page=' + hit[1];
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = hit[0];
+        link.title = '查看原文第 ' + hit[1] + ' 页';
+        fragment.append(node.data.slice(start, hit.index), link);
+        start = hit.index + hit[0].length;
+      }
+      if (start) {
+        fragment.append(node.data.slice(start));
+        node.replaceWith(fragment);
+      }
+    }
+  }
+
+  async function enrichPaper(content, active, meta) {
+    if (!content) return;
+    const pdf = String(meta?.pdf || meta?.pdf_url || '').split('#')[0];
+    const hasPdf = /^https?:\/\/[^\s]+$/i.test(pdf);
+    if (hasPdf) linkPages(content, pdf);
+    const map = await researchMap().catch(() => null);
+    if (!map || !content.isConnected || active !== current) return;
+    const paper = map.papers.find(p => p.route === active.route);
+    if (!paper) return;
+    content.insertAdjacentHTML('afterend', relatedHtml(paper, map.papers));
+  }
+
   function renderPaper(root, paperId, meta) {
     const hero = root.querySelector('.paper-hero');
     if (!hero || !localRoute(paperId)) return;
     current = { route: paperId, title: hero.querySelector('h1')?.textContent || paperId };
     const saved = desk()[paperId];
-    update(current, { seen: Date.now() });
+    const now = Date.now();
+    const visits = saved?.visits || (saved?.seen ? 1 : 0);
+    update(current, { seen: now, visits: visits + Number(!saved?.seen || now - saved.seen >= 30 * 60000) });
     sections = [...root.querySelectorAll('.dpr-page-content > h2')];
     const takeaway = typeof meta?.tldr === 'string' ? meta.tldr : '';
     if (takeaway) {
@@ -349,6 +550,7 @@
       ${pin(current)}
       ${sections[saved?.section] && saved.section > 0 ? action('resume', '接着读', 'arrow') : ''}`;
     hero.after(strip);
+    enrichPaper(root.querySelector('.dpr-page-content'), current, meta);
     if ('IntersectionObserver' in window && sections.length) {
       markerObserver = new IntersectionObserver(entries => {
         for (const entry of entries) {
@@ -383,6 +585,14 @@
     if (!button) return;
     const { folio, route, title } = button.dataset;
     if (['desk', 'history', 'find'].includes(folio)) shelf(folio);
+    if (folio === 'preference') {
+      const on = !preferenceEnabled();
+      try { localStorage.setItem(preferenceKey, on ? 'on' : 'off'); }
+      catch { button.textContent = '无法保存'; return; }
+      button.setAttribute('aria-pressed', String(on));
+      button.textContent = on ? '开' : '关';
+      refreshHome?.();
+    }
     if (folio === 'settings') readingSettings();
     if (folio === 'close') dialog.close();
     if (folio === 'focus') changeFocus(!document.body.classList.contains('folio-focus'));
@@ -423,6 +633,7 @@
     }
     if (e.key === 'Escape' && !dialog?.open) changeFocus(false);
   });
+  document.addEventListener('dpr-favorites-changed', () => refreshHome?.());
   document.addEventListener('dpr-paper-read-state-changed', () => refreshHome?.());
   document.addEventListener('dpr-route-rendered', e => {
     const root = $('.markdown-section');

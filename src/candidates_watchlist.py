@@ -102,6 +102,12 @@ def _normalize_item(raw: dict[str, Any]) -> dict[str, Any] | None:
         "summary": summary,
         "url": url,
     }
+    for field in ("authors", "affiliations"):
+        value = raw.get(field)
+        if isinstance(value, list):
+            value = ", ".join(v.strip() for v in value if isinstance(v, str) and v.strip())
+        if isinstance(value, str) and value.strip():
+            item[field] = value.strip()
     if tag:
         item["tag"] = tag
     if source:
