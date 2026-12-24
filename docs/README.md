@@ -25,7 +25,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-24</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-25</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 15 篇</strong>
@@ -35,13 +35,13 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-meta">最近更新：2026-12-23 19:01:16 UTC · 状态：成功</p>
+  <p class="dpr-home-dashboard-meta">最近更新：2026-12-24 18:51:47 UTC · 状态：成功</p>
   <div class="dpr-home-report-subsection is-deep">
     <div class="dpr-home-report-subhead">
       <span class="dpr-home-report-subtitle">精读推荐</span>
       <strong class="dpr-home-report-subcount">15 篇</strong>
     </div>
-    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Knowing Is Not Doing: Reducing the Knowing-Doing Gap of Driving VLAs with Attention-Guided Distillation">Knowing Is Not Doing: Reducing the Knowing-Doing Gap of Driving VLAs with Attention-Guided Distillation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Scaling Reinforcement Learning in World Models for Generalist Embodied Agents">Scaling Reinforcement Learning in World Models for Generalist Embodied Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="CoRe-WAM: Condition-Aligned Distillation and Recurrent Action Refinement for Efficient World-Action Models">CoRe-WAM: Condition-Aligned Distillation and Recurrent Action Refinement for Efficient World-Action Models</span></li></ul></div>
+    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="AutoSandbox: Driving Logs as Sandboxes for Efficient Reinforcement Learning of End-to-End Driving">AutoSandbox: Driving Logs as Sandboxes for Efficient Reinforcement Learning of End-to-End Driving</span></li><li><span class="dpr-home-dashboard-paper-title" title="Memor: Scaling Flexible Memory Decoding for Spatial Intelligence">Memor: Scaling Flexible Memory Decoding for Spatial Intelligence</span></li><li><span class="dpr-home-dashboard-paper-title" title="Parallelizing Flows for One-Pass Action Generation">Parallelizing Flows for One-Pass Action Generation</span></li></ul></div>
   </div>
   <div class="dpr-home-report-subsection is-skim">
     <div class="dpr-home-report-subhead">
@@ -50,7 +50,7 @@
     </div>
     <div class="dpr-home-dashboard-body"><p class="dpr-home-dashboard-empty">今日暂无速读推荐。</p></div>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>7</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>7</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>6</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>5</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>4</strong></span><span class="dpr-home-dashboard-tag">Benchmark &amp; Eval <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>8</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>5</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>5</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>5</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>4</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>4</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -61,9 +61,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日研究沿着<strong>自动驾驶 VLA 的知行对齐与实时落地、世界动作模型（WAM）的大规模强化学习与持久空间记忆，以及具身实时推理控制与基础三维动态感知</strong>三条主线纵深展开。在自动驾驶方向，五篇工作分别从安全决策对齐、通用底座泛化、实时推理调度、部署后风险校准与多模态几何仿真切入：<strong>RAWD</strong> 揭示 Qwen-Drive 与 DriveVLA-W0 内部时空表征已编码碰撞风险却未被动作专家读取的知行鸿沟，以能量自检锚定与可合并 Q/K LoRA 自蒸馏实现零推理开销降碰撞近三成；<strong>Frontier Models are Strong Closed-Loop Drivers</strong> 首次系统证实零微调通用前沿 VLM 在 Bench2Drive 与 Fail2Drive 连续闭环中匹敌并反超专有模型，且对 BEV、鱼眼与模态偏移极具韧性，并用反事实速度-路径互换锁定纵向控速为核心安全来源；<strong>RT-Glance</strong> 将轨迹走廊视角预选、GBDT 刷新与有界陈旧 KV 缓存叠加单步流匹配，把 Alpamayo 压进 81–82 ms 的 10 Hz 实时线，却也坦诚暴露无条件跳过推理在闭环中推高碰撞的代价；<strong>DARS</strong> 面向已发布冻结词表评分器提出多输出岭回归风险校准弃权切换，免重训即带来 +0.72 至 +1.13 EPDMS 并大幅削减安全损失；<strong>UniDriveDreamer2</strong> 则以深度门控双向几何桥与表面-射线解码对齐原生视频与激光雷达双流扩散，全面刷新 nuScenes 联合生成指标。</p>
-<p>在世界动作模型（WAM）与物理动力学主线上，六篇工作密集攻克了真机扩展律、推理加速、长程重访遗忘、稀疏运动先验、接触保真与潜空间拓扑操控六大核心关口。<strong>Scaling RL in World Models</strong> 依托含失败轨迹的多视角 Omni 世界模型与动力学保真度前置过滤流水线，将任务池扩展至 1,024 项并在 228 个未见真机任务上实现 41.58% 到 70.70% 的单调扩展，同时诚实标出插接技能的负相关边界；<strong>CoRe-WAM</strong> 从联合 KL 分解出发提出条件对齐分布匹配蒸馏与 RMS 校准 VJP 动作反传，配合免训练循环动作精修将序列 WAM 提速 19.35 倍且在 LIBERO-Plus Long 反超多步教师；<strong>Atlas</strong> 打破按时间检索帧的惯性，让世界模型自生成俯视地图并借用地图键与 RoPE 实现坐标索引的硬门控空间记忆，在 12,000 帧超长推演中以恒定延迟将重访保持率拉升至 77%；<strong>WhereMoves</strong> 把点轨迹世界模型改造成“先预测哪里会动、再按对比运动组广播位移”，仅生成 1/64 轨迹即大幅超越超采样基线并降低 6 倍以上算力；<strong>Keep-In-Touch (KIT)</strong> 把生成人类视频的接触记录贯穿重定向与可微多物体接触载荷世界模型，2.7 GPU 小时即可训出严格抓稳推车的人形策略并戳破单看交付率的假象；<strong>Topology Governs Steerability</strong> 则在 V-JEPA 2 上严谨证出 S1 闭环拓扑导致的“幽灵态”与自注意力旋转，单层周期样条流形引导闭合 89.4% 预测器差距。</p>
-<p>在具身实时控制系统、过程奖励与基础三维追踪方向，四篇工作直击执行流畅度与几何底座瓶颈。<strong>Keep Moving, Robot (AsyncRUA)</strong> 为冻结单步原生机器人智能体打通推测预测、滑动窗口重对齐推测解码、字段级早刹与动作混合，把等待空闲压降 95% 并整体提速 1.45 倍；<strong>FlashRobo</strong> 完整开源“成功门控相对长度 GRPO + 轨迹微调 DFlash2 草稿模型 + 双 B300 NVFP4 持久化巨核”三层加速栈，将 27B 推理 VLM 策略推至 1.37 Hz；<strong>PIVOT</strong> 仅凭单条成功演示从冻结 VLA 中间层融合归一化相位与未归一化对数匹配度，并经留一锚点 CRPS 凸校准，零训练超越重训专用过程奖励模型；<strong>CoWTracker2</strong> 则通过共享网格局部支撑点将特征扭曲引入稀疏点追踪，并利用保留的 VGGT 几何特征以单层线性头直接判别真实世界运动，仅凭合成训练即在 2D/3D 追踪、DriveTrack 与动态光束法平差上全面刷新纪录。</p>
+<p>今日研究沿着<strong>自动驾驶闭环强化学习与规划后训练、通用空间记忆与高频实时流匹配控制，以及具身智能体自改进与高接触物理动力学</strong>三条主线纵深展开。在自动驾驶方向，五篇工作从闭环训练范式、转移一致性、互补专长蒸馏、前馈四维重建与运动预判切入：<strong>AutoSandbox</strong> 将标注驾驶日志编译为冻结感知特征空间内的免渲染闭环沙盒，并提出带理论偏差界的 DMR-PPO，首次在不依赖模仿学习的前提下从零强化学习打平顶尖端到端模型且大幅压低算力成本；<strong>ReTranDrive</strong> 把驾驶 VLA 的优化目标从孤立单帧转向连续规划转移一致性，以模仿平滑铰链、仿真可验证二值奖励与冻结参考止梯度归因将 NAVSIM 推至人类表现的 99.58% 并完整开源；<strong>Driving-OPD</strong> 揭示 GRPO 组内方差缩放天然诱发安全（Dr.GRPO）与效率（VGS-GRPO）两类互补专长，经胜差筛选与双教师对称 JSD 在策略蒸馏让纯自回归无 CoT 策略刷新双榜；<strong>GoForward</strong> 将局部表面几何锚定与查询时零参数源帧纹理复用结合，以极低延迟开销打破前馈 4DGS 纹理模糊瓶颈；<strong>FlowGuide</strong> 则以严密控制变量消融证伪观测光流增益，用预测未来光流变化无框监督单目空间注意力并触发提前制动，大幅削减移动目标碰撞。</p>
+<p>在基础空间表征、实时动作加速与保多样性 RLVR 主线上，四篇工作直击物理智能体的底层算力、泛化与探索瓶颈。<strong>Memor</strong> 证明仅凭相机位姿与度量几何预训练扩展至 6B 参数即可涌现跨任务通用场景记忆，在高达 2,048 视角免平差重建上超越传统 SfM 且支持流式回环校正，冻结主干仅训轻量解码器即可在 4D 追踪、3D 语言定位、机器人导航与动态新视点合成上全面领先；<strong>OneFlow / OneFlow+</strong> 巧妙将流匹配多步串行去噪改排为跨重规划步的对角线并行滚动流水线，辅以流式对齐、下三角并行重构与静态图执行引擎，免训练将 GR00T N1.7 与 Fast-WAM 压入 9.77–16.62 毫秒实时线并在真机打冰球等动态任务中成倍提分；<strong>Intuit-WAM</strong> 在冻结世界动作模型前置轻量直觉记忆集成与免 rollout 校准的三态知觉门控，按任务容忍度、自身无知度与夹爪歧义度动态分流，将经验直接转化为算力节省；<strong>βBPO</strong> 则从梯度流理论证出 GRPO 的“富者愈富”过锐化病因，基于 β-Bregman 信息投影提出组内保多样性更新，稳居 KL—精度帕累托前沿并与跨查询加权方法正交互补。</p>
+<p>在人形全身控制、机器人智能体与接触动力学方向，六篇工作共同推动具身系统走向高可靠、低试错与力觉接地。<strong>SIMON</strong> 让编程智能体直接编写 50 Hz 全身运动代码并借里程计感知全局追踪器 HERO-S 诊断物理失配，通过纯语言递归自改进沉淀经验与技能库，免权重更新打通仿真、真机迁移与无仿真在线学习；<strong>WorldRUA</strong> 为零样本机器人使用智能体引入按规划充分性生长的中心凹 3D 世界模型，先演练认证再动臂、仅在不确定时主动近看并持久化场景记忆，把真机试错转化为内部思考并跨任务提速 1.7 倍；<strong>LatentBFM</strong> 用弱正交非对称双前向在线 TD-JEPA 与共享参考度量取代强正交 FB 约束，以 8.37M 冻结策略在真机 Unitree G1 上实现 50 Hz 零样本全身控制；<strong>Litchi</strong> 按空间尺度与控制频率分层打造多尺度智能体仿真器并锁定人类与真机不可篡改检验边界，验证三项零样本真机迁移；<strong>BDM</strong> 在 25 万次真机仓格推挤周期上用单一流匹配速度场联合预测力/力矩、轨迹与接触后视觉，证实预测力矩是压低运动误差的决定性杠杆；<strong>Touch-AoE</strong> 则以共享手部网格与双向裸手/手套编辑统一接近几何与触觉响应，借助 2,000 小时人类视频标注赋能三套真机灵巧手。</p>
   </div>
 </section>
 </div>
