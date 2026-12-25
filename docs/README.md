@@ -25,23 +25,23 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-25</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-26</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 15 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 16 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>16</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>0</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-meta">最近更新：2026-12-24 18:51:47 UTC · 状态：成功</p>
+  <p class="dpr-home-dashboard-meta">最近更新：2026-12-25 18:59:10 UTC · 状态：成功</p>
   <div class="dpr-home-report-subsection is-deep">
     <div class="dpr-home-report-subhead">
       <span class="dpr-home-report-subtitle">精读推荐</span>
-      <strong class="dpr-home-report-subcount">15 篇</strong>
+      <strong class="dpr-home-report-subcount">16 篇</strong>
     </div>
-    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="AutoSandbox: Driving Logs as Sandboxes for Efficient Reinforcement Learning of End-to-End Driving">AutoSandbox: Driving Logs as Sandboxes for Efficient Reinforcement Learning of End-to-End Driving</span></li><li><span class="dpr-home-dashboard-paper-title" title="Memor: Scaling Flexible Memory Decoding for Spatial Intelligence">Memor: Scaling Flexible Memory Decoding for Spatial Intelligence</span></li><li><span class="dpr-home-dashboard-paper-title" title="Parallelizing Flows for One-Pass Action Generation">Parallelizing Flows for One-Pass Action Generation</span></li></ul></div>
+    <div class="dpr-home-dashboard-body"><ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="ORIGIN-0: Embracing Action-Centric Physical AI Pretraining">ORIGIN-0: Embracing Action-Centric Physical AI Pretraining</span></li><li><span class="dpr-home-dashboard-paper-title" title="GeoPlan: Geometric Foundation Model as a Planner">GeoPlan: Geometric Foundation Model as a Planner</span></li><li><span class="dpr-home-dashboard-paper-title" title="RUA-R1: Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents">RUA-R1: Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents</span></li></ul></div>
   </div>
   <div class="dpr-home-report-subsection is-skim">
     <div class="dpr-home-report-subhead">
@@ -50,7 +50,7 @@
     </div>
     <div class="dpr-home-dashboard-body"><p class="dpr-home-dashboard-empty">今日暂无速读推荐。</p></div>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>8</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>5</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>5</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>5</strong></span><span class="dpr-home-dashboard-tag">RL &amp; Reward <strong>4</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>4</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">Embodied Robotics <strong>8</strong></span><span class="dpr-home-dashboard-tag">3D &amp; Localization <strong>6</strong></span><span class="dpr-home-dashboard-tag">Autonomous Driving <strong>6</strong></span><span class="dpr-home-dashboard-tag">World Models &amp; WAM <strong>6</strong></span><span class="dpr-home-dashboard-tag">VLA &amp; Architecture <strong>4</strong></span><span class="dpr-home-dashboard-tag">Action &amp; Real-Time <strong>3</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -61,9 +61,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日研究沿着<strong>自动驾驶闭环强化学习与规划后训练、通用空间记忆与高频实时流匹配控制，以及具身智能体自改进与高接触物理动力学</strong>三条主线纵深展开。在自动驾驶方向，五篇工作从闭环训练范式、转移一致性、互补专长蒸馏、前馈四维重建与运动预判切入：<strong>AutoSandbox</strong> 将标注驾驶日志编译为冻结感知特征空间内的免渲染闭环沙盒，并提出带理论偏差界的 DMR-PPO，首次在不依赖模仿学习的前提下从零强化学习打平顶尖端到端模型且大幅压低算力成本；<strong>ReTranDrive</strong> 把驾驶 VLA 的优化目标从孤立单帧转向连续规划转移一致性，以模仿平滑铰链、仿真可验证二值奖励与冻结参考止梯度归因将 NAVSIM 推至人类表现的 99.58% 并完整开源；<strong>Driving-OPD</strong> 揭示 GRPO 组内方差缩放天然诱发安全（Dr.GRPO）与效率（VGS-GRPO）两类互补专长，经胜差筛选与双教师对称 JSD 在策略蒸馏让纯自回归无 CoT 策略刷新双榜；<strong>GoForward</strong> 将局部表面几何锚定与查询时零参数源帧纹理复用结合，以极低延迟开销打破前馈 4DGS 纹理模糊瓶颈；<strong>FlowGuide</strong> 则以严密控制变量消融证伪观测光流增益，用预测未来光流变化无框监督单目空间注意力并触发提前制动，大幅削减移动目标碰撞。</p>
-<p>在基础空间表征、实时动作加速与保多样性 RLVR 主线上，四篇工作直击物理智能体的底层算力、泛化与探索瓶颈。<strong>Memor</strong> 证明仅凭相机位姿与度量几何预训练扩展至 6B 参数即可涌现跨任务通用场景记忆，在高达 2,048 视角免平差重建上超越传统 SfM 且支持流式回环校正，冻结主干仅训轻量解码器即可在 4D 追踪、3D 语言定位、机器人导航与动态新视点合成上全面领先；<strong>OneFlow / OneFlow+</strong> 巧妙将流匹配多步串行去噪改排为跨重规划步的对角线并行滚动流水线，辅以流式对齐、下三角并行重构与静态图执行引擎，免训练将 GR00T N1.7 与 Fast-WAM 压入 9.77–16.62 毫秒实时线并在真机打冰球等动态任务中成倍提分；<strong>Intuit-WAM</strong> 在冻结世界动作模型前置轻量直觉记忆集成与免 rollout 校准的三态知觉门控，按任务容忍度、自身无知度与夹爪歧义度动态分流，将经验直接转化为算力节省；<strong>βBPO</strong> 则从梯度流理论证出 GRPO 的“富者愈富”过锐化病因，基于 β-Bregman 信息投影提出组内保多样性更新，稳居 KL—精度帕累托前沿并与跨查询加权方法正交互补。</p>
-<p>在人形全身控制、机器人智能体与接触动力学方向，六篇工作共同推动具身系统走向高可靠、低试错与力觉接地。<strong>SIMON</strong> 让编程智能体直接编写 50 Hz 全身运动代码并借里程计感知全局追踪器 HERO-S 诊断物理失配，通过纯语言递归自改进沉淀经验与技能库，免权重更新打通仿真、真机迁移与无仿真在线学习；<strong>WorldRUA</strong> 为零样本机器人使用智能体引入按规划充分性生长的中心凹 3D 世界模型，先演练认证再动臂、仅在不确定时主动近看并持久化场景记忆，把真机试错转化为内部思考并跨任务提速 1.7 倍；<strong>LatentBFM</strong> 用弱正交非对称双前向在线 TD-JEPA 与共享参考度量取代强正交 FB 约束，以 8.37M 冻结策略在真机 Unitree G1 上实现 50 Hz 零样本全身控制；<strong>Litchi</strong> 按空间尺度与控制频率分层打造多尺度智能体仿真器并锁定人类与真机不可篡改检验边界，验证三项零样本真机迁移；<strong>BDM</strong> 在 25 万次真机仓格推挤周期上用单一流匹配速度场联合预测力/力矩、轨迹与接触后视觉，证实预测力矩是压低运动误差的决定性杠杆；<strong>Touch-AoE</strong> 则以共享手部网格与双向裸手/手套编辑统一接近几何与触觉响应，借助 2,000 小时人类视频标注赋能三套真机灵巧手。</p>
+<p>今日研究沿着<strong>无像素/几何原生自动驾驶与物理智能底座、免示范跨仿真器强化学习与实时世界动作系统，以及具身三维接地、循环记忆与力控执行</strong>三条主线纵深展开。在自动驾驶与基础物理模型方向，六篇工作从端到端底座范式、几何规划统一、感知蒸馏、动态重建物理保真与反事实交通交互切入：<strong>ORIGIN-0</strong> 彻底抛弃外部 VLM 与像素重建，以单阶段从零训练的无像素动作中心 JEPA（RAW）和普吕克射线 World Transformer 仅凭 1.3B 参数同时在闭环驾驶（AlpaSim 85.2、WOD-E2E 第一）与双臂操作（RoboTwin 2.0/RoboDojo 第一）反超 3B–8B 模型；<strong>GeoPlan</strong> 抓住刚性相机未来位姿即自车轨迹的物理同构，用未来占位词元将 VGGT-Ω 原生位姿头直接转化为规划器并借 600 小时无标注行车视频免教师特权自蒸馏，在 NavSafe-∞ 与 HUGSIM 闭环大幅领跑；<strong>SpecDrive</strong> 用无跳连走廊轨迹探针从冻结检测与建图专家 BEV 中选择性蒸馏规划关键特征与同路径速度兄弟特征差，仅凭 ResNet-34 刷新 NAVSIM navhard 与闭环纪录；<strong>MoDo</strong> 揭穿动态驾驶 3DGS“画质近 30 dB 却仅以真速 1–17% 移动且光度优化反伤初速”的隐蔽失真，借刚体实例与实例门控雷达多普勒损失把因果外推误差压低九成；<strong>DIWM</strong> 与 <strong>TestDrive</strong> 则分别从异构驾驶风格配对反事实推演（杜绝超物理急刹制造的虚假安全）与机动分群对数几率校准的预算化 VLA 闭环验证补齐安全评测拼图。</p>
+<p>在跨仿真器强化学习、实时世界动作推理与混合神经仿真主线上，四篇工作集中攻克泛化、延迟与算力杠杆瓶颈。<strong>RUA-R1</strong> 协同设计规范化 RGB-D 三维工具接口、三策略异步离策略算法 DAGPO 与抗 20 倍时长偏斜基础设施，跨 7 套异构仿真器免专家示范训练并完整开源 27B 机器人智能体，彻底消除 LIBERO-PRO 分布外掉点、零损伤通用 VLM 能力并零样本迁移至四台真机；<strong>SwiftRTC</strong> 从理论上证出单向视频→动作注意力下的上下文导数零值定理，以查询行拆分冻结反向传播与双缓冲 CUDA Graph 跨步重叠免重训将五款 WAM 的推理期 RTC 提速 1.7–2.4 倍，并在 30 Hz 真机传送带交接中把成功率从 13.3% 推升至 86.7%；<strong>MoRA-World</strong> 开源融合四级白盒三维引导、3D 视锥重访记忆与 4 步 SGF 蒸馏的实时混合神经仿真器，经单演示 OMP 管线把五项桌面与移动真机成功率从 18% 拉高至 66% 且闭环相关性达 r=0.980；<strong>EpiC</strong> 则在通用推理后训练上发现反思标记密度差线性决定自蒸馏精度的“认知对比定律”，指出参考答案反而通过事后捷径扼杀反思，推导出免答案、免验证器的闭式对比自蒸馏目标并开源，在 14 组模型配置上全胜 OPSD。</p>
+<p>在具身三维接地、流式空间理解、循环记忆与精细力控方向，六篇工作共同推动机器人从“看得见”迈向“拿得准、记得住、控得稳”。<strong>GRAM</strong> 用特征互换因果证出预测视觉目标 VLA 即使拼接双目点图也几乎完全忽略几何，通过主体-目标解耦、成对关系枚举与三维动作提议横扫 RoboCasa-Geom 全部八项空间泛化并将 IRON 真机人形高度推理成功率翻倍；<strong>Uspace</strong> 在原生多模态大模型 ViT 补丁合并前植入零初始化流式时序缓存 StreamLink，免外挂三维骨干实现近五倍提速的在线三维重建与流式空间问答并开源；<strong>VoxWAM</strong> 在纯多视角 RGB 重建的 2 cm 四维语义占据场上结合欧拉流与拉格朗日位移双重监督及 pre-RoPE 记忆防火墙，以 0.8B 参数登顶视角扰动 OOD；<strong>SteerWBC</strong> 用百万参数掩码 Transformer 与角色分级奖励实现 8 模式 7 mm 仿真与毫米级真机人形手腕追踪，仅换底层控制器就把相同 GR00T N1.7 的闭环操作拉升逾三十分；<strong>R3M-WAM</strong> 证实非去噪潜动作与未来特征预测才是驱动循环记忆的关键监督，零子任务标注将真机计数抽纸推至 98.2%；<strong>FORTE</strong> 则把接触力从虚拟目标位姿中正交解耦并配以积分导纳闭环，在真实 UR3e 上以 15/15 全胜未见重物与易碎品翻转并实现 0.4 N 级精准控力。</p>
   </div>
 </section>
 </div>
